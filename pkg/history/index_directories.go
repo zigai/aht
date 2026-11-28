@@ -39,9 +39,10 @@ type directoryChange struct {
 }
 
 type directoryScan struct {
-	check func(context.Context) error
-	issue func(Source, string, error)
-	visit func(Source, string, fs.DirEntry) (bool, bool)
+	check       func(context.Context) error
+	issue       func(Source, string, error)
+	visit       func(Source, string, fs.DirEntry) (bool, bool)
+	selectFiles func(Source, []string) []string
 }
 
 func (index *historyIndex) loadDirectories(
@@ -212,7 +213,17 @@ func (cache *directoryCache) read(
 		}
 	}
 
+	directory.files = scan.filterFiles(cache.source, directory.files)
+
 	return directory, nil
+}
+
+func (scan directoryScan) filterFiles(source Source, files []string) []string {
+	if scan.selectFiles == nil || len(files) <= 1 {
+		return files
+	}
+
+	return scan.selectFiles(source, files)
 }
 
 func (cache *directoryCache) changes(index *historyIndex) []directoryChange {

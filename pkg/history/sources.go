@@ -203,6 +203,15 @@ func (s *search) directoryScan() directoryScan {
 		check: s.checkScan,
 		issue: s.issue,
 		visit: s.shouldVisitEntry,
+		selectFiles: func(source Source, files []string) []string {
+			if selectFiles := adapters.TranscriptFor(
+				source.Harness,
+			).SelectFiles; selectFiles != nil {
+				return selectFiles(files)
+			}
+
+			return files
+		},
 	}
 }
 

@@ -2,11 +2,13 @@ package history_test
 
 import (
 	"context"
+	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,6 +26,9 @@ var (
 
 	//go:embed testdata/tool.jsonl
 	toolHistory string
+
+	//go:embed testdata/agy-transcript.jsonl
+	agyTranscript string
 
 	//go:embed testdata/claude.jsonl
 	claudeHistory string
@@ -161,6 +166,12 @@ func TestNativeJSONLReaders(t *testing.T) {
 			registry.Harness("kimi-code"),
 			"native-session/agents/main/wire.jsonl",
 			kimiWireHistory,
+		},
+		{
+			"agy",
+			registry.Harness("agy"),
+			"brain/native-session/.system_generated/logs/transcript.jsonl",
+			agyTranscript,
 		},
 		{
 			"cline",
@@ -665,6 +676,156 @@ func assertKimiNativeMetadata(t *testing.T, conversation history.Conversation) {
 		!conversation.CreatedAt.Equal(time.UnixMilli(1788220800000)) ||
 		!conversation.UpdatedAt.Equal(time.UnixMilli(1788220803000)) {
 		t.Fatalf("native metadata = %#v", conversation)
+	}
+}
+
+func TestAntigravityApplicationDirectory(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	root := filepath.Join(home, ".gemini", "antigravity-cli")
+	logs := "brain/native-session/.system_generated/logs/"
+	writeHistory(t, root, logs+"transcript_full.jsonl", agyTranscript+`{"step_index":`+"\n"+
+		`{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE",`+
+		`"created_at":"2026-09-01T10:00:12Z","content":"after-malformed-record full-only-detail"}`+"\n")
+	writeHistory(
+		t,
+		root,
+		logs+"transcript.jsonl",
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",`+
+			`"created_at":"2026-09-01T10:00:00Z",`+
+			`"content":"<USER_REQUEST>\nRefresh Token compact-only-ignored\n</USER_REQUEST>"}`+"\n",
+	)
+	writeHistory(t, root, logs+"chunks/transcript/00000000.jsonl", agyTranscript)
+	writeHistory(t, root, "brain/native-session/scratch/transcript.jsonl", agyTranscript)
+	writeHistory(
+		t,
+		root,
+		"brain/second-session/.system_generated/logs/transcript.jsonl",
+		`{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE",`+
+			`"created_at":"2026-09-02T10:00:00Z",`+
+			`"content":"<USER_REQUEST>\nRotate the refresh token <truncated 64 bytes>"}`+"\n",
+	)
+
+	catalog := history.Catalog{
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+		Sources:   []history.Source{{Harness: registry.Harness("agy"), Path: root}},
+	}
+	search := func(query history.Query) history.Result {
+		t.Helper()
+
+		result, err := catalog.Search(t.Context(), query)
+		if err != nil {
+			t.Fatalf("search %#v: %v, %#v", query, err, result.Issues)
+		}
+
+		return result
+	}
+
+	result := search(history.Query{Terms: []string{"refresh token"}})
+	if len(result.Matches) != 2 || len(result.Issues) != 1 || !result.Issues[0].IsRecord {
+		t.Fatalf("without metadata = %#v", result)
+	}
+
+	assertAntigravityConversations(t, result.Matches, "")
+
+	writeAntigravityMetadata(t, root)
+
+	result = search(history.Query{
+		Terms: []string{"refresh token"},
+		Dirs:  []string{"/work/example project"},
+	})
+	if len(result.Matches) != 1 {
+		t.Fatalf("workspace search = %#v", result.Matches)
+	}
+
+	assertAntigravityConversations(t, result.Matches, "/work/example project")
+
+	result = search(history.Query{
+		Terms: []string{"refresh token"},
+		Dirs:  []string{"/work/second"},
+	})
+	if len(result.Matches) != 1 || result.Matches[0].Conversation.SessionID != "second-session" {
+		t.Fatalf("prompt history workspace = %#v", result.Matches)
+	}
+
+	for _, test := range []struct {
+		query history.Query
+		want  int
+	}{
+		{history.Query{Terms: []string{"full-only-detail"}}, 1},
+		{history.Query{Terms: []string{"compact-only-ignored"}}, 0},
+		{history.Query{Terms: []string{"current local time"}}, 0},
+		{history.Query{Terms: []string{"current local time"}, Role: history.RoleContext}, 1},
+		{history.Query{Terms: []string{"refresh-call"}}, 0},
+		{history.Query{Terms: []string{"refresh-call"}, IncludeTools: true}, 1},
+	} {
+		if got := search(test.query); len(got.Matches) != test.want {
+			t.Fatalf("%#v = %d matches, want %d", test.query, len(got.Matches), test.want)
+		}
+	}
+}
+
+func writeAntigravityMetadata(t *testing.T, root string) {
+	t.Helper()
+
+	db, err := sql.Open("sqlite", filepath.Join(root, "conversation_summaries.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = db.Close() })
+
+	if _, err := db.ExecContext(
+		t.Context(),
+		`PRAGMA journal_mode=WAL;
+		CREATE TABLE conversation_summaries(conversation_id TEXT PRIMARY KEY,
+			title TEXT NOT NULL DEFAULT '', workspace_uris TEXT NOT NULL);
+		INSERT INTO conversation_summaries VALUES ('native-session', 'Token refresh',
+			'["vscode-remote://host/elsewhere","file:///work/example%20project"]');`,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	writeHistory(t, root, "history.jsonl", `{"display":"x","conversationId":"native-session",`+
+		`"workspace":"/work/stale"}`+"\n{not json\n"+
+		`{"display":"y","conversationId":"second-session","workspace":"/work/second"}`+"\n")
+}
+
+func assertAntigravityConversations(t *testing.T, matches []history.Match, workspace string) {
+	t.Helper()
+
+	for _, match := range matches {
+		c := match.Conversation
+		if want := []string{"agy", "--conversation", c.SessionID}; !slices.Equal(
+			match.ResumeCommand,
+			want,
+		) {
+			t.Fatalf("resume command = %q, want %q", match.ResumeCommand, want)
+		}
+
+		if c.SessionID == "second-session" {
+			if filepath.Base(c.Path) != "transcript.jsonl" ||
+				c.Prompt != "Rotate the refresh token <truncated 64 bytes>" || c.Messages != 1 {
+				t.Fatalf("truncated request = %#v", c)
+			}
+
+			continue
+		}
+
+		title := ""
+		if workspace != "" {
+			title = "Token refresh"
+		}
+
+		if c.SessionID != "native-session" || filepath.Base(c.Path) != "transcript_full.jsonl" ||
+			c.Prompt != "Refresh Token" ||
+			c.Title != title || c.CWD != workspace || c.ProjectRoot != workspace ||
+			c.Model != "gemini-example" || c.Messages != 3 ||
+			!c.CreatedAt.Equal(time.Date(2026, 9, 1, 10, 0, 0, 0, time.UTC)) ||
+			!c.UpdatedAt.Equal(time.Date(2026, 9, 1, 10, 0, 12, 0, time.UTC)) {
+			t.Fatalf("conversation = %#v", c)
+		}
 	}
 }
 

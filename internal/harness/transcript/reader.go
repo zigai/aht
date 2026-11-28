@@ -76,12 +76,15 @@ type (
 	RowReader func(context.Context, *Decoder, Row) error
 	//exhaustruct:optional
 	Reader struct {
-		Patterns       []string
-		DefaultFormat  Format
-		FileFormat     func(string) Format
-		Sources        func(string) ([]string, error)
-		SkipDirectory  func(string) bool
-		SkipFile       func(string) bool
+		Patterns      []string
+		DefaultFormat Format
+		FileFormat    func(string) Format
+		Sources       func(string) ([]string, error)
+		SkipDirectory func(string) bool
+		SkipFile      func(string) bool
+		// SelectFiles filters matched transcript filenames within one directory,
+		// for harnesses that write sibling full and compact variants of a log.
+		SelectFiles    func([]string) []string
 		SourceMetadata func(string, bool, func(string, error)) map[string]string
 		Initialize     func(*Decoder)
 		Projection     func(context.Context, *os.File, int64) (string, error)
