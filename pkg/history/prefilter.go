@@ -24,54 +24,101 @@ const (
 	surrogateEscapeBytes = 2 * unicodeEscapeBytes
 )
 
+// bytePattern is one literal of a term; group is the term's position among the
+// filter's groups, any of whose patterns satisfies it.
 type bytePattern struct {
 	literal       string
 	text          []byte
 	anchor        int
+	group         int
 	caseSensitive bool
 	unicode       bool
 	slash         bool
 }
 
+// bytePrefilter rejects files that cannot match. A file is a candidate when it
+// contains every group, or any group when anyGroup is set.
 type bytePrefilter struct {
 	patterns []bytePattern
+	groups   int
+	anyGroup bool
 	overlap  int
 }
 
-func newBytePrefilter(terms []matcher) *bytePrefilter {
-	filter := &bytePrefilter{patterns: nil, overlap: surrogateEscapeBytes}
+// newBytePrefilter requires each term's literals, or at least one term's when
+// anyTerm is set. A term without literals cannot reject files, so it is skipped
+// when every term is required and disables the filter when any term suffices.
+func newBytePrefilter(terms []matcher, anyTerm bool) *bytePrefilter {
+	filter := &bytePrefilter{
+		patterns: nil,
+		groups:   0,
+		anyGroup: anyTerm,
+		overlap:  surrogateEscapeBytes,
+	}
 
 	for _, term := range terms {
-		if term.literal == "" {
+		literals := term.requiredLiterals()
+		if len(literals) == 0 {
+			if anyTerm {
+				return &bytePrefilter{
+					patterns: nil,
+					groups:   0,
+					anyGroup: true,
+					overlap:  surrogateEscapeBytes,
+				}
+			}
+
 			continue
 		}
 
-		literal := asciiFragment(term.literal)
-
-		var encoded bytes.Buffer
-
-		encoder := json.NewEncoder(&encoded)
-		encoder.SetEscapeHTML(false)
-
-		if err := encoder.Encode(literal); err != nil {
-			panic(err)
+		for _, literal := range literals {
+			filter.add(literal, term.caseSensitive)
 		}
 
-		data := encoded.Bytes()
-		pattern := bytePattern{
-			literal:       literal,
-			anchor:        0,
-			text:          data[1 : len(data)-2],
-			caseSensitive: term.caseSensitive,
-			unicode:       !isASCII([]byte(literal)),
-			slash:         strings.Contains(literal, "/"),
-		}
-		pattern.anchor = rareByte(pattern.text)
-		filter.overlap = max(filter.overlap, len(pattern.text)*utf8.UTFMax)
-		filter.patterns = append(filter.patterns, pattern)
+		filter.groups++
 	}
 
 	return filter
+}
+
+func (filter *bytePrefilter) add(text string, caseSensitive bool) {
+	literal := asciiFragment(text)
+
+	var encoded bytes.Buffer
+
+	encoder := json.NewEncoder(&encoded)
+	encoder.SetEscapeHTML(false)
+
+	if err := encoder.Encode(literal); err != nil {
+		panic(err)
+	}
+
+	data := encoded.Bytes()
+	pattern := bytePattern{
+		literal:       literal,
+		anchor:        0,
+		group:         filter.groups,
+		text:          data[1 : len(data)-2],
+		caseSensitive: caseSensitive,
+		unicode:       !isASCII([]byte(literal)),
+		slash:         strings.Contains(literal, "/"),
+	}
+	pattern.anchor = rareByte(pattern.text)
+	filter.overlap = max(filter.overlap, len(pattern.text)*utf8.UTFMax)
+	filter.patterns = append(filter.patterns, pattern)
+}
+
+// group returns a filter for one group of filter.
+func (filter *bytePrefilter) group(group int) *bytePrefilter {
+	selected := &bytePrefilter{patterns: nil, groups: 1, anyGroup: false, overlap: filter.overlap}
+	for _, pattern := range filter.patterns {
+		if pattern.group == group {
+			pattern.group = 0
+			selected.patterns = append(selected.patterns, pattern)
+		}
+	}
+
+	return selected
 }
 
 func (filter *bytePrefilter) matches(ctx context.Context, input io.Reader) (bool, error) {
@@ -79,7 +126,7 @@ func (filter *bytePrefilter) matches(ctx context.Context, input io.Reader) (bool
 		return true, nil
 	}
 
-	found := make([]bool, len(filter.patterns))
+	found := make([]bool, filter.groups)
 	foldedRunes := make(map[rune]bool)
 	remaining := len(found)
 	buffer := make([]byte, prefilterChunkBytes+filter.overlap)
@@ -93,8 +140,10 @@ func (filter *bytePrefilter) matches(ctx context.Context, input io.Reader) (bool
 		count, err := input.Read(buffer[retained:])
 		chunk := buffer[:retained+count]
 
-		remaining -= filter.markChunk(chunk, found, foldedRunes)
-		if remaining == 0 {
+		matched := filter.markChunk(chunk, found, foldedRunes)
+
+		remaining -= matched
+		if remaining == 0 || (filter.anyGroup && matched > 0) {
 			return true, nil
 		}
 
@@ -116,14 +165,14 @@ func (filter *bytePrefilter) markChunk(chunk []byte, found []bool, foldedRunes m
 	ascii := isASCII(chunk)
 	matched := 0
 
-	for index, pattern := range filter.patterns {
-		if found[index] {
+	for _, pattern := range filter.patterns {
+		if found[pattern.group] {
 			continue
 		}
 
 		if pattern.rawCandidate(chunk, ascii, escaped) || pattern.matches(chunk) ||
 			(!ascii && !pattern.caseSensitive && !pattern.unicode && pattern.foldedCandidate(chunk, foldedRunes)) {
-			found[index] = true
+			found[pattern.group] = true
 			matched++
 		}
 	}

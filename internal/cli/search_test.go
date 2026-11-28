@@ -603,6 +603,12 @@ func TestSearchCLIRejectsInvalidOptionsBeforeConfig(t *testing.T) {
 		{"search", "--presence", "unknown"},
 		{"search", "--sort", "matches"},
 		{"search", "x", "--not", " "},
+		{"search", "x", "y", "--any", "--same-message"},
+		{"search", "x", "--excerpt-chars", "-1"},
+		{"search", "x", "--exclude-harness", "bad"},
+		{"search", "x", "--no-refresh", "--include-tools"},
+		{"search", "x", "--no-refresh", "--role", "tool"},
+		{"search", "--sort", "relevance"},
 	} {
 		configPath := filepath.Join(t.TempDir(), "missing-config.toml")
 		args = append([]string{"--config", configPath}, args...)
@@ -1722,4 +1728,108 @@ func TestSearchProgressReportsIndexWait(t *testing.T) {
 	if !strings.Contains(stderr.String(), "Waiting for the history index") {
 		t.Fatalf("waiting progress = %q", stderr.String())
 	}
+}
+
+func TestSearchCLIQueryOperators(t *testing.T) {
+	searchCLIHome(t)
+	root := t.TempDir()
+
+	for id, messages := range map[string][]string{
+		"both":  {"2026-09-03", `"role":"user","content":"alpha beta"`},
+		"split": {"2026-09-02", `"role":"user","content":"alpha"`, `"role":"assistant","content":"beta"`},
+		"one":   {"2026-09-01", `"role":"user","content":"alpha only"`},
+	} {
+		at := messages[0] + "T10:00:00Z"
+
+		var body strings.Builder
+		body.WriteString(
+			`{"type":"session","id":"` + id + `","cwd":"/work","timestamp":"` + at + `"}` + "\n",
+		)
+
+		for n, message := range messages[1:] {
+			fmt.Fprintf(
+				&body,
+				`{"type":"message","id":"m%d","timestamp":%q,"message":{%s}}`+"\n",
+				n,
+				at,
+				message,
+			)
+		}
+
+		writeSearchFixtureBody(t, filepath.Join(root, id+".jsonl"), body.String())
+	}
+
+	source := "pi=" + root
+	if code, stderr := runSearchCode(
+		t,
+		"search",
+		"alpha",
+		"--no-refresh",
+		"--source",
+		source,
+	); code == 0 ||
+		code == exitCodeUsage ||
+		!strings.Contains(stderr, "without --no-refresh") {
+		t.Fatalf("search without an index: code=%d stderr=%q", code, stderr)
+	}
+
+	for _, test := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"alpha", "beta"}, []string{"both", "split"}},
+		{[]string{"alpha", "beta", "--any"}, []string{"both", "split", "one"}},
+		{[]string{"alpha", "beta", "--same-message"}, []string{"both"}},
+		{[]string{"alpha", "--exclude-id", "one,split"}, []string{"both"}},
+		{[]string{"alpha", "--exclude-id", "one", "--exclude-id", "both"}, []string{"split"}},
+		{[]string{"alpha", "--exclude-harness", "codex"}, []string{"both", "split", "one"}},
+		{[]string{"alpha", "beta", "--sort", "relevance"}, []string{"both", "split"}},
+		{[]string{"alpha", "beta", "--any", "--no-refresh"}, []string{"both", "split", "one"}},
+	} {
+		args := append([]string{"search"}, test.args...)
+		output := runSearchOutput(t, append(args, "--source", source, "--format", "id")...)
+
+		if diff := cmp.Diff(test.want, strings.Fields(output)); diff != "" {
+			t.Errorf("%q (-want +got):\n%s", test.args, diff)
+		}
+	}
+
+	var result history.Result
+	if err := json.Unmarshal([]byte(runSearchOutput(
+		t, "--json", "search", "alpha", "beta", "--sort", "relevance", "--excerpt-chars", "5",
+		"--source", source,
+	)), &result); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(result.Matches) != 2 || result.Matches[0].Score <= result.Matches[1].Score ||
+		result.Matches[0].Excerpts[0].Text != "alpha…" {
+		t.Fatalf("relevance JSON = %#v", result.Matches)
+	}
+
+	if code, _ := runSearchCode(
+		t,
+		"search",
+		"alpha",
+		"--exclude-harness",
+		"pi",
+		"--source",
+		source,
+	); code != exitCodeGeneral {
+		t.Fatalf("excluded explicit source: code=%d", code)
+	}
+}
+
+func runSearchCode(t *testing.T, args ...string) (int, string) {
+	t.Helper()
+	args = append(
+		[]string{"--no-config", "--store", filepath.Join(t.TempDir(), "state.json")},
+		args...,
+	)
+
+	var stdout, stderr bytes.Buffer
+
+	code := executeCLI(t.Context(), args, strings.NewReader(""), &stdout, &stderr)
+
+	return code, stderr.String()
 }

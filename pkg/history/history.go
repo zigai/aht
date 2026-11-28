@@ -22,9 +22,11 @@ import (
 
 const (
 	defaultExcerpts = 3
-	maxQueryBytes   = 4096
-	maxRecordBytes  = transcript.MaxRecordBytes
-	maxIssues       = 100
+	// defaultExcerptRunes is the excerpt window when Query.ExcerptRunes is zero.
+	defaultExcerptRunes = 240
+	maxQueryBytes       = 4096
+	maxRecordBytes      = transcript.MaxRecordBytes
+	maxIssues           = 100
 )
 
 const (
@@ -36,6 +38,8 @@ const (
 	SortMatches Sort = "matches"
 	// SortMessages orders by most user and assistant messages first.
 	SortMessages Sort = "messages"
+	// SortRelevance orders by Match.Score, highest first. Search only.
+	SortRelevance Sort = "relevance"
 )
 
 const (
@@ -71,36 +75,54 @@ type Sort string
 
 // Filter selects conversations by native metadata. Every set field must match.
 // Dir and ExcludeDirs match recorded working directories or workspace roots and
-// their descendants. Since keeps conversations active at or after Since; Until
-// keeps conversations started at or before Until; conversations without native
-// timestamps never match a time bound. GitBranch matches exactly; Model matches a
+// their descendants. ExcludeHarnesses skips harnesses even when Harnesses names
+// them; ExcludeSessionIDs drops conversations whose SessionID equals one exactly.
+// Since keeps conversations active at or after Since; Until keeps conversations
+// started at or before Until; conversations without native timestamps never
+// match a time bound. GitBranch matches exactly; Model matches a
 // case-insensitive substring. Presence is PresenceLive or PresenceGone and is
 // evaluated against Registry, an optional snapshot also used for live-state
 // enrichment; its absence means unknown.
+//
+// NoRefresh reads the existing index as it is, without discovering native
+// history or refreshing changed files. A missing or unusable index returns
+// ErrIndexUnavailable instead of scanning native history, and tool searches
+// are invalid because the index holds no tool text.
 type Filter struct {
-	Harnesses       []registry.Harness `json:"harnesses,omitempty"`
-	Dirs            []string           `json:"dirs,omitempty"`
-	ExcludeDirs     []string           `json:"exclude_dirs,omitempty"`
-	Since           time.Time          `json:"since,omitzero"`
-	Until           time.Time          `json:"until,omitzero"`
-	GitBranch       string             `json:"git_branch,omitempty"`
-	Model           string             `json:"model,omitempty"`
-	MinMessages     int                `json:"min_messages,omitempty"`
-	Presence        registry.Presence  `json:"presence,omitempty"`
-	Registry        []registry.Session `json:"-"`
-	IgnoreHarnesses []registry.Harness `json:"-"`
-	IgnorePaths     []string           `json:"-"`
+	Harnesses         []registry.Harness `json:"harnesses,omitempty"`
+	ExcludeHarnesses  []registry.Harness `json:"exclude_harnesses,omitempty"`
+	ExcludeSessionIDs []string           `json:"exclude_session_ids,omitempty"`
+	Dirs              []string           `json:"dirs,omitempty"`
+	ExcludeDirs       []string           `json:"exclude_dirs,omitempty"`
+	Since             time.Time          `json:"since,omitzero"`
+	Until             time.Time          `json:"until,omitzero"`
+	GitBranch         string             `json:"git_branch,omitempty"`
+	Model             string             `json:"model,omitempty"`
+	MinMessages       int                `json:"min_messages,omitempty"`
+	Presence          registry.Presence  `json:"presence,omitempty"`
+	NoRefresh         bool               `json:"no_refresh,omitempty"`
+	Registry          []registry.Session `json:"-"`
+	IgnoreHarnesses   []registry.Harness `json:"-"`
+	IgnorePaths       []string           `json:"-"`
 }
 
 // Query searches conversation text. A conversation matches when every term
 // matches at least one selected message part and no Exclude term matches any.
+// Any instead requires at least one term; SameMessage requires every term to
+// match one message part, and MatchingParts then counts only such parts. Any
+// and SameMessage cannot be combined. Without a Role, or with RoleAll, terms and
+// exclusions also match the conversation's titles, so a conversation can match
+// through its titles alone, without excerpts.
+//
 // Terms are literal and case-insensitive with Unicode case folding unless
 // CaseSensitive is set. Regex treats terms and exclusions as Go regular
 // expressions; Word requires matches to start and end at word boundaries.
 // Regex and Word use Go regular-expression case folding.
 //
-// Excerpts caps excerpts per conversation; zero means three. Limit zero returns
-// all matches; positive values keep the first Limit matches in Sort order and set
+// Excerpts caps excerpts per conversation; zero means three. Several terms
+// select the excerpts that cover the most terms, in conversation order.
+// ExcerptRunes sizes each excerpt window; zero means 240. Limit zero returns all
+// matches; positive values keep the first Limit matches in Sort order and set
 // Result.Truncated when more conversations matched.
 type Query struct {
 	Filter
@@ -110,18 +132,21 @@ type Query struct {
 	Harness       registry.Harness `json:"harness,omitempty"`
 	Terms         []string         `json:"terms"`
 	Exclude       []string         `json:"exclude,omitempty"`
+	Any           bool             `json:"any,omitempty"`
+	SameMessage   bool             `json:"same_message,omitempty"`
 	Regex         bool             `json:"regex"`
 	Word          bool             `json:"word"`
 	Role          Role             `json:"role,omitempty"`
 	IncludeTools  bool             `json:"include_tools"`
 	CaseSensitive bool             `json:"case_sensitive"`
 	Excerpts      int              `json:"excerpts,omitempty"`
+	ExcerptRunes  int              `json:"excerpt_runes,omitempty"`
 	Sort          Sort             `json:"sort,omitempty"`
 	Limit         int              `json:"limit"`
 }
 
 // ListQuery lists conversations selected by Filter. Limit and Sort behave as in
-// Query; SortMatches is invalid.
+// Query; SortMatches and SortRelevance are invalid.
 type ListQuery struct {
 	Filter
 
@@ -205,13 +230,18 @@ type RegistryState struct {
 
 // Match is one selected conversation. Search fills Excerpts and MatchingParts,
 // the number of message parts matching any term; List leaves them empty.
-// ResumeCommand is the harness's native resume argv, to run in Conversation.CWD;
-// it is empty when the harness cannot resume by identity. No RegistryStates
-// entries mean presence is unknown, not that the conversation has terminated.
+// Score is set only by searches sorted by SortRelevance: it grows with the
+// distinct terms matched, terms matched together in one part, terms matched in
+// titles, and, with diminishing returns, matching parts relative to the
+// conversation's length. ResumeCommand is the harness's native resume argv, to
+// run in Conversation.CWD; it is empty when the harness cannot resume by
+// identity. No RegistryStates entries mean presence is unknown, not that the
+// conversation has terminated.
 type Match struct {
 	Conversation   Conversation    `json:"conversation"`
 	Excerpts       []Excerpt       `json:"excerpts"`
 	MatchingParts  int             `json:"matching_parts"`
+	Score          float64         `json:"score,omitempty"`
 	ResumeCommand  []string        `json:"resume_command,omitempty"`
 	RegistryStates []RegistryState `json:"live"`
 }
@@ -337,7 +367,7 @@ func (h *matchHeap) Pop() any {
 
 // Validate checks the filter without reading any history.
 func (f Filter) Validate() error {
-	for _, id := range f.Harnesses {
+	for _, id := range slices.Concat(f.Harnesses, f.ExcludeHarnesses) {
 		if _, err := harness.Parse(string(id)); err != nil {
 			return fmt.Errorf("%w: %w", ErrInvalidQuery, err)
 		}
@@ -410,12 +440,15 @@ func (q ListQuery) searchQuery() Query {
 		Harness:       "",
 		Terms:         nil,
 		Exclude:       nil,
+		Any:           false,
+		SameMessage:   false,
 		Regex:         false,
 		Word:          false,
 		Role:          "",
 		IncludeTools:  false,
 		CaseSensitive: false,
 		Excerpts:      0,
+		ExcerptRunes:  0,
 		Sort:          q.Sort,
 		Limit:         q.Limit,
 	}
@@ -451,7 +484,7 @@ func validateSort(sort Sort, search bool) error {
 	switch sort {
 	case "", SortUpdated, SortCreated, SortMessages:
 		return nil
-	case SortMatches:
+	case SortMatches, SortRelevance:
 		if search {
 			return nil
 		}
@@ -460,9 +493,10 @@ func validateSort(sort Sort, search bool) error {
 	return fmt.Errorf("%w: invalid sort %q", ErrInvalidQuery, sort)
 }
 
-// Search refreshes changed histories and searches the local index. Tools queries
-// scan selected native histories without storing tool text. An unusable index
-// falls back to a direct scan. Sources and files retain discovery order. Matches
+// Search refreshes changed histories and searches the local index, or only
+// searches it with Filter.NoRefresh. Tools queries scan selected native
+// histories without storing tool text. An unusable index falls back to a
+// direct scan unless NoRefresh is set. Sources and files retain discovery order. Matches
 // are ordered by Query.Sort. Cancellation returns the partial result and the
 // context error. Each call is independent; simultaneous calls are safe if callers
 // do not mutate input slices.
@@ -555,7 +589,8 @@ func (c Catalog) LastMessage(
 }
 
 // Refresh brings the disposable index up to date with the catalog's sources
-// without searching. It returns ErrIndexUnavailable when the index cannot be used.
+// without searching, then compacts what it wrote. It returns
+// ErrIndexUnavailable when the index cannot be used.
 // Completed and partial refreshes publish RefreshStatus. A status write failure
 // is returned without undoing committed index changes.
 func (c Catalog) Refresh(ctx context.Context) (Result, error) {
@@ -576,9 +611,11 @@ func (c Catalog) Refresh(ctx context.Context) (Result, error) {
 
 	s.index = index
 	runErr := s.runIndexed(ctx, sources)
+	maintainErr := maintainRefreshed(ctx, index, runErr)
 	closeErr := index.close(ctx)
 	s.index = nil
-	s.result.IndexUnavailable = errors.Is(runErr, ErrIndexUnavailable)
+	s.result.IndexUnavailable = errors.Is(runErr, ErrIndexUnavailable) ||
+		errors.Is(maintainErr, ErrIndexUnavailable)
 	result := s.finalize(ctx)
 
 	var statusErr error
@@ -588,7 +625,18 @@ func (c Catalog) Refresh(ctx context.Context) (Result, error) {
 		statusErr = c.saveRefreshStatus(ctx, result, errors.Is(runErr, ErrIncomplete))
 	}
 
-	return result, errors.Join(runErr, closeErr, statusErr)
+	return result, errors.Join(runErr, maintainErr, closeErr, statusErr)
+}
+
+// maintainRefreshed compacts a usable index after a refresh that completed,
+// even with unreadable histories.
+func maintainRefreshed(ctx context.Context, index *historyIndex, runErr error) error {
+	if ctx.Err() == nil && !errors.Is(runErr, ErrIndexUnavailable) &&
+		(runErr == nil || errors.Is(runErr, ErrIncomplete)) {
+		return index.maintain(ctx)
+	}
+
+	return nil
 }
 
 func (c Catalog) run(ctx context.Context, s *search) (Result, error) {
@@ -601,7 +649,11 @@ func (c Catalog) run(ctx context.Context, s *search) (Result, error) {
 		return s.finalize(ctx), nil
 	}
 
-	err = c.searchIndexed(ctx, s, sources)
+	if s.query.NoRefresh {
+		err = c.searchSnapshot(ctx, s, sources)
+	} else {
+		err = c.searchIndexed(ctx, s, sources)
+	}
 
 	return s.finalize(ctx), err
 }
@@ -644,6 +696,30 @@ func (c Catalog) searchIndexed(ctx context.Context, s *search, sources []Source)
 
 		return s.runDirect(ctx, sources)
 	}
+
+	return errors.Join(runErr, closeErr)
+}
+
+// searchSnapshot answers from the committed index without discovering or
+// refreshing native history. It never falls back to a direct scan, which would
+// read the native history the caller chose not to read.
+func (c Catalog) searchSnapshot(ctx context.Context, s *search, sources []Source) error {
+	index, err := openIndexSnapshot(ctx, c.IndexPath, s.indexSources(sources), s.waitingForIndex)
+	if err != nil {
+		s.result.IndexUnavailable = errors.Is(err, ErrIndexUnavailable)
+		return err
+	}
+
+	s.index = index
+	runErr := s.runIndexed(ctx, sources)
+	closeErr := index.close(ctx)
+	s.index = nil
+
+	if isIndexContentFailure(runErr) {
+		runErr = indexUnavailable(runErr)
+	}
+
+	s.result.IndexUnavailable = errors.Is(runErr, ErrIndexUnavailable)
 
 	return errors.Join(runErr, closeErr)
 }
@@ -799,27 +875,20 @@ func (s *queryPlan) compile() error {
 
 	s.query = s.query.combined()
 
-	harnesses, err := uniqueHarnesses(s.query.Harnesses)
-	if err != nil {
+	var err error
+	if s.query.Harnesses, err = uniqueHarnesses(s.query.Harnesses); err != nil {
 		return err
 	}
 
-	s.query.Harnesses = harnesses
+	if s.query.ExcludeHarnesses, err = uniqueHarnesses(s.query.ExcludeHarnesses); err != nil {
+		return err
+	}
+
 	if err := s.absolutePaths(); err != nil {
 		return err
 	}
 
-	switch s.query.Role {
-	case RoleAgent:
-		s.query.Role = RoleAssistant
-	case RoleTool:
-		s.query.IncludeTools = true
-	case "", RoleUser, RoleAssistant, RoleContext, RoleAll:
-	}
-
-	if s.query.Excerpts == 0 {
-		s.query.Excerpts = defaultExcerpts
-	}
+	s.applyDefaults()
 
 	s.terms, err = compileMatchers(s.query.Terms, s.query)
 	if err != nil {
@@ -832,10 +901,30 @@ func (s *queryPlan) compile() error {
 	}
 
 	if s.mode == scanModeSearch {
-		s.prefilter = newBytePrefilter(s.terms)
+		s.prefilter = newBytePrefilter(s.terms, s.query.Any)
 	}
 
 	return nil
+}
+
+// applyDefaults resolves role aliases and zero excerpt settings.
+func (s *queryPlan) applyDefaults() {
+	q := &s.query
+	switch q.Role {
+	case RoleAgent:
+		q.Role = RoleAssistant
+	case RoleTool:
+		q.IncludeTools = true
+	case "", RoleUser, RoleAssistant, RoleContext, RoleAll:
+	}
+
+	if q.Excerpts == 0 {
+		q.Excerpts = defaultExcerpts
+	}
+
+	if q.ExcerptRunes == 0 {
+		q.ExcerptRunes = defaultExcerptRunes
+	}
 }
 
 func (s *queryPlan) validate() error {
@@ -919,6 +1008,10 @@ func (s *search) reset() {
 // selectSource reports whether the source is selected and, when it is not, the
 // reason recorded in the skipped coverage and diagnostics.
 func (s *search) selectSource(source Source) (string, bool) {
+	if slices.Contains(s.query.ExcludeHarnesses, source.Harness) {
+		return fmt.Sprintf("source skipped: harness %q is excluded", source.Harness), false
+	}
+
 	if len(s.query.Harnesses) > 0 {
 		if !slices.Contains(s.query.Harnesses, source.Harness) {
 			return fmt.Sprintf(
@@ -1191,20 +1284,28 @@ func (s *search) add(ctx context.Context, t *transcriptState) {
 		return
 	}
 
-	if s.mode == scanModeSearch && !t.qualifies(len(s.terms)) {
-		return
+	if s.mode == scanModeSearch {
+		titles := s.matchTitle(conversationTitle(t.match.Conversation))
+		if t.excluded || !s.qualifies(t.conversationHits, titles) {
+			return
+		}
+
+		t.match.Excerpts = t.excerpts.pick(s.query.Excerpts)
+		if s.query.Sort == SortRelevance {
+			t.match.Score = s.score(t.conversationHits, titles, t.match.Conversation.Messages)
+		}
 	}
 
 	s.keep(ctx, t.match, 0)
 }
 
-// keep ranks matches. Indexed searches with a limit pass the index ID so only
-// retained matches load excerpts; direct scans pass zero because they already
-// have their excerpts. A positive limit never stops the scan: the heap holds
-// the best Limit matches seen so far, and Truncated records that more matched.
+// keep ranks matches that already satisfy the query's terms. Indexed searches
+// with a limit pass the index ID so only retained matches load excerpts; direct
+// scans pass zero because they already have their excerpts. A positive limit
+// never stops the scan: the heap holds the best Limit matches seen so far, and
+// Truncated records that more matched.
 func (s *search) keep(ctx context.Context, m Match, indexID int64) {
-	if s.mode == scanModeRefresh || m.Conversation.SessionID == "" ||
-		(s.mode == scanModeSearch && m.MatchingParts == 0) {
+	if s.mode == scanModeRefresh || m.Conversation.SessionID == "" {
 		return
 	}
 
@@ -1298,20 +1399,8 @@ func compareIssues(first Issue, second Issue) int {
 // sort last because no real timestamp precedes them.
 func resultOrder(sort Sort) func(a, b Match) int {
 	return func(a, b Match) int {
-		switch sort {
-		case SortCreated:
-			if order := b.Conversation.CreatedAt.Compare(a.Conversation.CreatedAt); order != 0 {
-				return order
-			}
-		case SortMatches:
-			if order := cmp.Compare(b.MatchingParts, a.MatchingParts); order != 0 {
-				return order
-			}
-		case SortMessages:
-			if order := cmp.Compare(b.Conversation.Messages, a.Conversation.Messages); order != 0 {
-				return order
-			}
-		case "", SortUpdated:
+		if order := sortKeyOrder(sort, a, b); order != 0 {
+			return order
 		}
 
 		if order := b.Conversation.UpdatedAt.Compare(a.Conversation.UpdatedAt); order != 0 {
@@ -1332,6 +1421,23 @@ func resultOrder(sort Sort) func(a, b Match) int {
 
 		return cmp.Compare(a.Conversation.SessionID, b.Conversation.SessionID)
 	}
+}
+
+// sortKeyOrder compares the requested key alone, most first.
+func sortKeyOrder(sort Sort, a Match, b Match) int {
+	switch sort {
+	case SortRelevance:
+		return cmp.Compare(b.Score, a.Score)
+	case SortCreated:
+		return b.Conversation.CreatedAt.Compare(a.Conversation.CreatedAt)
+	case SortMatches:
+		return cmp.Compare(b.MatchingParts, a.MatchingParts)
+	case SortMessages:
+		return cmp.Compare(b.Conversation.Messages, a.Conversation.Messages)
+	case "", SortUpdated:
+	}
+
+	return 0
 }
 
 // dedupeSources canonicalizes each source path and removes later sources with
@@ -1434,8 +1540,8 @@ func (q Query) validate() error {
 		return fmt.Errorf("%w: limit must be nonnegative (0 means unlimited)", ErrInvalidQuery)
 	}
 
-	if q.Excerpts < 0 {
-		return fmt.Errorf("%w: excerpts must be nonnegative", ErrInvalidQuery)
+	if err := q.validateOperators(); err != nil {
+		return err
 	}
 
 	if err := validateSort(q.Sort, true); err != nil {
@@ -1443,4 +1549,30 @@ func (q Query) validate() error {
 	}
 
 	return validateRole(q.Role)
+}
+
+func (q Query) validateOperators() error {
+	if q.Excerpts < 0 {
+		return fmt.Errorf("%w: excerpts must be nonnegative", ErrInvalidQuery)
+	}
+
+	if q.ExcerptRunes < 0 {
+		return fmt.Errorf("%w: excerpt length must be nonnegative", ErrInvalidQuery)
+	}
+
+	if q.Any && q.SameMessage {
+		return fmt.Errorf(
+			"%w: any term and same message select different matches; choose one",
+			ErrInvalidQuery,
+		)
+	}
+
+	if q.NoRefresh && (q.IncludeTools || q.Role == RoleTool) {
+		return fmt.Errorf(
+			"%w: tool text is not indexed, so tool searches must refresh native history",
+			ErrInvalidQuery,
+		)
+	}
+
+	return nil
 }

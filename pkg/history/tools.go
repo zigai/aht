@@ -96,17 +96,22 @@ func (s *search) matchesFamily(ctx context.Context, file historyFile) bool {
 		return true
 	}
 
-	var filters []*bytePrefilter
-	for _, pattern := range s.prefilter.patterns {
-		filters = append(
-			filters,
-			&bytePrefilter{patterns: []bytePattern{pattern}, overlap: s.prefilter.overlap},
-		)
+	if len(s.prefilter.patterns) == 0 {
+		return true
+	}
+
+	filters := make([]*bytePrefilter, s.prefilter.groups)
+	for group := range filters {
+		filters[group] = s.prefilter.group(group)
 	}
 
 	remaining := len(filters)
+	if s.prefilter.anyGroup {
+		remaining = 1
+	}
+
 	for _, member := range append([]historyFile{file}, file.children...) {
-		if remaining == 0 || member.database || member.compressed {
+		if remaining <= 0 || member.database || member.compressed {
 			return true
 		}
 
@@ -118,7 +123,7 @@ func (s *search) matchesFamily(ctx context.Context, file historyFile) bool {
 		remaining -= matched
 	}
 
-	return remaining == 0
+	return remaining <= 0
 }
 
 func (file historyFile) matchCandidateTerms(

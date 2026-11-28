@@ -41,19 +41,20 @@ func (s *parser) scanTranscript(
 	return s.scanJSONL(ctx, source, path, file, buffer, false)
 }
 
+// checkTranscriptFormat reads a history only until its identity is known,
+// recording format issues, and returns what it read.
 func (s *parser) checkTranscriptFormat(
 	ctx context.Context,
 	source Source,
 	path string,
 	file *os.File,
 	buffer *fileIssueBuffer,
-) {
+) *transcriptState {
 	if adapters.TranscriptFor(source.Harness).Format(path) != transcript.FormatJSONL {
-		s.scanTranscript(ctx, source, path, file, buffer)
-		return
+		return s.scanTranscript(ctx, source, path, file, buffer)
 	}
 
-	s.scanJSONL(ctx, source, path, file, buffer, true)
+	return s.scanJSONL(ctx, source, path, file, buffer, true)
 }
 
 func (s *parser) scanDocument(

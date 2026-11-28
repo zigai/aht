@@ -16,6 +16,8 @@ const (
 	HistorySortMatches = history.SortMatches
 	// HistorySortMessages orders by most user and assistant messages first.
 	HistorySortMessages = history.SortMessages
+	// HistorySortRelevance orders search results by relevance score.
+	HistorySortRelevance = history.SortRelevance
 )
 
 var (

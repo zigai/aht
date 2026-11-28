@@ -21,7 +21,7 @@ import (
 
 const (
 	// indexVersion is the schema version written by indexSchema.
-	indexVersion = 6
+	indexVersion = 7
 	// oldestIndexVersion is the oldest schema this build recognizes as its own;
 	// older own versions are rebuilt from native history.
 	oldestIndexVersion = 2
@@ -52,7 +52,8 @@ CREATE TABLE files (
 CREATE TABLE conversations (
  id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
  metadata TEXT NOT NULL, cwd TEXT NOT NULL, root TEXT NOT NULL,
- started INTEGER NOT NULL, active INTEGER NOT NULL, messages INTEGER NOT NULL, branch TEXT NOT NULL);
+ started INTEGER NOT NULL, active INTEGER NOT NULL, messages INTEGER NOT NULL, branch TEXT NOT NULL,
+ title TEXT NOT NULL);
 CREATE INDEX conversations_file ON conversations(file_id);
 CREATE INDEX conversations_cwd ON conversations(cwd);
 CREATE INDEX conversations_root ON conversations(root);
@@ -63,7 +64,7 @@ CREATE TABLE parts (
 ` + partIndexes + `
 CREATE VIRTUAL TABLE parts_fts USING fts5(folded, content='', contentless_delete=1,
  tokenize='trigram case_sensitive 1');
-CREATE TRIGGER parts_delete AFTER DELETE ON parts BEGIN
+CREATE TRIGGER parts_delete AFTER DELETE ON parts WHEN old.role<>'context' BEGIN
  DELETE FROM parts_fts WHERE rowid=old.id; END;
 ` + fmt.Sprintf("PRAGMA application_id=%d;\nPRAGMA user_version=%d;\n", indexApplicationID, indexVersion)
 
@@ -76,10 +77,13 @@ var (
 	)
 	errIndexWAL   = errors.New("history index cannot use write-ahead logging")
 	errNewerIndex = errors.New("history index was written by a newer build")
+	errOlderIndex = errors.New("history index was written by an older build and must be rebuilt")
 )
 
 // indexedFile is one history's committed index entry. resumeID is its first
-// conversation row, which an append resume extends; zero means none.
+// conversation row, which an append resume extends; zero means none. The
+// snapshot loaded at open leaves checkpoint and resumeID unset; refresh jobs
+// read them for the files they reparse.
 type indexedFile struct {
 	id         int64
 	resumeID   int64
@@ -100,11 +104,16 @@ type historyIndex struct {
 	candidates         map[int64]bool
 	plans              map[int64]*indexedMatches
 	excluded           map[int64]bool
+	titles             map[int64]titleHits
 	queries            *indexQueries
 	seen               map[string]bool
 	sourceFilter       string
 	sourceArgs         []any
 	rebuilt            bool
+	snapshot           bool
+	wrote              bool
+	writtenBytes       int
+	pendingBytes       int
 	listed             map[int64][]indexedConversation
 	directories        []*directoryCache
 	directorySnapshots map[Source]*directoryCache
@@ -156,6 +165,65 @@ func openHistoryIndex(
 	return index, nil
 }
 
+// openIndexSnapshot opens an existing current index for reading without
+// creating, upgrading, or refreshing it. Anything else is ErrIndexUnavailable.
+func openIndexSnapshot(
+	ctx context.Context,
+	path string,
+	sources []Source,
+	waiting func(),
+) (*historyIndex, error) {
+	path, err := historyIndexPath(path)
+	if err != nil {
+		return nil, indexUnavailable(err)
+	}
+
+	if _, err := os.Stat(path); err != nil {
+		return nil, indexUnavailable(fmt.Errorf("open history index: %w", err))
+	}
+
+	index, err := newHistoryIndex(ctx, path, sources, waiting)
+	if err != nil {
+		return nil, indexUnavailable(err)
+	}
+
+	index.snapshot = true
+
+	if err := index.loadCurrentSnapshot(ctx); err != nil {
+		return nil, indexUnavailable(errors.Join(err, index.close(ctx)))
+	}
+
+	return index, nil
+}
+
+func (index *historyIndex) loadCurrentSnapshot(ctx context.Context) error {
+	appID, version, err := readIndexSchema(ctx, index.conn.queryRow)
+	if err != nil {
+		return err
+	}
+
+	switch {
+	case appID == indexApplicationID && version > indexVersion:
+		return errNewerIndex
+	case rebuildableIndexSchema(appID, version) && version < indexVersion:
+		return errOlderIndex
+	case appID != indexApplicationID || version != indexVersion:
+		return errIndexSchema
+	}
+
+	if err := index.validateSchemaTables(ctx, version); err != nil {
+		return err
+	}
+
+	if err := index.loadFiles(ctx); err != nil {
+		return err
+	}
+
+	index.directorySnapshots = map[Source]*directoryCache{}
+
+	return nil
+}
+
 func historyIndexPath(path string) (string, error) {
 	if path == "" {
 		root, err := os.UserCacheDir()
@@ -195,6 +263,25 @@ func openIndexDatabase(
 		return nil, fmt.Errorf("close history index file: %w", err)
 	}
 
+	index, err := newHistoryIndex(ctx, path, sources, waiting)
+	if err != nil {
+		return nil, err
+	}
+
+	if err = index.initialize(ctx, sources); err != nil {
+		return nil, errors.Join(err, index.close(ctx))
+	}
+
+	return index, nil
+}
+
+// newHistoryIndex connects to the database at path without inspecting it.
+func newHistoryIndex(
+	ctx context.Context,
+	path string,
+	sources []Source,
+	waiting func(),
+) (*historyIndex, error) {
 	var uri url.URL
 
 	uri.Scheme, uri.Path = "file", path
@@ -216,11 +303,9 @@ func openIndexDatabase(
 	index.files, index.paths, index.seen = map[string]indexedFile{}, map[string]Source{}, map[string]bool{}
 
 	index.candidates, index.plans, index.excluded = map[int64]bool{}, map[int64]*indexedMatches{}, map[int64]bool{}
-	if err = index.connect(ctx, waiting); err != nil {
-		return nil, errors.Join(err, index.close(ctx))
-	}
+	index.titles = map[int64]titleHits{}
 
-	if err = index.initialize(ctx, sources); err != nil {
+	if err = index.connect(ctx, waiting); err != nil {
 		return nil, errors.Join(err, index.close(ctx))
 	}
 
@@ -318,6 +403,20 @@ func (index *historyIndex) ensureSchema(ctx context.Context) error {
 		return errIndexSchema
 	}
 
+	return index.writeSchema(ctx, version == 0 && appID == 0)
+}
+
+// writeSchema creates or rebuilds the schema. A fresh file first chooses
+// incremental auto-vacuum, which must happen before the first table exists and
+// outside a transaction; on a file that already has tables the pragma changes
+// nothing until a VACUUM.
+func (index *historyIndex) writeSchema(ctx context.Context, fresh bool) error {
+	if fresh {
+		if _, err := index.conn.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL"); err != nil {
+			return index.failure(fmt.Errorf("configure history index: %w", err))
+		}
+	}
+
 	tx, err := index.conn.begin(ctx)
 	if err != nil {
 		return index.failure(fmt.Errorf("create history index: %w", err))
@@ -329,6 +428,50 @@ func (index *historyIndex) ensureSchema(ctx context.Context) error {
 
 	if err = tx.Commit(ctx); err != nil {
 		return index.failure(fmt.Errorf("create history index: %w", err))
+	}
+
+	if index.rebuilt {
+		index.compactRebuilt(ctx)
+	}
+
+	return nil
+}
+
+// compactRebuilt enables incremental vacuum on a rebuilt older schema, which
+// only a VACUUM can apply, and returns the dropped tables' pages to the file
+// system. The new tables are empty, so the VACUUM is quick. It is best-effort
+// and skips the busy retries: while another connection keeps the database
+// busy, the index stays correct and only keeps its free pages.
+func (index *historyIndex) compactRebuilt(ctx context.Context) {
+	_, _ = index.conn.Conn.ExecContext(ctx, "PRAGMA auto_vacuum=INCREMENTAL; VACUUM")
+}
+
+// maintain runs after a refresh that wrote: it merges full-text segments with
+// work in proportion to the text stored and returns free pages to the file
+// system.
+func (index *historyIndex) maintain(ctx context.Context) error {
+	if !index.wrote {
+		return nil
+	}
+
+	if index.writtenBytes > 0 {
+		var pageSize int
+		if err := index.conn.queryRow("PRAGMA page_size").Scan(ctx, &pageSize); err != nil {
+			return index.failure(fmt.Errorf("read history index page size: %w", err))
+		}
+
+		pages := max(1, index.writtenBytes/max(pageSize, 1))
+		if _, err := index.conn.ExecContext(
+			ctx,
+			"INSERT INTO parts_fts(parts_fts, rank) VALUES('merge', ?)",
+			-pages,
+		); err != nil {
+			return index.failure(fmt.Errorf("merge history index: %w", err))
+		}
+	}
+
+	if _, err := index.conn.ExecContext(ctx, "PRAGMA incremental_vacuum"); err != nil {
+		return index.failure(fmt.Errorf("vacuum history index: %w", err))
 	}
 
 	return nil
@@ -472,8 +615,7 @@ func (index *historyIndex) enableWAL(ctx context.Context) error {
 func (index *historyIndex) loadFiles(ctx context.Context) (err error) {
 	rows, err := index.conn.QueryContext(
 		ctx,
-		"SELECT id,"+firstConversationSQL+",harness,path,stamp,checkpoint,issues,omitted FROM files f "+
-			"WHERE "+index.sourceFilter,
+		"SELECT id,harness,path,stamp,issues,omitted FROM files f WHERE "+index.sourceFilter,
 		index.sourceArgs...,
 	)
 	if err != nil {
@@ -489,11 +631,9 @@ func (index *historyIndex) loadFiles(ctx context.Context) (err error) {
 		var file indexedFile
 		if err = rows.Scan(
 			&file.id,
-			&file.resumeID,
 			&file.harness,
 			&file.path,
 			&file.stamp,
-			&file.checkpoint,
 			&file.issues,
 			&file.omitted,
 		); err != nil {
@@ -507,6 +647,22 @@ func (index *historyIndex) loadFiles(ctx context.Context) (err error) {
 
 	if err = rows.Err(); err != nil {
 		return fmt.Errorf("read indexed files: %w", err)
+	}
+
+	return nil
+}
+
+// loadCheckpoint reads the append checkpoint and first conversation row of a
+// history the snapshot loaded without them. A history removed since then has
+// neither, so it is parsed whole.
+func (index *historyIndex) loadCheckpoint(ctx context.Context, file *indexedFile) error {
+	err := index.conn.queryRow(
+		"SELECT coalesce((SELECT checkpoint FROM files WHERE id=?1),''),"+
+			"coalesce((SELECT min(id) FROM conversations WHERE file_id=?1),0)",
+		file.id,
+	).Scan(ctx, &file.checkpoint, &file.resumeID)
+	if err != nil {
+		return index.failure(fmt.Errorf("read history checkpoint: %w", err))
 	}
 
 	return nil
@@ -536,6 +692,10 @@ func (index *historyIndex) endWrite(ctx context.Context) error {
 		return index.failure(fmt.Errorf("commit history index: %w", err))
 	}
 
+	index.wrote = true
+	index.writtenBytes += index.pendingBytes
+	index.pendingBytes = 0
+
 	return nil
 }
 
@@ -544,7 +704,7 @@ func (index *historyIndex) endWrite(ctx context.Context) error {
 func (index *historyIndex) rollbackWrite(ctx context.Context) error {
 	tx := index.tx
 
-	index.tx = nil
+	index.tx, index.pendingBytes = nil, 0
 	if tx == nil {
 		return nil
 	}
@@ -563,10 +723,15 @@ func (index *historyIndex) failure(err error) error {
 }
 
 // commit removes rows of histories that vanished since they were indexed. A warm
-// search has nothing to delete and therefore takes no write lock at all.
+// search has nothing to delete and therefore takes no write lock at all; a
+// snapshot search never writes.
 func (index *historyIndex) commit(ctx context.Context) error {
 	if index.unavailable != nil {
 		return index.unavailable
+	}
+
+	if index.snapshot {
+		return nil
 	}
 
 	var vanished []Source

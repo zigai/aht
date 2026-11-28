@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
@@ -67,7 +68,8 @@ type indexWriter struct {
 
 // refreshJob parses one changed history. previous is the file's indexed state
 // when the job was created, and resumeID its first conversation row, which an
-// append resume extends.
+// append resume extends. titles, when set, keeps a history the prefilter
+// rejects if its titles, which may come from outside its text, match a term.
 type refreshJob struct {
 	source    Source
 	file      historyFile
@@ -75,6 +77,7 @@ type refreshJob struct {
 	exists    bool
 	resumeID  int64
 	prefilter *bytePrefilter
+	titles    *queryPlan
 	filter    Filter
 	metadata  map[string]string
 	done      chan refreshResult
@@ -105,6 +108,7 @@ type pendingFile struct {
 	file     historyFile
 	filter   Filter
 	job      *refreshJob
+	err      error
 	children []pendingFile
 }
 
@@ -210,13 +214,14 @@ func (index *historyIndex) scanFiles(
 	var queue []pendingFile
 
 	batch := new(refreshBatch)
+	current := index.checkUnchanged(ctx, s, source, files, workers)
 
 	for _, file := range files {
 		if ctx.Err() != nil || index.unavailable != nil || s.halted() {
 			break
 		}
 
-		pending := index.pendFamily(ctx, s, source, file, jobs)
+		pending := index.pendFamily(ctx, s, source, file, jobs, current)
 
 		queue = append(queue, pending)
 		if len(queue) > 2*workers {
@@ -241,23 +246,85 @@ func (index *historyIndex) pendFamily(
 	source Source,
 	file historyFile,
 	jobs chan<- *refreshJob,
+	current map[string]bool,
 ) pendingFile {
 	filter := s.query.Filter
+	if index.snapshot {
+		pending := pendingFile{file: file, filter: filter, job: nil, err: nil, children: nil}
+		for _, child := range file.children {
+			pending.children = append(
+				pending.children,
+				pendingFile{file: child, filter: filter, job: nil, err: nil, children: nil},
+			)
+		}
+
+		return pending
+	}
 
 	prefilter := s.prefilterMembers(ctx, file)
 	if len(file.children) > 0 && file.mayMatchTime(filter) {
 		filter.Since = time.Time{}
 	}
 
-	pending := index.pend(s, source, file, jobs, prefilter, filter)
+	pending := index.pend(ctx, s, source, file, jobs, prefilter, filter, current[file.path])
 	for _, child := range file.children {
 		pending.children = append(
 			pending.children,
-			index.pend(s, source, child, jobs, prefilter, filter),
+			index.pend(ctx, s, source, child, jobs, prefilter, filter, current[child.path]),
 		)
 	}
 
 	return pending
+}
+
+// checkUnchanged stats a source's histories in parallel before they are
+// refreshed in discovery order. It only reads the loaded snapshot, so it never
+// touches the index connection.
+func (index *historyIndex) checkUnchanged(
+	ctx context.Context,
+	s *indexScan,
+	source Source,
+	files []historyFile,
+	workers int,
+) map[string]bool {
+	if index.snapshot {
+		return nil
+	}
+
+	var members []historyFile
+	for _, file := range files {
+		members = append(members, file)
+		members = append(members, file.children...)
+	}
+
+	current := make([]bool, len(members))
+
+	var (
+		next atomic.Int64
+		wg   sync.WaitGroup
+	)
+
+	for range min(workers, len(members)) {
+		wg.Go(func() {
+			for {
+				i := int(next.Add(1)) - 1
+				if i >= len(members) || ctx.Err() != nil {
+					return
+				}
+
+				current[i] = index.unchanged(s, source, members[i])
+			}
+		})
+	}
+
+	wg.Wait()
+
+	unchanged := make(map[string]bool, len(members))
+	for i, member := range members {
+		unchanged[member.path] = current[i]
+	}
+
+	return unchanged
 }
 
 func startRefreshWorkers(ctx context.Context, workers int) (chan *refreshJob, *sync.WaitGroup) {
@@ -304,8 +371,24 @@ func (index *historyIndex) unchanged(s *indexScan, source Source, file historyFi
 		readable(file.path)
 }
 
-func (index *historyIndex) newJob(s *indexScan, source Source, file historyFile) *refreshJob {
-	previous, exists := index.files[fileKey(source, file.path)]
+// newJob prepares a reparse, reading the stored checkpoint the snapshot left
+// out.
+func (index *historyIndex) newJob(
+	ctx context.Context,
+	s *indexScan,
+	source Source,
+	file historyFile,
+) (*refreshJob, error) {
+	key := fileKey(source, file.path)
+
+	previous, exists := index.files[key]
+	if exists && previous.checkpoint == "" {
+		if err := index.loadCheckpoint(ctx, &previous); err != nil {
+			return nil, err
+		}
+
+		index.files[key] = previous
+	}
 
 	resumeID := previous.resumeID
 	if file.database {
@@ -319,32 +402,45 @@ func (index *historyIndex) newJob(s *indexScan, source Source, file historyFile)
 		exists:    exists,
 		resumeID:  resumeID,
 		prefilter: nil,
+		titles:    nil,
 		filter:    s.query.Filter,
 		metadata:  s.sourceMetadata,
 		done:      make(chan refreshResult, 1),
 		rebuilt:   index.rebuilt,
-	}
+	}, nil
 }
 
 func (index *historyIndex) pend(
+	ctx context.Context,
 	s *indexScan,
 	source Source,
 	file historyFile,
 	jobs chan<- *refreshJob,
 	prefilter bool,
 	filter Filter,
+	unchanged bool,
 ) pendingFile {
-	pending := pendingFile{file: file, filter: filter, job: nil, children: nil}
-	if !index.unchanged(s, source, file) {
-		pending.job = index.newJob(s, source, file)
-
-		pending.job.filter = filter
-		if prefilter {
-			pending.job.prefilter = s.prefilter
-		}
-
-		jobs <- pending.job
+	pending := pendingFile{file: file, filter: filter, job: nil, err: nil, children: nil}
+	if unchanged {
+		return pending
 	}
+
+	job, err := index.newJob(ctx, s, source, file)
+	if err != nil {
+		pending.err = err
+		return pending
+	}
+
+	job.filter = filter
+	if prefilter {
+		job.prefilter = s.prefilter
+		if s.searchesTitles() {
+			job.titles = s.queryPlan
+		}
+	}
+
+	pending.job = job
+	jobs <- job
 
 	return pending
 }
@@ -400,15 +496,7 @@ func (index *historyIndex) settle(
 	settled := settledFile{path: path, changed: false}
 
 	if pending.job == nil {
-		if ctx.Err() != nil {
-			return settled, false
-		}
-
-		status.Files++
-		progress.Refresh.Checked++
-		progress.Refresh.Unchanged++
-
-		return settled, pending.file.mayMatchTime(pending.filter)
+		return settled, index.settleUnchanged(ctx, s, source, pending, status, progress)
 	}
 
 	result := <-pending.job.done
@@ -466,6 +554,32 @@ func (index *historyIndex) settle(
 	}
 
 	return index.settleParsed(ctx, s, pending.job, result, progress)
+}
+
+// settleUnchanged reports whether a history that needs no parse can be read
+// from the index: it was unchanged, or reading its stored state failed.
+func (index *historyIndex) settleUnchanged(
+	ctx context.Context,
+	s *indexScan,
+	source Source,
+	pending pendingFile,
+	status *SourceStatus,
+	progress *Progress,
+) bool {
+	if pending.err != nil {
+		index.report(s, source, pending.file.path, pending.err)
+		return false
+	}
+
+	if ctx.Err() != nil {
+		return false
+	}
+
+	status.Files++
+	progress.Refresh.Checked++
+	progress.Refresh.Unchanged++
+
+	return index.snapshot || pending.file.mayMatchTime(pending.filter)
 }
 
 func (index *historyIndex) settleParsed(
@@ -710,10 +824,7 @@ func (index *historyIndex) selectIssueMetadata(
 		c := parent.conversation
 
 		selected[c.Path] = selected[c.Path] ||
-			s.issueConversationSelected(
-				c,
-				index.plans[parent.id].qualifies() && !index.excluded[parent.id],
-			)
+			s.issueConversationSelected(c, index.qualifies(s.queryPlan, parent.id))
 		if _, exists := parentMetadata[c.SessionID]; !exists {
 			parentMetadata[c.SessionID] = parent
 		}
@@ -734,7 +845,7 @@ func (index *historyIndex) selectIssueMetadata(
 			selected[child.conversation.Path] = selected[child.conversation.Path] ||
 				s.issueConversationSelected(
 					owner.conversation,
-					index.plans[owner.id].qualifies() && !index.excluded[owner.id],
+					index.qualifies(s.queryPlan, owner.id),
 				)
 		}
 	}
@@ -874,11 +985,6 @@ func parseTranscriptRefresh(
 	}
 
 	result, ok := parseOpenTranscript(ctx, job, reader, writer, file, buffer)
-	if result.skipped {
-		reader.writer = nil
-		reader.sink = discardTranscript{}
-		reader.checkTranscriptFormat(ctx, source, path, file, buffer)
-	}
 
 	if err := file.Close(); err != nil {
 		result.issues = append(
@@ -902,6 +1008,39 @@ func (job *refreshJob) lacksTerms(ctx context.Context, file *os.File) (bool, err
 	return err == nil && !candidate, err
 }
 
+// skipsTitles checks a history the prefilter rejected: it reads the history's
+// identity, recording format issues, and keeps the history only when its
+// titles match a term. The file is rewound for a full parse.
+func (job *refreshJob) skipsTitles(
+	ctx context.Context,
+	reader *parser,
+	file *os.File,
+	buffer *fileIssueBuffer,
+) (bool, error) {
+	identify := &parser{
+		sourceMetadata: reader.sourceMetadata,
+		includeTools:   false,
+		writer:         nil,
+		sink:           discardTranscript{},
+		selected:       reader.selected,
+	}
+
+	scratch := newFileIssueBuffer()
+
+	identified := identify.checkTranscriptFormat(ctx, job.source, job.file.path, file, scratch)
+	if job.titles == nil || identified == nil ||
+		!job.titles.matchTitle(conversationTitle(identified.match.Conversation)).any() {
+		buffer.absorb(scratch)
+		return true, nil
+	}
+
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return false, fmt.Errorf("rewind titled history: %w", err)
+	}
+
+	return false, nil
+}
+
 func parseOpenTranscript(
 	ctx context.Context,
 	job *refreshJob,
@@ -923,8 +1062,20 @@ func parseOpenTranscript(
 	extra := transcriptExtra(job.metadata, source, path)
 
 	result.stamp = stampFile(info) + "|" + extra
-	if result.skipped, result.err = job.lacksTerms(ctx, file); result.skipped || result.err != nil {
+	if result.skipped, result.err = job.lacksTerms(ctx, file); result.err != nil {
 		return result, false
+	}
+
+	if result.skipped {
+		if result.skipped, result.err = job.skipsTitles(
+			ctx,
+			reader,
+			file,
+			buffer,
+		); result.skipped ||
+			result.err != nil {
+			return result, false
+		}
 	}
 
 	if job.isCurrent(result.stamp) {
@@ -1072,6 +1223,8 @@ func (index *historyIndex) writeRefresh(
 		return indexedFile{}, err
 	}
 
+	index.pendingBytes += writer.textBytes()
+
 	current.resumeID = first
 
 	return index.saveRefresh(ctx, source, path, result, current)
@@ -1215,13 +1368,15 @@ func (index *historyIndex) upsertConversation(
 		activeColumn(c),
 		c.Messages,
 		c.GitBranch,
+		conversationTitle(c),
 	}
 
 	id := resumeID
 	if buffered.resumed {
 		_, err = index.tx.ExecContext(
 			ctx,
-			"UPDATE conversations SET metadata=?,cwd=?,root=?,started=?,active=?,messages=?,branch=? WHERE id=?",
+			"UPDATE conversations SET metadata=?,cwd=?,root=?,started=?,active=?,messages=?,"+
+				"branch=?,title=? WHERE id=?",
 			append(columns, id)...,
 		)
 	} else {
@@ -1230,7 +1385,7 @@ func (index *historyIndex) upsertConversation(
 		inserted, err = index.tx.ExecContext(
 			ctx,
 			"INSERT INTO conversations(file_id,metadata,cwd,root,started,"+
-				"active,messages,branch) VALUES(?,?,?,?,?,?,?,?)",
+				"active,messages,branch,title) VALUES(?,?,?,?,?,?,?,?,?)",
 			append([]any{fileID}, columns...)...,
 		)
 		if err == nil {
@@ -1263,6 +1418,12 @@ func (index *historyIndex) insertParts(
 		)
 		if err != nil {
 			return index.failure(fmt.Errorf("index message text: %w", err))
+		}
+
+		// Context parts stay out of the full-text index: default searches never
+		// read them, and role queries that do scan the parts table instead.
+		if part.Role == RoleContext {
+			continue
 		}
 
 		id, err := inserted.LastInsertId()

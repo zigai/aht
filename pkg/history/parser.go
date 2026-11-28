@@ -23,7 +23,7 @@ func (s *search) parser() *parser {
 		writer:         nil,
 		sink:           s,
 		selected: func(t *transcriptState) bool {
-			return s.issueConversationSelected(t.match.Conversation, t.qualifies(len(s.terms)))
+			return s.issueConversationSelected(t.match.Conversation, s.transcriptQualifies(t))
 		},
 	}
 }

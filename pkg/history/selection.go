@@ -1,6 +1,8 @@
 package history
 
 import (
+	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -54,6 +56,26 @@ var filterRules = []filterRule{
 	{accepts: func(f Filter, c Conversation) bool {
 		return f.Model == "" || strings.Contains(strings.ToLower(c.Model), strings.ToLower(f.Model))
 	}, sql: nil},
+	{
+		accepts: func(f Filter, c Conversation) bool {
+			return !slices.Contains(f.ExcludeSessionIDs, c.SessionID)
+		},
+		sql: func(f Filter) (string, []any) {
+			if len(f.ExcludeSessionIDs) == 0 {
+				return "1", nil
+			}
+
+			ids, err := json.Marshal(f.ExcludeSessionIDs)
+			if err != nil {
+				panic(err)
+			}
+
+			return "json_extract(c.metadata,'$.session_id') NOT IN (SELECT value FROM json_each(?))",
+				[]any{
+					string(ids),
+				}
+		},
+	},
 }
 
 var roleRules = []roleRule{

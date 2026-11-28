@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
@@ -57,6 +58,7 @@ func TestBytePrefilterJSONSpellings(t *testing.T) {
 
 			candidate, err := newBytePrefilter(
 				terms,
+				false,
 			).matches(t.Context(), strings.NewReader(test.raw))
 			if err != nil || candidate != test.candidate {
 				t.Fatalf("candidate=%t want=%t err=%v", candidate, test.candidate, err)
@@ -73,7 +75,7 @@ func TestBytePrefilterChunkBoundariesAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	filter := newBytePrefilter(terms)
+	filter := newBytePrefilter(terms, false)
 	for split := 1; split < len("needle"); split++ {
 		body := "first" + strings.Repeat(
 			" ",
@@ -141,6 +143,7 @@ func TestBytePrefilterContainsEveryTextMatch(t *testing.T) {
 
 		candidate, err := newBytePrefilter(
 			terms,
+			false,
 		).matches(t.Context(), strings.NewReader(string(data)))
 		if err != nil {
 			t.Fatal(err)
@@ -191,7 +194,132 @@ func TestRegexLiteralAppearsInEveryMatch(t *testing.T) {
 		if caseSensitive && !strings.Contains(body, m.literal) {
 			t.Fatalf("body %q lacks literal %q of %q", body, m.literal, term.expression)
 		}
+
+		normalized := body
+		if !caseSensitive {
+			normalized = fold(body)
+		}
+
+		if len(m.alternatives) > 0 && !slices.ContainsFunc(
+			m.alternatives,
+			func(alternative string) bool { return strings.Contains(normalized, alternative) },
+		) {
+			t.Fatalf(
+				"body %q lacks every alternative %q of %q",
+				body,
+				m.alternatives,
+				term.expression,
+			)
+		}
+
+		for _, anyTerm := range []bool{false, true} {
+			data, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			candidate, err := newBytePrefilter(
+				matchers,
+				anyTerm,
+			).matches(t.Context(), strings.NewReader(string(data)))
+			if err != nil || !candidate {
+				t.Fatalf("prefilter rejected %q for %q: %v", body, term.expression, err)
+			}
+		}
 	})
+}
+
+func TestRegexAlternativesNarrowShortRequiredLiterals(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		expression    string
+		caseSensitive bool
+		literal       string
+		alternatives  []string
+	}{
+		{"alpha|beta|gamma", false, "", []string{"alpha", "beta", "gamma"}},
+		{"foo|bar|baz", false, "", []string{"foo", "bar", "baz"}},
+		{"Foo|Bar", true, "", []string{"Foo", "Bar"}},
+		{"error|errors|failed", false, "", []string{"error", "failed"}},
+		{"(?:retry|backoff) policy", false, " policy", nil},
+		{"colou?r", false, "colo", nil},
+		{"ab(?:cd|ef)", false, "", []string{"abcd", "abef"}},
+		{"a|bc", false, "", []string{"a", "bc"}},
+		{"[a-z]+ing|tion", false, "", []string{"ing", "tion"}},
+		{`.+x|tion`, false, "", []string{"x", "tion"}},
+		{`.+|tion`, false, "", nil},
+		{"(?i:foo)|bar", true, "", nil},
+	} {
+		matchers, err := compileMatchers(
+			[]string{test.expression},
+			Query{Regex: true, CaseSensitive: test.caseSensitive},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if got := matchers[0]; got.literal != test.literal ||
+			!slices.Equal(got.alternatives, test.alternatives) {
+			t.Errorf(
+				"%q: literal=%q alternatives=%q, want %q and %q",
+				test.expression,
+				got.literal,
+				got.alternatives,
+				test.literal,
+				test.alternatives,
+			)
+		}
+	}
+}
+
+func TestBytePrefilterRequiresEveryOrAnyTerm(t *testing.T) {
+	t.Parallel()
+
+	terms, err := compileMatchers([]string{"walrus|narwhal", "glacier"}, Query{Regex: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		raw       string
+		anyTerm   bool
+		candidate bool
+	}{
+		{`{"text":"narwhal near a glacier"}`, false, true},
+		{`{"text":"walrus only"}`, false, false},
+		{`{"text":"walrus only"}`, true, true},
+		{`{"text":"glacier only"}`, true, true},
+		{`{"text":"neither term"}`, true, false},
+	} {
+		candidate, err := newBytePrefilter(
+			terms,
+			test.anyTerm,
+		).matches(t.Context(), strings.NewReader(test.raw))
+		if err != nil || candidate != test.candidate {
+			t.Errorf(
+				"%s any=%t: candidate=%t want=%t err=%v",
+				test.raw,
+				test.anyTerm,
+				candidate,
+				test.candidate,
+				err,
+			)
+		}
+	}
+
+	unbounded, err := compileMatchers([]string{"glacier", `\d+`}, Query{Regex: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	candidate, err := newBytePrefilter(
+		unbounded,
+		true,
+	).matches(t.Context(), strings.NewReader(`{"text":"2026"}`))
+	if err != nil || !candidate {
+		t.Fatalf("any term without literals rejected a file: candidate=%t err=%v", candidate, err)
+	}
 }
 
 var regexRunes = []rune("abkKsSK" + "ſßẞσςΣθϑϴİıi .")
@@ -316,7 +444,7 @@ func TestExcerptWindowPreservesLongMatchedTerm(t *testing.T) {
 	longTerm := strings.Repeat("a", 300)
 	text := strings.Repeat("p", 80) + longTerm + strings.Repeat("s", 80)
 
-	excerpt := excerptWindow(text, 80, len(longTerm))
+	excerpt := excerptWindow(text, 80, len(longTerm), defaultExcerptRunes)
 	if !strings.Contains(excerpt, longTerm) {
 		t.Fatalf("excerpt truncated long match: len(excerpt)=%d", len(excerpt))
 	}

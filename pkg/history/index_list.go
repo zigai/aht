@@ -1,12 +1,16 @@
 package history
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"slices"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
+	"github.com/zigai/aht/v2/internal/harness/transcript"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
@@ -87,4 +91,39 @@ func (index *historyIndex) listParents() []int64 {
 	}
 
 	return ids
+}
+
+// snapshotFiles lists the indexed histories of source in path order, as a
+// directory walk or an explicit file would find them.
+func (index *historyIndex) snapshotFiles(source Source, directory bool) []historyFile {
+	root := source.Path
+	if !directory {
+		if resolved, err := resolveSymlinkFile(root); err == nil {
+			root = resolved
+		}
+	}
+
+	var files []historyFile
+
+	for _, file := range index.files {
+		if file.harness != string(source.Harness) ||
+			(directory && !within(file.path, root)) || (!directory && file.path != root) {
+			continue
+		}
+
+		path := file.path
+		format := adapters.TranscriptFor(source.Harness).Format(path)
+		files = append(files, historyFile{
+			path:       path,
+			database:   format == transcript.FormatDatabase,
+			compressed: format == transcript.FormatCompressed,
+			open:       func() (*os.File, error) { return os.Open(path) },
+			stat:       func() (os.FileInfo, error) { return os.Stat(path) },
+			children:   nil,
+		})
+	}
+
+	slices.SortFunc(files, func(a, b historyFile) int { return cmp.Compare(a.path, b.path) })
+
+	return files
 }

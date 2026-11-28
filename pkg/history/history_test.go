@@ -438,7 +438,7 @@ func TestPartialSearchAndLimits(t *testing.T) {
 			Terms: []string{
 				"x",
 			},
-			Sort: "relevance",
+			Sort: "score",
 		},
 		{
 			Terms: []string{
@@ -446,6 +446,11 @@ func TestPartialSearchAndLimits(t *testing.T) {
 			},
 			Presence: registry.PresenceUnknown,
 		},
+		{Terms: []string{"x", "y"}, Any: true, SameMessage: true},
+		{Terms: []string{"x"}, ExcerptRunes: -1},
+		{Terms: []string{"x"}, ExcludeHarnesses: []registry.Harness{"bad"}},
+		{Terms: []string{"x"}, NoRefresh: true, IncludeTools: true},
+		{Terms: []string{"x"}, NoRefresh: true, Role: history.RoleTool},
 	} {
 		if _, err := c.Search(t.Context(), q); !errors.Is(err, history.ErrInvalidQuery) {
 			t.Fatalf("invalid query accepted: %#v", q)
@@ -1819,4 +1824,124 @@ func TestLastMessageRejectsAMissingSessionOrAnUnknownRole(t *testing.T) {
 			)
 		}
 	}
+}
+
+func TestTitlesMatchWithoutARole(t *testing.T) {
+	t.Parallel()
+
+	tree := writeHistory(t, t.TempDir(), "session.jsonl", treeHistory)
+	kimi := t.TempDir()
+	session := "sessions/wd_project_0123456789ab/native-session/"
+	writeHistory(t, kimi, session+"state.json", `{"id":"native-session","title":"Authentication `+
+		`work","titleKind":"custom","cwd":"/work/example-project"}`)
+	writeHistory(t, kimi, session+"agents/main/wire.jsonl", kimiWireHistory)
+
+	for _, source := range []history.Source{
+		{Harness: registry.Harness("pi"), Path: tree},
+		{Harness: registry.Harness("kimi-code"), Path: kimi},
+	} {
+		for _, mode := range searchModes(t, []history.Source{source}) {
+			for _, test := range []struct {
+				query   history.Query
+				matches int
+			}{
+				{history.Query{Terms: []string{"authentication"}}, 1},
+				{history.Query{Terms: []string{"authentication"}, Role: history.RoleAll}, 1},
+				{history.Query{Terms: []string{"authentication"}, Role: history.RoleUser}, 0},
+				{history.Query{Terms: []string{"authentication", "refresh"}}, 1},
+				{history.Query{Terms: []string{"refresh"}, Exclude: []string{"authentication"}}, 0},
+			} {
+				result, err := mode.catalog.Search(t.Context(), test.query)
+				if err != nil || len(result.Matches) != test.matches {
+					t.Fatalf(
+						"%s %s %#v: %d matches, %v",
+						source.Harness,
+						mode.name,
+						test.query,
+						len(result.Matches),
+						err,
+					)
+				}
+
+				if test.matches == 1 && len(test.query.Terms) == 1 &&
+					(result.Matches[0].MatchingParts != 0 || len(result.Matches[0].Excerpts) != 0) {
+					t.Fatalf(
+						"%s %s title-only match = %#v",
+						source.Harness,
+						mode.name,
+						result.Matches[0],
+					)
+				}
+			}
+		}
+	}
+}
+
+func TestNoRefreshSearchesTheIndexAsStored(t *testing.T) {
+	t.Parallel()
+
+	path := writeHistory(t, t.TempDir(), "session.jsonl", treeHistory)
+	catalog := history.Catalog{
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+		Sources:   []history.Source{{Harness: registry.Harness("pi"), Path: path}},
+	}
+	stored := history.Query{
+		Terms:     []string{"refresh token"},
+		NoRefresh: true,
+	}
+
+	result, err := catalog.Search(t.Context(), stored)
+	if !errors.Is(err, history.ErrIndexUnavailable) || !result.IndexUnavailable ||
+		len(result.Matches) != 0 {
+		t.Fatalf("search without an index = %#v, %v", result, err)
+	}
+
+	if _, err := os.Stat(catalog.IndexPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("search without an index created it: %v", err)
+	}
+
+	refreshed, err := catalog.Search(t.Context(), history.Query{Terms: []string{"refresh token"}})
+	requireMatches(t, refreshed, err, 1)
+
+	appended := `{"type":"message","id":"u2","timestamp":"2026-09-01T00:00:03Z",` +
+		`"message":{"role":"user","content":"walrus refresh token"}}` + "\n"
+
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := file.WriteString(appended); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err = catalog.Search(t.Context(), stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := cmp.Diff(
+		refreshed.Matches,
+		result.Matches,
+	); diff != "" || len(result.Refresh) != 1 || result.Refresh[0].Reparsed != 0 {
+		t.Fatalf("stored search (-refreshed +stored):\n%s\nrefresh=%#v", diff, result.Refresh)
+	}
+
+	walrus := history.Query{Terms: []string{"walrus"}, NoRefresh: true}
+	result, err = catalog.Search(t.Context(), walrus)
+	requireMatches(t, result, err, 0)
+
+	listed, err := catalog.List(
+		t.Context(),
+		history.ListQuery{NoRefresh: true},
+	)
+	requireMatches(t, listed, err, 1)
+
+	walrus.NoRefresh = false
+	result, err = catalog.Search(t.Context(), walrus)
+	requireMatches(t, result, err, 1)
 }

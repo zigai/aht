@@ -19,7 +19,6 @@ import (
 )
 
 const (
-	excerptRunes        = 240
 	scannerInitialBytes = 4096
 	promptRunes         = 160
 )
@@ -34,6 +33,7 @@ type transcriptHeader struct {
 type transcriptState struct {
 	conversationHits
 
+	excerpts    excerptPool[Excerpt]
 	match       Match
 	recognized  bool
 	excluded    bool
@@ -89,12 +89,15 @@ func newDatabaseTranscript(c Conversation) transcriptState {
 			Conversation:   c,
 			Excerpts:       nil,
 			MatchingParts:  0,
+			Score:          0,
 			ResumeCommand:  nil,
 			RegistryStates: nil,
 		},
 		recognized:  true,
 		hits:        nil,
 		count:       0,
+		best:        0,
+		excerpts:    excerptPool[Excerpt]{candidates: nil, kept: nil},
 		excluded:    false,
 		lastMessage: "",
 		projection:  "",
@@ -127,16 +130,14 @@ func (t *transcriptState) absorb(child *transcriptState, excerpts int) {
 
 	t.conversationHits.absorb(child.conversationHits)
 	t.match.MatchingParts = t.count
-	room := max(excerpts-len(t.match.Excerpts), 0)
-	t.match.Excerpts = append(
-		t.match.Excerpts,
-		child.match.Excerpts[:min(room, len(child.match.Excerpts))]...,
-	)
+	t.excerpts.absorb(&child.excerpts, excerpts)
 }
 
-// qualifies reports whether every term matched and no exclusion did.
-func (t *transcriptState) qualifies(terms int) bool {
-	return !t.excluded && t.conversationHits.qualifies(terms)
+// qualifies reports whether t satisfies the query's terms, through its parts
+// or titles, and no exclusion matched.
+func (s *queryPlan) transcriptQualifies(t *transcriptState) bool {
+	return !t.excluded &&
+		s.qualifies(t.conversationHits, s.matchTitle(conversationTitle(t.match.Conversation)))
 }
 
 func (s *parser) scanJSONL(
@@ -528,10 +529,11 @@ func (t *transcriptState) countMessage(role Role, id string, line int) {
 	}
 }
 
-// matchText records the first match of any term in one message part and builds
-// a bounded window around it. Tool parts are skipped unless the query includes
-// tools: this is the only place that decision is made for matching, so
-// conversation metadata stays independent of IncludeTools.
+// matchText records which terms match one message part and keeps a bounded
+// window around its first match while the part may still become an excerpt.
+// Tool parts are skipped unless the query includes tools: this is the only
+// place that decision is made for matching, so conversation metadata stays
+// independent of IncludeTools.
 func (s *queryPlan) matchText(
 	t *transcriptState,
 	role Role,
@@ -556,34 +558,41 @@ func (s *queryPlan) matchText(
 		}
 	}
 
-	if t.hits == nil {
-		t.hits = make([]bool, len(s.terms))
-	}
-
-	anchor, length, matched := t.recordHits(s.terms, body, normalized)
+	hits, anchor, length, matched := s.partHits(body, normalized)
 	if !matched {
 		return
 	}
 
-	t.count++
+	t.record(hits, len(s.terms))
 
 	t.match.MatchingParts = t.count
-	if len(t.match.Excerpts) >= s.query.Excerpts {
+	if !t.excerpts.wants(hits, s.query.Excerpts) {
 		return
 	}
 
-	text := excerptWindow(body, anchor, length)
-	t.match.Excerpts = append(
-		t.match.Excerpts,
-		Excerpt{
-			Role:      role,
-			Text:      text,
-			Spans:     spans(text, s.terms),
-			MessageID: id,
-			Line:      line,
-			Timestamp: timestamp,
-		},
-	)
+	t.excerpts.add(hits, s.excerpt(role, body, anchor, length, id, line, timestamp))
+}
+
+// excerpt builds the bounded window of a matching part around its first match.
+func (s *queryPlan) excerpt(
+	role Role,
+	body string,
+	anchor int,
+	length int,
+	id string,
+	line int,
+	timestamp time.Time,
+) Excerpt {
+	text := excerptWindow(body, anchor, length, s.query.ExcerptRunes)
+
+	return Excerpt{
+		Role:      role,
+		Text:      text,
+		Spans:     spans(text, s.terms),
+		MessageID: id,
+		Line:      line,
+		Timestamp: timestamp,
+	}
 }
 
 func (s *queryPlan) skipsPart(t *transcriptState, role Role) bool {
@@ -594,32 +603,7 @@ func (s *queryPlan) skipsPart(t *transcriptState, role Role) bool {
 	return !s.query.acceptsRole(role)
 }
 
-func (t *transcriptState) recordHits(
-	terms []matcher,
-	body string,
-	normalized string,
-) (int, int, bool) {
-	anchor, length, matched := 0, 0, false
-
-	for i, m := range terms {
-		offset, runes, ok := m.first(body, normalized)
-		if !ok {
-			continue
-		}
-
-		t.hits[i] = true
-
-		if !matched || offset < anchor {
-			anchor, length = offset, runes
-		}
-
-		matched = true
-	}
-
-	return anchor, length, matched
-}
-
-func excerptWindow(body string, anchor int, needleRunes int) string {
+func excerptWindow(body string, anchor int, needleRunes int, excerptRunes int) string {
 	start := max(0, anchor-excerptRunes/4)
 	end := max(start+excerptRunes, anchor+needleRunes)
 	startByte, endByte := len(body), len(body)
@@ -639,7 +623,7 @@ func excerptWindow(body string, anchor int, needleRunes int) string {
 	}
 
 	if anchor > runeIndex {
-		return excerptWindow(body, runeIndex, needleRunes)
+		return excerptWindow(body, runeIndex, needleRunes, excerptRunes)
 	}
 
 	excerpt := body[startByte:endByte]

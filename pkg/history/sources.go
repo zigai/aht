@@ -94,6 +94,20 @@ func (buffer *fileIssueBuffer) recordIssue(issue Issue) {
 	buffer.omitted[issue.Path] += omitted
 }
 
+// absorb records the issues of other, which buffered a pass whose result was
+// kept.
+func (buffer *fileIssueBuffer) absorb(other *fileIssueBuffer) {
+	for _, issues := range other.issues {
+		for _, issue := range issues {
+			buffer.recordIssue(issue)
+		}
+	}
+
+	for path, omitted := range other.omitted {
+		buffer.omitted[path] += omitted
+	}
+}
+
 func (buffer *fileIssueBuffer) issue(source Source, path string, err error) {
 	buffer.recordIssue(Issue{Source: source, Path: path, Message: err.Error(), IsRecord: false})
 }
@@ -133,7 +147,10 @@ func (s *search) scanSource(ctx context.Context, source Source) {
 
 	var files []historyFile
 
-	if info.IsDir() {
+	switch {
+	case s.index != nil && s.index.snapshot:
+		files = groupChildren(source.Harness, s.index.snapshotFiles(source, info.IsDir()))
+	case info.IsDir():
 		root, err := os.OpenRoot(path)
 		if err != nil {
 			s.issue(source, path, err)
@@ -144,37 +161,52 @@ func (s *search) scanSource(ctx context.Context, source Source) {
 		}
 		defer s.closeReader(source, path, root)
 
-		s.loadSourceMetadata(source, path, true)
-
-		if s.index == nil {
-			files = s.walkDirectory(ctx, source, root)
-		} else {
-			files = s.index.walkDirectory(
-				ctx,
-				s.directoryScan(),
-				source,
-				root,
-			)
-		}
-
-		files = groupChildren(source.Harness, files)
-	} else if file, ok := s.singleFile(source, path); ok {
-		s.loadSourceMetadata(source, file.path, false)
-		files = []historyFile{file}
-	}
-
-	switch {
-	case s.mode == scanModeSearch && s.query.IncludeTools:
-		scanToolsFiles(ctx, s, source, files, &status)
-	case s.index != nil:
-		s.scanIndex(ctx, source, files, &status)
+		files = s.discoverDirectory(ctx, source, root)
 	default:
-		s.scanFilesParallel(ctx, source, files, &status)
+		if file, ok := s.singleFile(source, path); ok {
+			s.loadSourceMetadata(source, file.path, false)
+			files = []historyFile{file}
+		}
 	}
+
+	s.scanDiscovered(ctx, source, files, &status)
 
 	if s.failureCount() > before {
 		status.Status = StatusFailed
 	}
+}
+
+func (s *search) scanDiscovered(
+	ctx context.Context,
+	source Source,
+	files []historyFile,
+	status *SourceStatus,
+) {
+	switch {
+	case s.mode == scanModeSearch && s.query.IncludeTools:
+		scanToolsFiles(ctx, s, source, files, status)
+	case s.index != nil:
+		s.scanIndex(ctx, source, files, status)
+	default:
+		s.scanFilesParallel(ctx, source, files, status)
+	}
+}
+
+func (s *search) discoverDirectory(
+	ctx context.Context,
+	source Source,
+	root *os.Root,
+) []historyFile {
+	s.loadSourceMetadata(source, source.Path, true)
+
+	var files []historyFile
+	if s.index == nil {
+		files = s.walkDirectory(ctx, source, root)
+	} else {
+		files = s.index.walkDirectory(ctx, s.directoryScan(), source, root)
+	}
+
+	return groupChildren(source.Harness, files)
 }
 
 func (s *search) failureCount() int {
@@ -416,7 +448,7 @@ func (s *search) scanFileGroup(
 		default:
 			buffer.selectConversation(
 				c.match.Conversation,
-				s.issueConversationSelected(c.match.Conversation, c.qualifies(len(s.terms))),
+				s.issueConversationSelected(c.match.Conversation, s.transcriptQualifies(c)),
 			)
 			s.add(ctx, c)
 		}
@@ -425,7 +457,7 @@ func (s *search) scanFileGroup(
 	if t != nil {
 		buffer.selectConversation(
 			t.match.Conversation,
-			s.issueConversationSelected(t.match.Conversation, t.qualifies(len(s.terms))),
+			s.issueConversationSelected(t.match.Conversation, s.transcriptQualifies(t)),
 		)
 		s.add(ctx, t)
 	}
@@ -455,7 +487,7 @@ func (s *search) readTranscriptFile(
 	case candidate || file.compressed:
 		parsed = s.parser().scanTranscript(ctx, source, file.path, opened, buffer)
 	default:
-		s.parser().checkTranscriptFormat(ctx, source, file.path, opened, buffer)
+		parsed = s.scanTitled(ctx, source, file.path, opened, buffer)
 	}
 
 	if err := opened.Close(); err != nil {
@@ -463,6 +495,36 @@ func (s *search) readTranscriptFile(
 	}
 
 	return parsed, true
+}
+
+// scanTitled checks a history the prefilter rejected. Titles can come from
+// outside the history's text, so it is parsed when the titles its identity
+// carries match a term; otherwise only format issues are recorded.
+func (s *search) scanTitled(
+	ctx context.Context,
+	source Source,
+	path string,
+	file *os.File,
+	buffer *fileIssueBuffer,
+) *transcriptState {
+	identify := s.parser()
+	identify.sink = discardTranscript{}
+
+	scratch := newFileIssueBuffer()
+
+	identified := identify.checkTranscriptFormat(ctx, source, path, file, scratch)
+	if identified == nil ||
+		!s.matchTitle(conversationTitle(identified.match.Conversation)).any() {
+		buffer.absorb(scratch)
+		return nil
+	}
+
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		buffer.issue(source, path, fmt.Errorf("rewind titled history: %w", err))
+		return nil
+	}
+
+	return s.parser().scanTranscript(ctx, source, path, file, buffer)
 }
 
 func (f Filter) acceptsModificationTime(modified time.Time) bool {

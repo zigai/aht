@@ -237,11 +237,11 @@ func TestFoldExcerptWindows(t *testing.T) {
 				t.Fatalf("excerpt = %q, want %q", excerpt, tt.want)
 			}
 
-			if runes := utf8.RuneCountInString(excerpt); runes > excerptRunes+2 {
+			if runes := utf8.RuneCountInString(excerpt); runes > defaultExcerptRunes+2 {
 				t.Fatalf(
 					"excerpt of %d runes exceeds the %d-rune window: %q",
 					runes,
-					excerptRunes,
+					defaultExcerptRunes,
 					excerpt,
 				)
 			}

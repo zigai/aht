@@ -60,20 +60,21 @@ type singleFlagValue struct {
 }
 
 type searchOptions struct {
-	query       history.Query
-	harnesses   []string
-	role        string
-	since       string
-	until       string
-	presence    string
-	sort        string
-	groupBy     string
-	format      string
-	sources     []string
-	stream      bool
-	verbose     bool
-	listing     bool
-	minMessages int
+	query            history.Query
+	harnesses        []string
+	excludeHarnesses []string
+	role             string
+	since            string
+	until            string
+	presence         string
+	sort             string
+	groupBy          string
+	format           string
+	sources          []string
+	stream           bool
+	verbose          bool
+	listing          bool
+	minMessages      int
 }
 
 // searchProgress shows a transient scan status on an interactive stderr while
@@ -123,7 +124,8 @@ func (app *application) newSearchCommand() *cobra.Command {
 		Use:   "search [text...]",
 		Short: "Search or list retained conversations across coding-agent harnesses",
 		Long: "Search local conversation content, including sessions created before AHT was installed.\n" +
-			"Every text argument must appear in a conversation; --not excludes conversations.\n" +
+			"Every text argument must appear in a conversation, in its messages or titles;\n" +
+			"--any needs one of them, --same-message all in one message; --not excludes conversations.\n" +
 			"Matches are literal and case-insensitive by default; --regex and --word change matching.\n" +
 			"Without text, lists conversations selected by the filters.\n" +
 			"System and reasoning content are excluded. Results are " +
@@ -132,6 +134,7 @@ func (app *application) newSearchCommand() *cobra.Command {
 			"1; skipped malformed records are reported as warnings.",
 		Example: "  aht search \"refresh token\"\n" +
 			"  aht search token refresh --not oauth --harness codex,claude --since 7d\n" +
+			"  aht search retry backoff jitter --any --sort relevance --no-refresh\n" +
 			"  aht search --dir ~/Projects/myapp --since 2w\n" +
 			"  aht search 'retry(ing)?' --regex --dir ~/Projects/myapp --format resume\n" +
 			"  aht search --group-by project --since 30d\n" +
@@ -167,6 +170,18 @@ func (app *application) newSearchCommand() *cobra.Command {
 		"harness",
 		nil,
 		"filter by harness `<name,...>` (repeatable)",
+	)
+	flags.StringSliceVar(
+		&options.excludeHarnesses,
+		"exclude-harness",
+		nil,
+		"skip harness `<name,...>` (repeatable)",
+	)
+	flags.StringSliceVar(
+		&options.query.ExcludeSessionIDs,
+		"exclude-id",
+		nil,
+		"skip conversations with session ID `<id,...>` (repeatable)",
 	)
 	flags.StringArrayVar(
 		&options.query.Dirs,
@@ -223,6 +238,18 @@ func (app *application) newSearchCommand() *cobra.Command {
 		"exclude conversations containing `<text>` (repeatable)",
 	)
 	flags.BoolVar(
+		&options.query.Any,
+		"any",
+		false,
+		"match conversations containing any text argument instead of all",
+	)
+	flags.BoolVar(
+		&options.query.SameMessage,
+		"same-message",
+		false,
+		"require every text argument in one message",
+	)
+	flags.BoolVar(
 		&options.query.Regex,
 		"regex",
 		false,
@@ -253,11 +280,17 @@ func (app *application) newSearchCommand() *cobra.Command {
 		0,
 		"show at most `<count>` excerpts per conversation (default 3)",
 	)
+	flags.IntVar(
+		&options.query.ExcerptRunes,
+		"excerpt-chars",
+		0,
+		"show excerpts of about `<count>` characters (default 240)",
+	)
 	flags.StringVar(
 		&options.sort,
 		"sort",
 		"",
-		"order by `<updated|created|matches|messages>` (default updated)",
+		"order by `<updated|created|matches|messages|relevance>` (default updated)",
 	)
 	flags.IntVar(
 		&options.query.Limit,
@@ -270,6 +303,12 @@ func (app *application) newSearchCommand() *cobra.Command {
 		"stream",
 		false,
 		"print matches as they are found instead of sorted",
+	)
+	flags.BoolVar(
+		&options.query.NoRefresh,
+		"no-refresh",
+		false,
+		"search the existing index without reading changed histories",
 	)
 	flags.StringVar(
 		&options.groupBy,
@@ -304,6 +343,7 @@ func (app *application) newSearchCommand() *cobra.Command {
 		"format",
 		"min-messages",
 		"excerpts",
+		"excerpt-chars",
 		"limit",
 	} {
 		flag := flags.Lookup(name)
@@ -348,6 +388,15 @@ func (options *searchOptions) validateFilters(now time.Time) error {
 		}
 
 		options.query.Harnesses = append(options.query.Harnesses, id)
+	}
+
+	for _, name := range options.excludeHarnesses {
+		id, err := adapters.Parse(strings.TrimSpace(name))
+		if err != nil {
+			return fmt.Errorf("search --exclude-harness: %w", err)
+		}
+
+		options.query.ExcludeHarnesses = append(options.query.ExcludeHarnesses, id)
 	}
 
 	var err error
@@ -558,7 +607,17 @@ func (app *application) runSearch(
 		return err
 	}
 
-	return searchFailure(searchErr)
+	return searchFailure(snapshotFailure(searchErr, opts))
+}
+
+// snapshotFailure explains a missing or outdated index to a --no-refresh
+// search, which never reads native history instead.
+func snapshotFailure(err error, opts searchOptions) error {
+	if !opts.query.NoRefresh || !errors.Is(err, history.ErrIndexUnavailable) {
+		return err
+	}
+
+	return fmt.Errorf("%w; search once without --no-refresh to build it", err)
 }
 
 func (app *application) writeSearchOutput(
@@ -629,6 +688,7 @@ func (app *application) runSearchStream(
 	} else {
 		result, searchErr = historyCatalog.Stream(ctx, opts.query, yield)
 	}
+
 	defer refreshSkippedHistory(
 		result,
 		func() error { return startHistoryRefresh(ctx, historyCatalog.Sources) },
@@ -648,7 +708,7 @@ func (app *application) runSearchStream(
 
 	app.writeSearchDiagnostics(result, opts)
 
-	return searchFailure(searchErr)
+	return searchFailure(snapshotFailure(searchErr, opts))
 }
 
 func (app *application) writeStreamMatch(match history.Match, opts searchOptions, tty bool) error {

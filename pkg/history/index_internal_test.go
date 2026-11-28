@@ -1605,19 +1605,25 @@ func generatedHistoryQuery(property *rapid.T, count int) Query {
 		"\x00after",
 		"\u754c",
 		"absent-token",
+		"title-token",
 	}
 
+	operator := rapid.SampledFrom([]string{"all", "any", "same"}).Draw(property, "operator")
+
 	query := Query{
-		Terms:   rapid.SliceOfN(rapid.SampledFrom(terms), 1, 3).Draw(property, "terms"),
-		Exclude: rapid.SliceOfN(rapid.SampledFrom(terms), 0, 2).Draw(property, "exclude"),
-		Regex:   rapid.Bool().Draw(property, "regex"),
-		Word:    rapid.Bool().Draw(property, "word"),
+		Terms:       rapid.SliceOfN(rapid.SampledFrom(terms), 1, 3).Draw(property, "terms"),
+		Exclude:     rapid.SliceOfN(rapid.SampledFrom(terms), 0, 2).Draw(property, "exclude"),
+		Any:         operator == "any",
+		SameMessage: operator == "same",
+		Regex:       rapid.Bool().Draw(property, "regex"),
+		Word:        rapid.Bool().Draw(property, "word"),
 		Role: rapid.SampledFrom([]Role{"", "user", "assistant", "context", "tool", "all"}).
 			Draw(property, "role"),
 		IncludeTools:  rapid.Bool().Draw(property, "include tools"),
 		CaseSensitive: rapid.Bool().Draw(property, "case sensitive"),
 		Excerpts:      rapid.IntRange(0, 5).Draw(property, "excerpts"),
-		Sort: rapid.SampledFrom([]Sort{SortUpdated, SortCreated, SortMatches, SortMessages}).
+		ExcerptRunes:  rapid.SampledFrom([]int{0, 1, 12}).Draw(property, "excerpt runes"),
+		Sort: rapid.SampledFrom([]Sort{SortUpdated, SortCreated, SortMatches, SortMessages, SortRelevance}).
 			Draw(property, "sort"),
 		Limit: rapid.IntRange(0, count+2).Draw(property, "query limit"),
 		Dirs: rapid.SliceOfN(rapid.SampledFrom([]string{"/work", "/work/alpha", "/work/beta", "/other"}), 0, 4).
@@ -1653,6 +1659,12 @@ func generatedHistoryQuery(property *rapid.T, count int) Query {
 	if query.Regex {
 		for index, term := range query.Terms {
 			query.Terms[index] = regexp.QuoteMeta(term)
+		}
+
+		if rapid.Bool().Draw(property, "alternation") {
+			query.Terms[0] += "|" + regexp.QuoteMeta(
+				rapid.SampledFrom(terms).Draw(property, "alternative"),
+			)
 		}
 
 		for index, term := range query.Exclude {
@@ -1694,6 +1706,22 @@ func generatedHistory(property *rapid.T, harness registry.Harness, id string) []
 
 	body := marshalGeneratedHistoryRecord(property, header)
 	nativeUsers := rapid.Bool().Draw(property, "native users")
+
+	if title := rapid.SampledFrom([]string{"", "title-token", "needle title"}).
+		Draw(property, "title"); title != "" {
+		switch harness {
+		case "pi", "omp":
+			body = append(body, marshalGeneratedHistoryRecord(
+				property,
+				map[string]any{"type": "session_info", "name": title},
+			)...)
+		case "claude":
+			body = append(body, marshalGeneratedHistoryRecord(
+				property,
+				map[string]any{"type": "custom-title", "sessionId": id, "customTitle": title},
+			)...)
+		}
+	}
 
 	body = append(
 		body,
@@ -4094,6 +4122,10 @@ func TestStaleAppendResumeContinuesFromStoredCheckpoint(t *testing.T) {
 	}
 
 	previous := index.files[fileKey(source, path)]
+	if err := index.loadCheckpoint(t.Context(), &previous); err != nil {
+		t.Fatal(err)
+	}
+
 	job := &refreshJob{
 		source:   source,
 		file:     file,
@@ -4401,5 +4433,528 @@ func TestFileStampSurvivesDeviceRenumbering(t *testing.T) {
 
 	if before == stampFile(statFileInfo{FileInfo: info, stat: &replaced}) {
 		t.Fatal("stamp ignored a replaced file")
+	}
+}
+
+// operatorFixture holds Claude conversations that spread three terms
+// differently, one titled conversation, and a pi conversation in another
+// source.
+func operatorFixture(t *testing.T) Catalog {
+	t.Helper()
+	claude, pi := t.TempDir(), t.TempDir()
+
+	files := map[string]string{
+		"focus.jsonl": claudeRecord("user", "focus", "/work/a", "main", "2026-09-04T10:00:00Z",
+			"retry with backoff and jitter", "") +
+			claudeRecord(
+				"assistant",
+				"focus",
+				"/work/a",
+				"main",
+				"2026-09-04T10:01:00Z",
+				"done",
+				"",
+			),
+		"spread.jsonl": claudeRecord("user", "spread", "/work/a", "main", "2026-09-03T10:00:00Z",
+			"retry the request", "") +
+			claudeRecord("assistant", "spread", "/work/a", "main", "2026-09-03T10:01:00Z",
+				"retry again", "") +
+			claudeRecord("user", "spread", "/work/a", "main", "2026-09-03T10:02:00Z",
+				"retry once more", "") +
+			claudeRecord("assistant", "spread", "/work/a", "main", "2026-09-03T10:03:00Z",
+				"use backoff", "") +
+			claudeRecord("user", "spread", "/work/a", "main", "2026-09-03T10:04:00Z",
+				"add jitter later", ""),
+		"partial.jsonl": claudeRecord("user", "partial", "/work/b", "main", "2026-09-02T10:00:00Z",
+			"retry only", ""),
+		"titled.jsonl": `{"type":"custom-title","sessionId":"titled","customTitle":"Backoff tuning"}` + "\n" +
+			claudeRecord(
+				"user",
+				"titled",
+				"/work/b",
+				"main",
+				"2026-09-01T10:00:00Z",
+				"jitter talk",
+				"",
+			),
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(claude, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	other := `{"type":"session","id":"other","cwd":"/work/c","timestamp":"2026-09-05T10:00:00Z"}
+{"type":"message","id":"u1","timestamp":"2026-09-05T10:00:00Z","message":{"role":"user","content":"retry with backoff"}}
+{"type":"message","id":"a1","timestamp":"2026-09-05T10:01:00Z","message":{"role":"assistant","content":"and jitter"}}
+`
+	if err := os.WriteFile(filepath.Join(pi, "other.jsonl"), []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	return Catalog{
+		Sources: []Source{
+			{Harness: registry.Harness("claude"), Path: claude},
+			{Harness: registry.Harness("pi"), Path: pi},
+		},
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+	}
+}
+
+func TestQueryOperatorsMatchDirectScan(t *testing.T) {
+	t.Parallel()
+
+	terms := []string{"retry", "backoff", "jitter"}
+	tests := []struct {
+		name  string
+		query Query
+		want  []string
+	}{
+		{"every term", Query{Terms: terms}, []string{"other", "focus", "spread"}},
+		{
+			"any term",
+			Query{Terms: terms, Any: true},
+			[]string{"other", "focus", "spread", "partial", "titled"},
+		},
+		{"same message", Query{Terms: terms, SameMessage: true}, []string{"focus"}},
+		{
+			"same message regex",
+			Query{Terms: []string{"ret.y", "back(off)?"}, Regex: true, SameMessage: true},
+			[]string{"other", "focus"},
+		},
+		{
+			"excluded harness",
+			Query{Terms: terms, Any: true, ExcludeHarnesses: []registry.Harness{"pi"}},
+			[]string{"focus", "spread", "partial", "titled"},
+		},
+		{
+			"excluded harness overrides selection",
+			Query{
+				Terms:            terms,
+				Harnesses:        []registry.Harness{"pi", "claude"},
+				ExcludeHarnesses: []registry.Harness{"claude"},
+			},
+			[]string{"other"},
+		},
+		{
+			"excluded session",
+			Query{Terms: terms, ExcludeSessionIDs: []string{"focus", "foc"}},
+			[]string{"other", "spread"},
+		},
+		{
+			"titles match terms",
+			Query{Terms: []string{"backoff", "jitter"}},
+			[]string{"other", "focus", "spread", "titled"},
+		},
+		{"title only", Query{Terms: []string{"tuning"}}, []string{"titled"}},
+		{
+			"titles match every role",
+			Query{Terms: []string{"tuning"}, Role: RoleAll},
+			[]string{"titled"},
+		},
+		{"roles skip titles", Query{Terms: []string{"tuning"}, Role: RoleUser}, []string{}},
+		{
+			"title exclusion",
+			Query{Terms: []string{"jitter"}, Exclude: []string{"tuning"}},
+			[]string{"other", "focus", "spread"},
+		},
+		{
+			"same message title",
+			Query{Terms: []string{"backoff", "tuning"}, SameMessage: true},
+			[]string{"titled"},
+		},
+		{
+			"regex alternation",
+			Query{Terms: []string{"backoff|jitter"}, Regex: true},
+			[]string{"other", "focus", "spread", "titled"},
+		},
+		{
+			"relevance",
+			Query{Terms: terms, Sort: SortRelevance},
+			[]string{"focus", "other", "spread"},
+		},
+		{
+			"relevance with a limit",
+			Query{Terms: terms, Sort: SortRelevance, Limit: 2},
+			[]string{"focus", "other"},
+		},
+		{
+			"relevance of any term",
+			Query{Terms: terms, Any: true, Sort: SortRelevance, Excerpts: 1},
+			nil,
+		},
+		{"short excerpts", Query{Terms: []string{"jitter"}, ExcerptRunes: 4}, nil},
+		{
+			"case-sensitive same message",
+			Query{Terms: []string{"retry", "with"}, SameMessage: true, CaseSensitive: true},
+			[]string{"other", "focus"},
+		},
+	}
+
+	for _, mode := range []string{"cold", "warm"} {
+		c := operatorFixture(t)
+		if mode == "warm" {
+			if _, err := c.Refresh(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		for _, tt := range tests {
+			got, err := c.Search(t.Context(), tt.query)
+			if err != nil {
+				t.Fatalf("%s %s: %v", mode, tt.name, err)
+			}
+
+			if diff := cmp.Diff(tt.want, sessionIDs(got)); tt.want != nil && diff != "" {
+				t.Errorf("%s %s (-want +got):\n%s", mode, tt.name, diff)
+			}
+
+			compareIndexedSearch(t, c, tt.query)
+		}
+	}
+}
+
+func TestQueryOperatorsShapeMatches(t *testing.T) {
+	t.Parallel()
+	c := operatorFixture(t)
+
+	spread := func(result Result) Match {
+		t.Helper()
+
+		for _, match := range result.Matches {
+			if match.Conversation.SessionID == "spread" {
+				return match
+			}
+		}
+
+		t.Fatalf("spread did not match: %#v", result.Matches)
+
+		return Match{}
+	}
+
+	result, err := c.Search(t.Context(), Query{Terms: []string{"retry", "backoff", "jitter"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := cmp.Diff(
+		[]string{"retry the request", "use backoff", "add jitter later"},
+		excerptTexts(spread(result)),
+	); diff != "" {
+		t.Fatalf("multi-term excerpts (-want +got):\n%s", diff)
+	}
+
+	if match := spread(result); match.MatchingParts != 5 || match.Score != 0 {
+		t.Fatalf("unsorted match = %d parts, score %v", match.MatchingParts, match.Score)
+	}
+
+	result, err = c.Search(t.Context(), Query{Terms: []string{"retry"}, Excerpts: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if diff := cmp.Diff(
+		[]string{"retry the request", "retry again"},
+		excerptTexts(spread(result)),
+	); diff != "" {
+		t.Fatalf("single-term excerpts (-want +got):\n%s", diff)
+	}
+
+	result, err = c.Search(t.Context(), Query{Terms: []string{"request"}, ExcerptRunes: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got := spread(result).Excerpts[0].Text; got != "… request" {
+		t.Fatalf("short excerpt = %q", got)
+	}
+
+	result, err = c.Search(t.Context(), Query{Terms: []string{"tuning"}, Sort: SortRelevance})
+	if err != nil || len(result.Matches) != 1 {
+		t.Fatalf("title search = %#v, %v", result, err)
+	}
+
+	if match := result.Matches[0]; match.MatchingParts != 0 || match.Excerpts != nil ||
+		match.Score <= 0 {
+		t.Fatalf("title-only match = %#v", match)
+	}
+}
+
+func TestNarrowedTermsFollowChangedChildHistories(t *testing.T) {
+	t.Parallel()
+	c, root := childFixture(t)
+
+	if _, err := c.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, terms := range [][]string{{"deploy", "gremlin"}, {"gremlin", "deploy", "helper"}} {
+		got, err := c.Search(t.Context(), Query{Terms: terms})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if diff := cmp.Diff([]string{"main"}, sessionIDs(got)); diff != "" {
+			t.Fatalf("%q (-want +got):\n%s", terms, diff)
+		}
+
+		compareIndexedSearch(t, c, Query{Terms: terms})
+	}
+
+	appendRecord(
+		t,
+		filepath.Join(root, "main", "subagents", "agent-1.jsonl"),
+		claudeRecord(
+			"user",
+			"main",
+			"/work/z",
+			"topic",
+			"2026-09-01T10:02:00Z",
+			"a late walrus",
+			"",
+		),
+	)
+
+	for _, terms := range [][]string{{"deploy", "walrus"}, {"walrus", "deploy"}} {
+		got, err := c.Search(t.Context(), Query{Terms: terms})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if diff := cmp.Diff([]string{"main"}, sessionIDs(got)); diff != "" {
+			t.Fatalf("%q after child append (-want +got):\n%s", terms, diff)
+		}
+
+		compareIndexedSearch(t, c, Query{Terms: terms})
+	}
+}
+
+func TestRegexAlternationUsesFullTextIndex(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+
+	var body strings.Builder
+	body.WriteString(`{"type":"session","id":"many","cwd":"/work"}` + "\n")
+
+	for n := range 2 * directoryScanThreshold {
+		text := "ordinary message"
+
+		switch n {
+		case 3:
+			text = "the alpha release"
+		case 40:
+			text = "a gamma ray"
+		}
+
+		fmt.Fprintf(&body, `{"type":"message","message":{"role":"user","content":%q}}`+"\n", text)
+	}
+
+	if err := os.WriteFile(path, []byte(body.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := Catalog{
+		Sources:   []Source{{Harness: registry.Harness("pi"), Path: path}},
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+	}
+	query := Query{Terms: []string{"alpha|beta|gamma"}, Regex: true}
+
+	got, err := c.Search(t.Context(), query)
+	if err != nil || len(got.Matches) != 1 || got.Matches[0].MatchingParts != 2 {
+		t.Fatalf("alternation search = %#v, %v", got, err)
+	}
+
+	compareIndexedSearch(t, c, query)
+
+	plan := queryPlan{mode: scanModeSearch, query: query}
+	if err := plan.compile(); err != nil {
+		t.Fatal(err)
+	}
+
+	index := openTestHistoryIndex(t, c)
+
+	statement, args, verify, err := index.partQuery(t.Context(), &plan, plan.terms, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if !strings.Contains(statement, "parts_fts MATCH ?") || !verify ||
+		!slices.Contains(args, any(`"alpha" OR "beta" OR "gamma"`)) {
+		t.Fatalf("alternation plan = %s %#v verify=%t", statement, args, verify)
+	}
+}
+
+func TestIndexKeepsContextPartsOutOfFullText(t *testing.T) {
+	t.Parallel()
+
+	body := "{\"type\":\"session\",\"id\":\"s\",\"cwd\":\"/work\"}\n{\"type\":\"message\",\"id\"" +
+		":\"c\",\"message\":{\"role\":\"user\",\"content\":\"<environment_context>context-on" +
+		"ly</environment_context>\"}}\n{\"type\":\"message\",\"id\":\"u\",\"message\":{\"rol" +
+		"e\":\"user\",\"content\":\"typed context-only\"}}\n"
+
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := Catalog{
+		Sources:   []Source{{Harness: registry.Harness("pi"), Path: path}},
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+	}
+	if _, err := c.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, role := range []Role{"", RoleContext, RoleAll, RoleUser} {
+		compareIndexedSearch(t, c, Query{Terms: []string{"context-only"}, Role: role, Excerpts: 5})
+	}
+
+	var stored, indexed int
+	if err := openIndexDatabaseForTest(t, c.IndexPath).QueryRowContext(
+		t.Context(),
+		"SELECT count(*) FILTER (WHERE role='context'), count(*) FILTER (WHERE role='context' AND "+
+			"id IN (SELECT rowid FROM parts_fts WHERE parts_fts MATCH '\"context-only\"')) FROM parts",
+	).Scan(&stored, &indexed); err != nil {
+		t.Fatal(err)
+	}
+
+	if stored != 1 || indexed != 0 {
+		t.Fatalf("context parts = %d, in full text = %d", stored, indexed)
+	}
+}
+
+func TestIndexReclaimsFreePages(t *testing.T) {
+	t.Parallel()
+	c := parityFixture(t)
+
+	database := openIndexDatabaseForTest(t, c.IndexPath)
+	if _, err := c.Search(t.Context(), Query{Terms: []string{"needle"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var mode int
+	if err := database.QueryRowContext(t.Context(), "PRAGMA auto_vacuum").Scan(&mode); err != nil ||
+		mode != incrementalAutoVacuum {
+		t.Fatalf("new index auto_vacuum = %d, %v", mode, err)
+	}
+
+	large := strings.Repeat("needle haystack ", 64<<10)
+	for _, name := range []string{"0.jsonl", "1.jsonl"} {
+		appendRecord(
+			t,
+			filepath.Join(c.Sources[0].Path, name),
+			`{"type":"message","message":{"role":"user","content":"`+large+`"}}`+"\n",
+		)
+	}
+
+	if _, err := c.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"0.jsonl", "1.jsonl"} {
+		if err := os.WriteFile(
+			filepath.Join(c.Sources[0].Path, name),
+			[]byte(`{"type":"session","id":"`+name+`","cwd":"/work/a"}`+"\n"),
+			0o600,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if _, err := c.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	var free int
+	if err := database.QueryRowContext(t.Context(), "PRAGMA freelist_count").
+		Scan(&free); err != nil ||
+		free != 0 {
+		t.Fatalf("free pages after refresh = %d, %v", free, err)
+	}
+}
+
+func TestRebuiltIndexEnablesIncrementalVacuum(t *testing.T) {
+	t.Parallel()
+	c := parityFixture(t)
+
+	if _, err := c.Search(t.Context(), Query{Terms: []string{"needle"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	database := openIndexDatabaseForTest(t, c.IndexPath)
+	if _, err := database.ExecContext(
+		t.Context(),
+		"PRAGMA auto_vacuum=NONE; VACUUM; PRAGMA user_version=6",
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	compareIndexedSearch(t, c, Query{Terms: []string{"needle"}})
+
+	var mode, version int
+	if err := database.QueryRowContext(
+		t.Context(),
+		"SELECT a.auto_vacuum, v.user_version FROM pragma_auto_vacuum a, pragma_user_version v",
+	).Scan(&mode, &version); err != nil || mode != incrementalAutoVacuum || version != indexVersion {
+		t.Fatalf("rebuilt index auto_vacuum=%d version=%d, %v", mode, version, err)
+	}
+}
+
+func openIndexDatabaseForTest(t *testing.T, path string) *sql.DB {
+	t.Helper()
+
+	database, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() {
+		if err := database.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	return database
+}
+
+// incrementalAutoVacuum is the PRAGMA auto_vacuum value of INCREMENTAL.
+const incrementalAutoVacuum = 2
+
+func excerptTexts(match Match) []string {
+	texts := make([]string, 0, len(match.Excerpts))
+	for _, excerpt := range match.Excerpts {
+		texts = append(texts, excerpt.Text)
+	}
+
+	return texts
+}
+
+func TestSnapshotRejectsOutdatedIndexWithoutRebuilding(t *testing.T) {
+	t.Parallel()
+	c := parityFixture(t)
+
+	if _, err := c.Search(t.Context(), Query{Terms: []string{"needle"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	database := openIndexDatabaseForTest(t, c.IndexPath)
+	if _, err := database.ExecContext(t.Context(), "PRAGMA user_version=6"); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := c.Search(
+		t.Context(),
+		Query{Terms: []string{"needle"}, NoRefresh: true},
+	)
+	if !errors.Is(err, ErrIndexUnavailable) || !errors.Is(err, errOlderIndex) ||
+		!result.IndexUnavailable {
+		t.Fatalf("outdated snapshot = %#v, %v", result, err)
+	}
+
+	var version int
+	if err := database.QueryRowContext(t.Context(), "PRAGMA user_version").
+		Scan(&version); err != nil ||
+		version != 6 {
+		t.Fatalf("snapshot search changed the schema version to %d, %v", version, err)
 	}
 }
