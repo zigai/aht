@@ -3,6 +3,7 @@ package agy
 import (
 	"bufio"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,12 +11,25 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/zigai/aht/v2/internal/harness/titlefile"
 	"github.com/zigai/aht/v2/internal/harness/transcript"
 )
 
 const promptHistoryName = "history.jsonl"
+
+const (
+	summaryColumnsQuery = "SELECT name FROM pragma_table_info('conversation_summaries')"
+	summaryQuery        = "SELECT conversation_id, workspace_uris, title FROM conversation_summaries"
+	// A summaries table without a title column still supplies workspaces.
+	untitledSummaryQuery = "SELECT conversation_id, workspace_uris, '' FROM conversation_summaries"
+)
+
+type conversationMetadata struct {
+	Workspace string `json:"workspace,omitzero"`
+	Title     string `json:"title,omitzero"`
+}
 
 func isTranscriptFile(name string) bool {
 	return name == fullTranscriptName || name == compactTranscriptName
@@ -61,23 +75,40 @@ func transcriptSourceMetadata(
 	}
 
 	ctx := context.Background()
-	workspaces := make(map[string]string)
+	conversations := make(map[string]conversationMetadata)
 
 	databasePath := filepath.Join(dir, titleDatabaseName)
-	if err := readSummaryWorkspaces(ctx, databasePath, workspaces); err != nil {
+	if err := readSummaries(ctx, databasePath, conversations); err != nil {
 		issue(databasePath, err)
 	}
 
 	// Prompt history fills conversations the database lacks or stores without a workspace.
 	historyPath := filepath.Join(dir, promptHistoryName)
-	if err := readPromptHistoryWorkspaces(ctx, historyPath, workspaces); err != nil {
+	if err := readPromptHistoryWorkspaces(ctx, historyPath, conversations); err != nil {
 		issue(historyPath, err)
 	}
 
-	return workspaces
+	// Each value is the conversation's encoded metadata, so the transcript
+	// stamp changes when either its workspace or its title changes.
+	metadata := make(map[string]string, len(conversations))
+	for id, conversation := range conversations {
+		encoded, err := json.Marshal(conversation)
+		if err != nil {
+			issue(databasePath, fmt.Errorf("encode Antigravity conversation metadata: %w", err))
+			continue
+		}
+
+		metadata[id] = string(encoded)
+	}
+
+	return metadata
 }
 
-func readSummaryWorkspaces(ctx context.Context, path string, workspaces map[string]string) error {
+func readSummaries(
+	ctx context.Context,
+	path string,
+	conversations map[string]conversationMetadata,
+) error {
 	db, err := transcript.OpenDatabase(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -89,32 +120,70 @@ func readSummaryWorkspaces(ctx context.Context, path string, workspaces map[stri
 
 	defer func() { _ = db.Close() }()
 
-	rows, err := db.QueryContext(
-		ctx,
-		"SELECT conversation_id, workspace_uris FROM conversation_summaries",
-	)
+	query := untitledSummaryQuery
+
+	titled, err := hasTitleColumn(ctx, db)
 	if err != nil {
-		return fmt.Errorf("query Antigravity conversation workspaces: %w", err)
+		return err
+	}
+
+	if titled {
+		query = summaryQuery
+	}
+
+	rows, err := db.QueryContext(ctx, query)
+	if err != nil {
+		return fmt.Errorf("query Antigravity conversation summaries: %w", err)
 	}
 
 	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
-		var id, uris string
-		if err := rows.Scan(&id, &uris); err != nil {
-			return fmt.Errorf("read Antigravity conversation workspace: %w", err)
+		var id, uris, title string
+		if err := rows.Scan(&id, &uris, &title); err != nil {
+			return fmt.Errorf("read Antigravity conversation summary: %w", err)
 		}
 
-		if workspace := firstWorkspace(uris); id != "" && workspace != "" {
-			workspaces[id] = workspace
+		conversation := conversationMetadata{
+			Workspace: firstWorkspace(uris),
+			Title:     strings.TrimSpace(title),
+		}
+		if id != "" && (conversation.Workspace != "" || conversation.Title != "") {
+			conversations[id] = conversation
 		}
 	}
 
 	if err := rows.Err(); err != nil {
-		return fmt.Errorf("read Antigravity conversation workspaces: %w", err)
+		return fmt.Errorf("read Antigravity conversation summaries: %w", err)
 	}
 
 	return nil
+}
+
+func hasTitleColumn(ctx context.Context, db *sql.DB) (bool, error) {
+	rows, err := db.QueryContext(ctx, summaryColumnsQuery)
+	if err != nil {
+		return false, fmt.Errorf("query Antigravity conversation summary columns: %w", err)
+	}
+
+	defer func() { _ = rows.Close() }()
+
+	titled := false
+
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return false, fmt.Errorf("read Antigravity conversation summary column: %w", err)
+		}
+
+		titled = titled || name == "title"
+	}
+
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("read Antigravity conversation summary columns: %w", err)
+	}
+
+	return titled, nil
 }
 
 func firstWorkspace(uris string) string {
@@ -136,7 +205,7 @@ func firstWorkspace(uris string) string {
 func readPromptHistoryWorkspaces(
 	ctx context.Context,
 	path string,
-	workspaces map[string]string,
+	conversations map[string]conversationMetadata,
 ) error {
 	file, err := titlefile.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -174,8 +243,9 @@ func readPromptHistoryWorkspaces(
 			continue
 		}
 
-		if _, ok := workspaces[entry.ConversationID]; !ok {
-			workspaces[entry.ConversationID] = filepath.Clean(entry.Workspace)
+		if conversation := conversations[entry.ConversationID]; conversation.Workspace == "" {
+			conversation.Workspace = filepath.Clean(entry.Workspace)
+			conversations[entry.ConversationID] = conversation
 		}
 	}
 }
@@ -187,9 +257,20 @@ func initializeTranscript(decoder *transcript.Decoder) {
 	}
 
 	decoder.Conversation.SessionID = id
-	if workspace := decoder.Metadata[id]; workspace != "" {
-		decoder.Conversation.CWD = workspace
-		decoder.Conversation.ProjectRoot = workspace
+
+	var conversation conversationMetadata
+	if encoded := decoder.Metadata[id]; encoded != "" &&
+		json.Unmarshal([]byte(encoded), &conversation) != nil {
+		return
+	}
+
+	if conversation.Workspace != "" {
+		decoder.Conversation.CWD = conversation.Workspace
+		decoder.Conversation.ProjectRoot = conversation.Workspace
+	}
+
+	if conversation.Title != "" {
+		decoder.Conversation.Title = conversation.Title
 	}
 }
 
