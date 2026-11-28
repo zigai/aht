@@ -225,6 +225,7 @@ func (claudeHarness) Transcript() transcript.Reader {
 	return transcript.Reader{
 		Patterns:   []string{"*.jsonl"},
 		Sources:    transcriptSources,
+		SkipFile:   workflowJournal,
 		Record:     readTranscriptRecord,
 		FastRecord: readFastRecord,
 		UserParts:  userPromptParts,
@@ -239,6 +240,11 @@ func transcriptSources(home string) ([]string, error) {
 			"projects",
 		),
 	}, nil
+}
+
+func workflowJournal(path string) bool {
+	return filepath.Base(path) == "journal.jsonl" &&
+		filepath.Base(filepath.Dir(filepath.Dir(path))) == "workflows"
 }
 
 // subagentParent maps <session>/subagents/agent-<id>.jsonl, which Claude Code
