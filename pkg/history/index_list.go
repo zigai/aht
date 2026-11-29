@@ -23,6 +23,16 @@ func (index *historyIndex) prefetchConversations(ctx context.Context, s *queryPl
 	seen := map[int64]bool{}
 
 	predicate, args := index.listSelectionSQL(s.query.Filter)
+	if s.query.filtersTools() {
+		if len(index.toolHits) == 0 {
+			predicate += " AND (f.issues<>'[]' AND f.issues<>'')"
+		} else {
+			predicate += " AND (c.id IN (SELECT value FROM json_each(?)) OR (f.issues<>'[]' AND f.issues<>''))"
+
+			args = append(args, idList(slices.Collect(maps.Keys(index.toolHits))))
+		}
+	}
+
 	if s.sessionPrefix != "" {
 		session, values := sessionPrefixSQL(s.sessionPrefix)
 		predicate += " AND " + session
