@@ -57,6 +57,16 @@ Search past conversations:
 
 ```sh
 aht search "refresh token"
+aht search retry backoff --same-message --sort relevance --no-refresh
+aht search migration --any-of jsonb,is_json --file models.py --include-tool-calls
+aht search --tool apply_patch --since 7d --no-subagents --count
+```
+
+Read one conversation from the results by its session ID or a unique prefix:
+
+```sh
+aht show 0f3c2a --tail 5
+aht show 0f3c2a --around-line 120 --context 5 --highlight token
 ```
 
 ## Configuration
