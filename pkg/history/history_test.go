@@ -557,28 +557,16 @@ func TestMissingUnsupportedAndSymlinkSources(t *testing.T) {
 		Sources: []history.Source{
 			{Harness: registry.Harness("pi"), Path: root},
 			{Harness: registry.Harness("codex"), Path: filepath.Join(root, "absent")},
-			{Harness: registry.Harness("cursor"), Path: root},
+			{Harness: registry.Harness("unregistered"), Path: root},
 		},
 	}
 
 	result, err := c.Search(t.Context(), history.Query{Terms: []string{"refresh"}})
-	if !errors.Is(err, history.ErrIncomplete) || len(result.Matches) != 0 ||
+	if !errors.Is(err, history.ErrIncomplete) || !errors.Is(err, history.ErrUnsupportedHarness) ||
+		len(result.Matches) != 0 ||
 		result.Sources[1].Status != "missing" ||
 		result.Sources[2].Status != "unsupported" {
 		t.Fatalf("coverage = %#v, %v", result, err)
-	}
-
-	if _, err := c.Search(
-		t.Context(),
-		history.Query{
-			Terms:     []string{"refresh"},
-			Harnesses: []registry.Harness{registry.Harness("cursor")},
-		},
-	); !errors.Is(
-		err,
-		history.ErrIncomplete,
-	) {
-		t.Fatalf("explicit unsupported search = %v", err)
 	}
 }
 

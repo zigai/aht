@@ -1122,29 +1122,30 @@ func TestSearchJSONKeepsOmittedIssues(t *testing.T) {
 	}
 }
 
-func TestSearchCLIUnsupportedSourceSummaryListsHarnessOnce(t *testing.T) {
-	searchCLIHome(t)
-	first := filepath.Join(t.TempDir(), "first.jsonl")
-	second := filepath.Join(t.TempDir(), "second.jsonl")
-	writeSearchFixture(t, first)
-	writeSearchFixture(t, second)
-	args := []string{
-		"--no-config", "--store", filepath.Join(t.TempDir(), "state.json"),
-		"search", "refresh",
-		"--source", "cursor=" + first,
-		"--source", "cursor=" + second,
+func TestSearchUnsupportedSummaryListsHarnessOnce(t *testing.T) {
+	t.Parallel()
+
+	// Every registered harness has a reader, so CLI sources cannot reach this
+	// state; the summary is checked on a search result instead.
+	result := history.Result{
+		Sources: []history.SourceStatus{
+			{
+				Source: history.Source{Harness: registry.Harness("cursor"), Path: "/first.jsonl"},
+				Status: "unsupported",
+			},
+			{
+				Source: history.Source{Harness: registry.Harness("cursor"), Path: "/second.jsonl"},
+				Status: "unsupported",
+			},
+		},
 	}
 
-	var stdout, stderr bytes.Buffer
-	if code := executeCLI(
-		t.Context(),
-		args,
-		strings.NewReader(""),
-		&stdout,
-		&stderr,
-	); code != exitCodeGeneral {
-		t.Fatalf("unsupported sources code=%d stderr=%q", code, stderr.String())
-	}
+	var stderr bytes.Buffer
+
+	app := &application{stderr: &stderr}
+	app.writeSearchDiagnostics(result, searchOptions{
+		sources: []string{"cursor=/first.jsonl", "cursor=/second.jsonl"},
+	})
 
 	if !strings.Contains(stderr.String(), "History readers unavailable: cursor.") {
 		t.Fatalf("missing harness summary: %q", stderr.String())
