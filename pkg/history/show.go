@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -35,15 +36,23 @@ var (
 // IgnoreHarnesses, and IgnorePaths behave as in [Filter].
 //
 // Role selects messages like [Query.Role]: empty selects user and assistant
-// messages. IncludeTools, or RoleTool, reads the native transcript instead of
-// the index, because the index holds no tool text; NoRefresh reads the
-// existing index without refreshing it and cannot be combined with tools.
+// messages. IncludeTools, RoleTool, or RoleToolOutput reads the native
+// transcript instead of the index, because the index holds no tool output, and
+// so does IncludeToolCalls or RoleToolCall unless NoRefresh is set. NoRefresh
+// reads the existing index without refreshing it and cannot be combined with
+// tool output; tool calls read from the index keep their first 4096 bytes.
 //
 // Head and Tail keep the first or last messages; AroundLine keeps Context
 // messages, three when zero, on each side of the message on or nearest the
-// one-based transcript line; Offset skips messages. Head, Tail, AroundLine,
-// and Offset select different windows, so at most one may be set. Limit caps
-// the returned messages; zero returns the whole window.
+// one-based transcript line; Offset skips messages. AroundFile restricts the
+// AroundLine anchor to messages from that history file, which tells a folded
+// child history's lines apart from the conversation's own; a relative path is
+// also compared after resolving it against the working directory. Head, Tail,
+// AroundLine, and Offset select different windows, so at most one may be set.
+// Limit caps the returned messages; zero returns the whole window.
+//
+// Highlight lists literal, case-insensitive texts whose matches fill the Spans
+// of every returned message.
 type ReadQuery struct {
 	SessionID        string             `json:"session_id"`
 	Harnesses        []registry.Harness `json:"harnesses,omitempty"`
@@ -51,7 +60,9 @@ type ReadQuery struct {
 	IncludeTools     bool               `json:"include_tools,omitempty"`
 	IncludeToolCalls bool               `json:"include_tool_calls,omitempty"`
 	NoRefresh        bool               `json:"no_refresh,omitempty"`
+	Highlight        []string           `json:"highlight,omitempty"`
 	AroundLine       int                `json:"around_line,omitempty"`
+	AroundFile       string             `json:"around_file,omitempty"`
 	Context          int                `json:"context,omitempty"`
 	Head             int                `json:"head,omitempty"`
 	Tail             int                `json:"tail,omitempty"`
@@ -64,7 +75,9 @@ type ReadQuery struct {
 
 // ReadResult is one conversation's selected messages in conversation order,
 // with child histories that share its session after its own messages.
-// Messages carry their full text without match spans. TotalMessages counts the
+// Messages carry their full text, with match spans only for Highlight, and the
+// Path of the history they came from when it is not the conversation's own.
+// TotalMessages counts the
 // messages the role selects before windowing, StartIndex is the zero-based
 // position of the first returned message among them, and Truncated reports
 // that fewer than TotalMessages were returned.
@@ -102,6 +115,10 @@ func (q ReadQuery) Validate() error {
 
 	if err := validateRole(q.Role); err != nil {
 		return err
+	}
+
+	if err := validateTermText(q.Highlight); err != nil {
+		return fmt.Errorf("highlight: %w", err)
 	}
 
 	for _, count := range []struct {
@@ -143,9 +160,13 @@ func (q ReadQuery) validateWindow() error {
 		return fmt.Errorf("%w: context needs an around line", ErrInvalidQuery)
 	}
 
-	if q.NoRefresh && (q.IncludeTools || q.IncludeToolCalls || toolRole(q.Role)) {
+	if q.AroundFile != "" && q.AroundLine == 0 {
+		return fmt.Errorf("%w: around file needs an around line", ErrInvalidQuery)
+	}
+
+	if q.NoRefresh && q.messagePlan().query.scansToolOutput() {
 		return fmt.Errorf(
-			"%w: tool text is not indexed, so reading tools must refresh native history",
+			"%w: tool output is not indexed, so reading it must refresh native history",
 			ErrInvalidQuery,
 		)
 	}
@@ -175,7 +196,7 @@ func (q ReadQuery) messagePlan() *queryPlan {
 	return plan
 }
 
-func (q ReadQuery) window(messages []Excerpt) (int, int, error) {
+func (q ReadQuery) window(messages []Excerpt, path string) (int, int, error) {
 	total := len(messages)
 	start, end := 0, total
 
@@ -185,12 +206,9 @@ func (q ReadQuery) window(messages []Excerpt) (int, int, error) {
 	case q.Tail > 0:
 		start = max(0, total-q.Tail)
 	case q.AroundLine > 0 && total > 0:
-		anchor, ok := nearestLine(messages, q.AroundLine)
-		if !ok {
-			return 0, 0, fmt.Errorf(
-				"%w: the conversation records no transcript lines to read around",
-				ErrInvalidQuery,
-			)
+		anchor, err := q.anchor(messages, path)
+		if err != nil {
+			return 0, 0, err
 		}
 
 		around := cmp.Or(q.Context, defaultReadContext)
@@ -206,11 +224,49 @@ func (q ReadQuery) window(messages []Excerpt) (int, int, error) {
 	return start, end, nil
 }
 
-func nearestLine(messages []Excerpt, line int) (int, bool) {
+func (q ReadQuery) anchor(messages []Excerpt, path string) (int, error) {
+	from := func(Excerpt) bool { return true }
+
+	if q.AroundFile != "" {
+		file := filepath.Clean(q.AroundFile)
+
+		resolved := file
+		if !filepath.IsAbs(file) {
+			if absolute, err := filepath.Abs(file); err == nil {
+				resolved = absolute
+			}
+		}
+
+		from = func(message Excerpt) bool {
+			own := filepath.Clean(cmp.Or(message.Path, path))
+			return own == file || own == resolved
+		}
+
+		if !slices.ContainsFunc(messages, from) {
+			return 0, fmt.Errorf(
+				"%w: no selected message comes from history %q",
+				ErrInvalidQuery,
+				q.AroundFile,
+			)
+		}
+	}
+
+	anchor, ok := nearestLine(messages, q.AroundLine, from)
+	if !ok {
+		return 0, fmt.Errorf(
+			"%w: the conversation records no transcript lines to read around",
+			ErrInvalidQuery,
+		)
+	}
+
+	return anchor, nil
+}
+
+func nearestLine(messages []Excerpt, line int, from func(Excerpt) bool) (int, bool) {
 	best, distance := -1, 0
 
 	for i, message := range messages {
-		if message.Line <= 0 {
+		if message.Line <= 0 || !from(message) {
 			continue
 		}
 
@@ -238,6 +294,13 @@ func (c Catalog) Read(ctx context.Context, query ReadQuery) (ReadResult, error) 
 		return result, err
 	}
 
+	var literal Query
+
+	highlights, err := compileMatchers(query.Highlight, literal)
+	if err != nil {
+		return result, err
+	}
+
 	target, err := c.resolveRead(ctx, query)
 	if err != nil {
 		return result, err
@@ -246,7 +309,11 @@ func (c Catalog) Read(ctx context.Context, query ReadQuery) (ReadResult, error) 
 	plan := query.messagePlan()
 
 	var messages []Excerpt
-	if plan.query.scansTools() || target.scan.result.IndexUnavailable {
+
+	// Indexed tool calls keep only their first 4096 bytes, so a refreshing
+	// read takes them from the native history in full.
+	if target.scan.result.IndexUnavailable || plan.query.scansToolOutput() ||
+		(plan.query.IncludeToolCalls && !query.NoRefresh) {
 		messages, err = target.readTranscripts(ctx, plan)
 	} else {
 		messages, err = c.readIndexed(ctx, target, plan)
@@ -256,13 +323,23 @@ func (c Catalog) Read(ctx context.Context, query ReadQuery) (ReadResult, error) 
 		return result, err
 	}
 
-	start, end, err := query.window(messages)
+	path := target.match.Conversation.Path
+	messages = ownExcerptPaths(messages, path)
+
+	start, end, err := query.window(messages, path)
 	if err != nil {
 		return result, err
 	}
 
 	result.Conversation = target.match.Conversation
 	result.Messages = slices.Clone(messages[start:end])
+
+	if len(highlights) > 0 {
+		for i := range result.Messages {
+			result.Messages[i].Spans = spans(result.Messages[i].Text, highlights)
+		}
+	}
+
 	result.TotalMessages = len(messages)
 	result.StartIndex = start
 	result.Truncated = end-start < len(messages)
@@ -278,6 +355,9 @@ func (c Catalog) resolveRead(ctx context.Context, query ReadQuery) (readTarget, 
 	target.scan = new(search)
 	target.scan.mode = scanModeList
 	target.scan.query = (ListQuery{Filter: query.filter(), Sort: "", Limit: 0}).searchQuery()
+	// Only conversations the session ID can pick are listed, so a snapshot
+	// read loads just their histories from the index.
+	target.scan.sessionPrefix = query.SessionID
 
 	sources, err := c.begin(ctx, target.scan)
 	if err != nil {
@@ -394,7 +474,7 @@ func (c Catalog) readIndexed(
 		scope = []Source{source}
 	}
 
-	index, err := openIndexSnapshot(
+	index, err := openIndexReader(
 		ctx,
 		c.IndexPath,
 		target.scan.indexSources(scope),
@@ -405,6 +485,14 @@ func (c Catalog) readIndexed(
 	}
 
 	defer func() { err = errors.Join(err, index.close(ctx)) }()
+
+	path := target.match.Conversation.Path
+	if err := index.loadFiles(ctx, historyScope{
+		clause: "(SELECT * FROM files WHERE harness=?1 AND (path=?2 OR parent_path=?2)) f",
+		args:   []any{string(target.match.Conversation.Harness), path},
+	}, ""); err != nil {
+		return nil, indexUnavailable(err)
+	}
 
 	conversations, err := index.sessionFamily(ctx, target.match.Conversation)
 	if err != nil {
@@ -510,13 +598,23 @@ func (index *historyIndex) readMessages(
 
 	predicate, args := query.rolePredicate("1", nil)
 
-	rows, err := index.conn.QueryContext(
-		ctx,
-		"SELECT p.role,p.body,p.message_id,p.line,p.timestamp FROM parts p "+
-			"JOIN json_each(?) j ON j.value=p.conversation_id WHERE "+predicate+
-			" ORDER BY j.key,p.id",
-		append([]any{string(ids)}, args...)...,
-	)
+	// Parts and tool calls share one id sequence in transcript order.
+	statement := "SELECT j.key,p.id,p.role,p.body,p.message_id,p.line,p.timestamp,f.path " +
+		"FROM json_each(?) j JOIN parts p ON p.conversation_id=j.value " +
+		"JOIN conversations c ON c.id=j.value JOIN files f ON f.id=c.file_id WHERE " + predicate
+
+	args = append([]any{string(ids)}, args...)
+
+	if query.acceptsRole(RoleToolCall) {
+		statement += " UNION ALL SELECT j.key,p.id,'" + string(RoleToolCall) + "',p.body," +
+			"p.message_id,p.line,p.timestamp,f.path FROM json_each(?) j " +
+			"JOIN tool_calls p ON p.conversation_id=j.value " +
+			"JOIN conversations c ON c.id=j.value JOIN files f ON f.id=c.file_id"
+
+		args = append(args, string(ids))
+	}
+
+	rows, err := index.conn.QueryContext(ctx, statement+" ORDER BY 1,2", args...)
 	if err != nil {
 		return nil, index.failure(fmt.Errorf("query indexed messages: %w", err))
 	}
@@ -527,15 +625,19 @@ func (index *historyIndex) readMessages(
 
 	for rows.Next() {
 		var (
+			key, id   int64
 			message   Excerpt
 			timestamp string
 		)
 		if err := rows.Scan(
+			&key,
+			&id,
 			&message.Role,
 			&message.Text,
 			&message.MessageID,
 			&message.Line,
 			&timestamp,
+			&message.Path,
 		); err != nil {
 			return nil, fmt.Errorf("read indexed message: %w", err)
 		}
@@ -706,8 +808,26 @@ func (collector *readCollector) part(t *transcriptState, part Excerpt) {
 	}
 
 	if collector.plan.query.acceptsRole(part.Role) {
+		part.Path = t.match.Conversation.Path
 		collector.parts = append(collector.parts, part)
 	}
 }
 
 func (*readCollector) conversation(context.Context, *transcriptState) {}
+
+// sessionPrefixSQL selects the conversations whose session ID starts with
+// prefix as a range of the indexed session column.
+func sessionPrefixSQL(prefix string) (string, []any) {
+	upper := []byte(prefix)
+	for len(upper) > 0 && upper[len(upper)-1] == 0xff {
+		upper = upper[:len(upper)-1]
+	}
+
+	if len(upper) == 0 {
+		return "c.session>=?", []any{prefix}
+	}
+
+	upper[len(upper)-1]++
+
+	return "c.session>=? AND c.session<?", []any{prefix, string(upper)}
+}

@@ -21,11 +21,12 @@ func scanToolsFiles(
 	metadata := new(search)
 	metadata.scanEnvironment = s.scanEnvironment
 	metadata.queryPlan = queryPlan{
-		mode:      scanModeList,
-		query:     (ListQuery{Filter: filter, Sort: "", Limit: 0}).searchQuery(),
-		terms:     nil,
-		exclude:   nil,
-		prefilter: nil,
+		mode:          scanModeList,
+		query:         (ListQuery{Filter: filter, Sort: "", Limit: 0}).searchQuery(),
+		terms:         nil,
+		exclude:       nil,
+		prefilter:     nil,
+		sessionPrefix: s.sessionPrefix,
 	}
 
 	metadata.reset()

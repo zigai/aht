@@ -533,9 +533,347 @@ func TestReadRejectsInvalidQueries(t *testing.T) {
 		{"negative offset", history.ReadQuery{SessionID: "s", Offset: -1}},
 		{"no refresh with tools", history.ReadQuery{SessionID: "s", NoRefresh: true, IncludeTools: true}},
 		{"no refresh with tool role", history.ReadQuery{SessionID: "s", NoRefresh: true, Role: history.RoleTool}},
+		{
+			"no refresh with tool output role",
+			history.ReadQuery{SessionID: "s", NoRefresh: true, Role: history.RoleToolOutput},
+		},
+		{"around file without around line", history.ReadQuery{SessionID: "s", AroundFile: "a.jsonl"}},
+		{"empty highlight", history.ReadQuery{SessionID: "s", Highlight: []string{""}}},
 	} {
 		if _, err := catalog.Read(t.Context(), tt.query); !errors.Is(err, history.ErrInvalidQuery) {
 			t.Errorf("%s: error = %v, want ErrInvalidQuery", tt.name, err)
 		}
 	}
+}
+
+func TestReadHighlightsEveryReturnedMessage(t *testing.T) {
+	t.Parallel()
+
+	catalog := showFixture(t)
+
+	result := readShow(t, catalog, history.ReadQuery{
+		SessionID: "show-session",
+		Highlight: []string{"QUESTION", "second"},
+		Head:      4,
+	})
+
+	got := make([][]history.Span, len(result.Messages))
+	for i, message := range result.Messages {
+		got[i] = message.Spans
+	}
+
+	want := [][]history.Span{
+		{{Start: 6, End: 14}},
+		nil,
+		{{Start: 0, End: 6}, {Start: 7, End: 15}},
+		{{Start: 0, End: 6}},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("spans (-want +got):\n%s", diff)
+	}
+
+	for _, query := range []history.ReadQuery{
+		{SessionID: "show-session", Highlight: []string{" "}},
+		{SessionID: "show-session", Highlight: []string{strings.Repeat("x", 4097)}},
+	} {
+		if _, err := catalog.Read(t.Context(), query); !errors.Is(err, history.ErrInvalidQuery) {
+			t.Errorf("Read(highlight %d bytes) error = %v, want ErrInvalidQuery",
+				len(query.Highlight[0]), err)
+		}
+	}
+}
+
+type foldedMessage struct {
+	Role history.Role
+	Text string
+	Line int
+	File string
+}
+
+func folded(messages []history.Excerpt) []foldedMessage {
+	result := make([]foldedMessage, len(messages))
+	for i, message := range messages {
+		result[i] = foldedMessage{message.Role, message.Text, message.Line, ""}
+		if message.Path != "" {
+			result[i].File = filepath.Base(message.Path)
+		}
+	}
+
+	return result
+}
+
+func claudeShowContent(t *testing.T, session string, role string, content any) string {
+	t.Helper()
+
+	return showRecord(t, map[string]any{
+		"type":      role,
+		"sessionId": session,
+		"cwd":       "/work/claude",
+		"timestamp": "2026-09-01T10:00:00Z",
+		"message":   map[string]any{"role": role, "content": content},
+	})
+}
+
+func toolUse(name string, input map[string]any) []map[string]any {
+	return []map[string]any{{"type": "tool_use", "id": name, "name": name, "input": input}}
+}
+
+// foldedFixture writes a conversation whose subagent history shares its
+// session and repeats its transcript line numbers.
+func foldedFixture(t *testing.T) (history.Catalog, string) {
+	t.Helper()
+
+	root := t.TempDir()
+	writeShowFile(t, filepath.Join(root, "main.jsonl"),
+		claudeShowRecord(t, "main", "user", "plan the release")+
+			claudeShowContent(
+				t,
+				"main",
+				"assistant",
+				toolUse("Grep", map[string]any{"pattern": "TODO"}),
+			)+
+			claudeShowRecord(t, "main", "assistant", "starting a helper")+
+			claudeShowRecord(t, "main", "user", "status?")+
+			claudeShowRecord(t, "main", "assistant", "release planned"))
+
+	child := filepath.Join(root, "main", "subagents", "agent-1.jsonl")
+	writeShowFile(t, child,
+		claudeShowRecord(t, "main", "user", "helper task")+
+			claudeShowContent(
+				t,
+				"main",
+				"assistant",
+				toolUse("Read", map[string]any{"file_path": "/a.go"}),
+			)+
+			claudeShowRecord(t, "main", "assistant", "helper result"))
+
+	return history.Catalog{
+		Sources:   []history.Source{{Harness: registry.Harness("claude"), Path: root}},
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+		Progress:  nil,
+	}, child
+}
+
+func TestReadNamesTheHistoryOfFoldedMessages(t *testing.T) {
+	t.Parallel()
+
+	catalog, _ := foldedFixture(t)
+	want := []foldedMessage{
+		{history.RoleUser, "plan the release", 1, ""},
+		{history.RoleAssistant, "starting a helper", 3, ""},
+		{history.RoleUser, "status?", 4, ""},
+		{history.RoleAssistant, "release planned", 5, ""},
+		{history.RoleUser, "helper task", 1, "agent-1.jsonl"},
+		{history.RoleAssistant, "helper result", 3, "agent-1.jsonl"},
+	}
+
+	for _, tt := range []struct {
+		query history.ReadQuery
+		want  []foldedMessage
+	}{
+		{history.ReadQuery{SessionID: "main"}, want},
+		{history.ReadQuery{SessionID: "main", NoRefresh: true}, want},
+		{
+			history.ReadQuery{SessionID: "main", IncludeTools: true, Role: history.RoleAgent},
+			[]foldedMessage{want[1], want[3], want[5]},
+		},
+	} {
+		if diff := cmp.Diff(tt.want, folded(readShow(t, catalog, tt.query).Messages)); diff != "" {
+			t.Fatalf("Read(%+v) messages (-want +got):\n%s", tt.query, diff)
+		}
+	}
+
+	// Without a usable index the read parses the native histories.
+	catalog.IndexPath = t.TempDir()
+	if diff := cmp.Diff(
+		want,
+		folded(readShow(t, catalog, history.ReadQuery{SessionID: "main"}).Messages),
+	); diff != "" {
+		t.Fatalf("direct messages (-want +got):\n%s", diff)
+	}
+}
+
+func TestReadAroundFileAnchorsInThatHistory(t *testing.T) {
+	catalog, child := foldedFixture(t)
+	main := filepath.Join(filepath.Dir(filepath.Dir(filepath.Dir(child))), "main.jsonl")
+
+	for _, tt := range []struct {
+		name string
+		file string
+		want []string
+	}{
+		{"conversation history", "", []string{"plan the release", "starting a helper", "status?"}},
+		{"own history", main, []string{"plan the release", "starting a helper", "status?"}},
+		{"subagent history", child, []string{"helper task", "helper result"}},
+		{"uncleaned subagent path", filepath.Dir(child) + "/./agent-1.jsonl", []string{"helper task", "helper result"}},
+	} {
+		result := readShow(t, catalog, history.ReadQuery{
+			SessionID:  "main",
+			AroundLine: 3,
+			AroundFile: tt.file,
+			Context:    1,
+		})
+
+		got := make([]string, len(result.Messages))
+		for i, message := range result.Messages {
+			got[i] = message.Text
+		}
+
+		if diff := cmp.Diff(tt.want, got); diff != "" {
+			t.Errorf("%s: messages (-want +got):\n%s", tt.name, diff)
+		}
+	}
+
+	t.Chdir(filepath.Dir(child))
+
+	result := readShow(t, catalog, history.ReadQuery{
+		SessionID:  "main",
+		AroundLine: 1,
+		AroundFile: "agent-1.jsonl",
+		Context:    1,
+	})
+	if len(result.Messages) != 3 || result.Messages[0].Text != "release planned" ||
+		result.Messages[1].Text != "helper task" {
+		t.Fatalf("relative around file messages = %+v", shown(result.Messages))
+	}
+
+	_, err := catalog.Read(
+		t.Context(),
+		history.ReadQuery{SessionID: "main", AroundLine: 1, AroundFile: "missing.jsonl"},
+	)
+	if !errors.Is(err, history.ErrInvalidQuery) || !strings.Contains(err.Error(), "missing.jsonl") {
+		t.Fatalf("unknown around file error = %v, want ErrInvalidQuery", err)
+	}
+}
+
+func TestReadNoRefreshReadsToolCallsFromTheIndex(t *testing.T) {
+	t.Parallel()
+
+	catalog, child := foldedFixture(t)
+	calls := []foldedMessage{
+		{history.RoleToolCall, `Grep {"pattern":"TODO"}`, 2, ""},
+		{history.RoleToolCall, `Read {"file_path":"/a.go"}`, 2, "agent-1.jsonl"},
+	}
+	withCalls := []foldedMessage{
+		{history.RoleUser, "plan the release", 1, ""},
+		calls[0],
+		{history.RoleAssistant, "starting a helper", 3, ""},
+		{history.RoleUser, "status?", 4, ""},
+		{history.RoleAssistant, "release planned", 5, ""},
+		{history.RoleUser, "helper task", 1, "agent-1.jsonl"},
+		calls[1],
+		{history.RoleAssistant, "helper result", 3, "agent-1.jsonl"},
+	}
+
+	queries := []struct {
+		query history.ReadQuery
+		want  []foldedMessage
+	}{
+		{history.ReadQuery{SessionID: "main", IncludeToolCalls: true}, withCalls},
+		{history.ReadQuery{SessionID: "main", Role: history.RoleToolCall}, calls},
+		{
+			history.ReadQuery{SessionID: "main", Role: history.RoleAll, IncludeToolCalls: true},
+			withCalls,
+		},
+	}
+
+	// The refreshing read parses native histories; the snapshot must agree.
+	for _, tt := range queries {
+		if diff := cmp.Diff(tt.want, folded(readShow(t, catalog, tt.query).Messages)); diff != "" {
+			t.Fatalf("Read(%+v) messages (-want +got):\n%s", tt.query, diff)
+		}
+	}
+
+	if err := os.Remove(child); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tt := range queries {
+		tt.query.NoRefresh = true
+		if diff := cmp.Diff(tt.want, folded(readShow(t, catalog, tt.query).Messages)); diff != "" {
+			t.Fatalf("Read(%+v) messages (-want +got):\n%s", tt.query, diff)
+		}
+	}
+}
+
+func TestReadNoRefreshResolvesSessionIDsFromTheIndex(t *testing.T) {
+	t.Parallel()
+
+	catalog := showFixture(t)
+	root := catalog.Sources[0].Path
+
+	for _, id := range []string{"sess-é1", "sess-é2", "sess-ê"} {
+		writeShowFile(t, filepath.Join(root, id+".jsonl"), showRecord(t, map[string]any{
+			"type": "session", "id": id, "cwd": "/work/show", "timestamp": "2026-09-01T10:00:00Z",
+		})+showMessage(t, "u1", "user", id+" question"))
+	}
+
+	readShow(t, catalog, history.ReadQuery{SessionID: "show-session"})
+
+	for _, tt := range []struct {
+		id   string
+		want string
+	}{
+		{"show-session", "show-session"},
+		{"show-session-e", "show-session-extended"},
+		{"show-session-extended", "show-session-extended"},
+		{"sess-ê", "sess-ê"},
+		{"sess-é1", "sess-é1"},
+	} {
+		result := readShow(t, catalog, history.ReadQuery{SessionID: tt.id, NoRefresh: true})
+		if result.Conversation.SessionID != tt.want {
+			t.Fatalf(
+				"Read(%q) session = %q, want %q",
+				tt.id,
+				result.Conversation.SessionID,
+				tt.want,
+			)
+		}
+	}
+
+	for _, tt := range []struct {
+		id   string
+		want error
+		has  []string
+		lack []string
+	}{
+		{"show", history.ErrAmbiguousSession, []string{"pi show-session ", "pi show-session-extended "}, nil},
+		{"sess-é", history.ErrAmbiguousSession, []string{"sess-é1", "sess-é2"}, []string{"sess-ê"}},
+		{"missing", history.ErrConversationNotFound, nil, nil},
+		{"show-session-extendedx", history.ErrConversationNotFound, nil, nil},
+	} {
+		_, err := catalog.Read(t.Context(), history.ReadQuery{SessionID: tt.id, NoRefresh: true})
+		if !errors.Is(err, tt.want) {
+			t.Fatalf("Read(%q) error = %v, want %v", tt.id, err, tt.want)
+		}
+
+		for _, text := range tt.has {
+			if !strings.Contains(err.Error(), text) {
+				t.Errorf("Read(%q) error = %v, lacks %q", tt.id, err, text)
+			}
+		}
+
+		for _, text := range tt.lack {
+			if strings.Contains(err.Error(), text) {
+				t.Errorf("Read(%q) error = %v, lists %q", tt.id, err, text)
+			}
+		}
+	}
+
+	ignored := readShowError(t, catalog, history.ReadQuery{
+		SessionID:   "show-session",
+		NoRefresh:   true,
+		IgnorePaths: []string{"/work/show"},
+	})
+	if !errors.Is(ignored, history.ErrConversationNotFound) {
+		t.Fatalf("ignored path error = %v", ignored)
+	}
+}
+
+func readShowError(t *testing.T, catalog history.Catalog, query history.ReadQuery) error {
+	t.Helper()
+
+	_, err := catalog.Read(t.Context(), query)
+
+	return err
 }

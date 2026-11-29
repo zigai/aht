@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -42,10 +43,12 @@ func (app *application) newShowCommand() *cobra.Command {
 			"The session ID may be a unique prefix; an exact ID always wins.\n" +
 			"User and assistant messages are shown by default; --role and --include-tools\n" +
 			"change the selection, and --head, --tail, --around-line, or --offset with\n" +
-			"--limit select a window of the selected messages.",
+			"--limit select a window of the selected messages. Messages from a folded\n" +
+			"subagent history show that history's name beside their line.",
 		Example: "  aht show 0f3c2a\n" +
 			"  aht show 0f3c2a --tail 1 --role agent\n" +
-			"  aht show 0f3c2a --around-line 120 --context 5\n" +
+			"  aht show 0f3c2a --around-line 120 --context 5 --highlight token\n" +
+			"  aht show 0f3c2a --around-line 12 --around-file ~/sessions/0f3c2a/agent-1.jsonl\n" +
 			"  aht show 0f3c2a --include-tools --offset 20 --limit 10 --json",
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -105,11 +108,23 @@ func (app *application) newShowCommand() *cobra.Command {
 		false,
 		"read the existing index without reading changed histories",
 	)
+	flags.StringArrayVar(
+		&options.query.Highlight,
+		"highlight",
+		nil,
+		"highlight `<text>` in the shown messages, case-insensitively (repeatable)",
+	)
 	flags.IntVar(
 		&options.query.AroundLine,
 		"around-line",
 		0,
 		"show messages around transcript line `<line>`, as reported by aht search",
+	)
+	flags.StringVar(
+		&options.query.AroundFile,
+		"around-file",
+		"",
+		"anchor --around-line in the history `<path>` a folded subagent message came from",
 	)
 	flags.IntVar(
 		&options.query.Context,
@@ -130,6 +145,7 @@ func (app *application) newShowCommand() *cobra.Command {
 	for _, name := range []string{
 		"role",
 		"around-line",
+		"around-file",
 		"context",
 		"head",
 		"tail",
@@ -357,8 +373,8 @@ func (app *application) writeShowHeader(result history.ReadResult) error {
 
 func (app *application) writeShowMessage(number int, message history.Excerpt, tty bool) error {
 	label := []string{"#" + strconv.Itoa(number)}
-	if message.Line > 0 {
-		label = append(label, "[L"+strconv.Itoa(message.Line)+"]")
+	if location := showLocation(message); location != "" {
+		label = append(label, "["+location+"]")
 	}
 
 	if !message.Timestamp.IsZero() {
@@ -376,13 +392,33 @@ func (app *application) writeShowMessage(number int, message history.Excerpt, tt
 		return err
 	}
 
-	for _, line := range showTextLines(message.Text) {
+	var spans []history.Span
+	if tty {
+		spans = message.Spans
+	}
+
+	for _, line := range showTextLines(message.Text, spans) {
 		if err := app.writef("  %s\n", line); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// showLocation names the message's transcript line, prefixed by the history
+// it came from when that is not the conversation's own.
+func showLocation(message history.Excerpt) string {
+	var parts []string
+	if message.Path != "" {
+		parts = append(parts, sanitizeHumanText(filepath.Base(message.Path)))
+	}
+
+	if message.Line > 0 {
+		parts = append(parts, "L"+strconv.Itoa(message.Line))
+	}
+
+	return strings.Join(parts, ":")
 }
 
 func showRoleStyle(role history.Role) string {
@@ -399,29 +435,70 @@ func showRoleStyle(role history.Role) string {
 	return ""
 }
 
-func showTextLines(value string) []string {
-	// Keep the text's lines but neutralize terminal controls so transcript
-	// content cannot drive the terminal.
-	lines := strings.Split(strings.ReplaceAll(value, "\r\n", "\n"), "\n")
-	for i, line := range lines {
-		line = strings.ReplaceAll(line, "\t", strings.Repeat(" ", showTabWidth))
-		line = strings.Map(func(character rune) rune {
-			if isTerminalControl(character) {
-				return ' '
-			}
+func showTextLines(value string, spans []history.Span) []string {
+	lines := showCellLines(value, spans)
 
-			return character
-		}, line)
-		lines[i] = strings.TrimRightFunc(line, unicode.IsSpace)
-	}
-
-	for len(lines) > 1 && lines[0] == "" {
+	for len(lines) > 1 && len(lines[0]) == 0 {
 		lines = lines[1:]
 	}
 
-	for len(lines) > 1 && lines[len(lines)-1] == "" {
+	for len(lines) > 1 && len(lines[len(lines)-1]) == 0 {
 		lines = lines[:len(lines)-1]
 	}
 
-	return lines
+	rendered := make([]string, len(lines))
+	for i, cells := range lines {
+		rendered[i] = renderCells(cells)
+	}
+
+	return rendered
+}
+
+// showCellLines splits the text into lines without trailing space, expanding
+// tabs and marking the characters inside spans.
+func showCellLines(value string, spans []history.Span) [][]excerptCell {
+	lines := make([][]excerptCell, 0, strings.Count(value, "\n")+1)
+	cells := make([]excerptCell, 0, len(value))
+	start, span := 0, 0
+
+	for offset, character := range value {
+		for span < len(spans) && spans[span].End <= offset {
+			span++
+		}
+
+		matched := span < len(spans) && spans[span].Start <= offset
+
+		switch {
+		case character == '\n':
+			lines = append(lines, trimCells(cells[start:]))
+			start = len(cells)
+		case character == '\r' && strings.HasPrefix(value[offset+1:], "\n"):
+		case character == '\t':
+			for range showTabWidth {
+				cells = append(cells, showCell(' ', matched))
+			}
+		default:
+			cells = append(cells, showCell(character, matched))
+		}
+	}
+
+	return append(lines, trimCells(cells[start:]))
+}
+
+// showCell neutralizes terminal controls so transcript content cannot drive
+// the terminal.
+func showCell(character rune, matched bool) excerptCell {
+	if isTerminalControl(character) {
+		character = ' '
+	}
+
+	return excerptCell{character: character, width: 0, match: matched}
+}
+
+func trimCells(cells []excerptCell) []excerptCell {
+	for len(cells) > 0 && unicode.IsSpace(cells[len(cells)-1].character) {
+		cells = cells[:len(cells)-1]
+	}
+
+	return cells
 }

@@ -340,12 +340,15 @@ type scanEnvironment struct {
 	registry        map[registry.Harness]*registryLookup
 }
 
+// queryPlan is one scan's query. sessionPrefix, when set, keeps only
+// conversations whose session ID starts with it.
 type queryPlan struct {
-	mode      scanMode
-	query     Query
-	terms     []matcher
-	prefilter *bytePrefilter
-	exclude   []matcher
+	mode          scanMode
+	query         Query
+	terms         []matcher
+	prefilter     *bytePrefilter
+	exclude       []matcher
+	sessionPrefix string
 }
 
 type retainedMatch struct {
@@ -1276,7 +1279,9 @@ func activeSince(c Conversation) time.Time {
 	return c.CreatedAt
 }
 
-func (s *search) accepts(c Conversation) bool { return s.query.Filter.accepts(c) }
+func (s *search) accepts(c Conversation) bool {
+	return strings.HasPrefix(c.SessionID, s.sessionPrefix) && s.query.Filter.accepts(c)
+}
 
 func (f Filter) acceptsDirs(c Conversation) bool {
 	if len(f.Dirs) > 0 {

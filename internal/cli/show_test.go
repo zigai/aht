@@ -3,9 +3,11 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 
@@ -310,6 +312,9 @@ func TestShowCLIRejectsInvalidSelections(t *testing.T) {
 		{"show-session", "--limit", "-1"},
 		{"show-session", "--no-refresh", "--include-tools"},
 		{"show-session", "--no-refresh", "--role", "tool"},
+		{"show-session", "--no-refresh", "--role", "tool-output"},
+		{"show-session", "--around-file", "show.jsonl"},
+		{"show-session", "--highlight", " "},
 		{"show-session", "--role", "system"},
 		{"show-session", "--harness", "nope"},
 		{"show-session", "--source", "pi"},
@@ -319,6 +324,184 @@ func TestShowCLIRejectsInvalidSelections(t *testing.T) {
 		code, stdout, stderr := runShowCLI(t, append([]string{"show"}, args...)...)
 		if code != exitCodeUsage || stdout != "" || stderr == "" {
 			t.Errorf("show %v: exit %d stdout=%q stderr=%q", args, code, stdout, stderr)
+		}
+	}
+}
+
+func TestShowCLIHighlightsMatches(t *testing.T) {
+	source := showCLIFixture(t)
+
+	code, stdout, stderr := runShowCLI(
+		t,
+		"--json",
+		"show",
+		"show-session",
+		"--source",
+		source,
+		"--highlight",
+		"QUESTION",
+		"--highlight",
+		"red",
+		"--head",
+		"2",
+	)
+	if code != 0 {
+		t.Fatalf("show exit %d stderr=%q", code, stderr)
+	}
+
+	var result history.ReadResult
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("decode %q: %v", stdout, err)
+	}
+
+	spans := make([][]history.Span, len(result.Messages))
+	for i, message := range result.Messages {
+		spans[i] = message.Spans
+	}
+
+	if diff := cmp.Diff(
+		[][]history.Span{{{Start: 6, End: 14}}, {{Start: 26, End: 29}}},
+		spans,
+	); diff != "" {
+		t.Fatalf("JSON spans (-want +got):\n%s", diff)
+	}
+
+	code, stdout, stderr = runShowCLI(
+		t,
+		"show",
+		"show-session",
+		"--source",
+		source,
+		"--highlight",
+		"question",
+	)
+	if code != 0 || !strings.Contains(stdout, "\n  first question\n") ||
+		strings.Contains(stdout, "\x1b") {
+		t.Fatalf("plain highlight: exit %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
+func TestShowMessageHighlightsSpansOnATerminal(t *testing.T) {
+	var stdout bytes.Buffer
+
+	app := &application{stdout: &stdout}
+	message := history.Excerpt{
+		Role:      history.RoleAssistant,
+		Text:      "\nfirst Token\r\n\tsecond tok\x1ben line  \n\n",
+		Spans:     []history.Span{{Start: 7, End: 12}, {Start: 22, End: 28}},
+		MessageID: "",
+		Line:      3,
+		Timestamp: time.Time{},
+		Path:      "",
+	}
+
+	if err := app.writeShowMessage(1, message, true); err != nil {
+		t.Fatal(err)
+	}
+
+	want := "  first " + highlightStart + "Token" + styleReset + "\n" +
+		"      second " + highlightStart + "tok en" + styleReset + " line\n"
+	if !strings.HasSuffix(stdout.String(), want) {
+		t.Fatalf("TTY message = %q, want suffix %q", stdout.String(), want)
+	}
+
+	stdout.Reset()
+
+	if err := app.writeShowMessage(1, message, false); err != nil {
+		t.Fatal(err)
+	}
+
+	if want := "\n#1 [L3] assistant:\n  first Token\n      second tok en line\n"; stdout.String() != want {
+		t.Fatalf("plain message = %q, want %q", stdout.String(), want)
+	}
+}
+
+func showCLIFoldedFixture(t *testing.T) (string, string) {
+	t.Helper()
+	searchCLIHome(t)
+	root := t.TempDir()
+
+	record := func(role string, content string) string {
+		return `{"type":"` + role + `","sessionId":"folded","cwd":"/work/folded",` +
+			`"timestamp":"2026-09-01T10:00:00Z","message":{"role":"` + role +
+			`","content":` + content + "}}\n"
+	}
+
+	writeSearchFixtureBody(t, filepath.Join(root, "folded.jsonl"),
+		record("user", `"plan the release"`)+
+			record(
+				"assistant",
+				`[{"type":"tool_use","id":"g","name":"Grep","input":{"pattern":"TODO"}}]`,
+			)+
+			record("assistant", `"release planned"`))
+
+	child := filepath.Join(root, "folded", "subagents", "agent-1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(child), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	writeSearchFixtureBody(t, child,
+		record("user", `"helper task"`)+
+			record("assistant", `"helper result"`))
+
+	return "claude=" + root, child
+}
+
+func TestShowCLINamesFoldedSubagentHistories(t *testing.T) {
+	source, child := showCLIFoldedFixture(t)
+
+	code, stdout, stderr := runShowCLI(t, "show", "folded", "--source", source)
+	if code != 0 {
+		t.Fatalf("show exit %d stderr=%q", code, stderr)
+	}
+
+	for _, want := range []string{
+		"\n#1 [L1] 2026-09-01T10:00:00Z user:\n  plan the release\n",
+		"\n#3 [agent-1.jsonl:L1] 2026-09-01T10:00:00Z user:\n  helper task\n",
+		"\n#4 [agent-1.jsonl:L2] 2026-09-01T10:00:00Z assistant:\n  helper result\n",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("output lacks %q:\n%s", want, stdout)
+		}
+	}
+
+	code, stdout, stderr = runShowCLI(
+		t,
+		"show", "folded", "--source", source,
+		"--around-line", "1", "--around-file", child, "--context", "1",
+	)
+	if code != 0 || strings.Count(stdout, "\n#") != 3 ||
+		!strings.Contains(
+			stdout,
+			"\n#2 [L3]",
+		) || !strings.Contains(stdout, "\n#4 [agent-1.jsonl:L2]") {
+		t.Fatalf("around file: exit %d stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	code, _, stderr = runShowCLI(
+		t,
+		"show", "folded", "--source", source,
+		"--around-line", "1", "--around-file", "missing.jsonl",
+	)
+	if code != exitCodeUsage || !strings.Contains(stderr, "missing.jsonl") {
+		t.Fatalf("unknown around file: exit %d stderr=%q", code, stderr)
+	}
+}
+
+func TestShowCLINoRefreshReadsIndexedToolCalls(t *testing.T) {
+	source, _ := showCLIFoldedFixture(t)
+
+	if code, _, stderr := runShowCLI(t, "show", "folded", "--source", source); code != 0 {
+		t.Fatalf("refreshing show exit %d stderr=%q", code, stderr)
+	}
+
+	for _, args := range [][]string{{"--include-tool-calls"}, {"--role", "tool-call"}} {
+		code, stdout, stderr := runShowCLI(
+			t,
+			append([]string{"show", "folded", "--source", source, "--no-refresh"}, args...)...,
+		)
+		if code != 0 || !strings.Contains(stdout, "[L2] 2026-09-01T10:00:00Z tool-call:\n  Grep ") {
+			t.Fatalf("show %v: exit %d stdout=%q stderr=%q", args, code, stdout, stderr)
 		}
 	}
 }

@@ -23,6 +23,12 @@ func (index *historyIndex) prefetchConversations(ctx context.Context, s *queryPl
 	seen := map[int64]bool{}
 
 	predicate, args := index.listSelectionSQL(s.query.Filter)
+	if s.sessionPrefix != "" {
+		session, values := sessionPrefixSQL(s.sessionPrefix)
+		predicate += " AND " + session
+
+		args = append(args, values...)
+	}
 
 	from := historyScope{clause: "conversations c JOIN files f ON f.id=c.file_id", args: nil}
 	// Selective conversation columns lead; otherwise the planner walks every

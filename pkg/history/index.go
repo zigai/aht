@@ -228,27 +228,6 @@ func openHistoryIndex(
 	return index, nil
 }
 
-// openIndexSnapshot opens an existing current index for reading without
-// creating, upgrading, or refreshing it, with every history of the sources
-// loaded. Anything else is ErrIndexUnavailable.
-func openIndexSnapshot(
-	ctx context.Context,
-	path string,
-	sources []Source,
-	waiting func(),
-) (*historyIndex, error) {
-	index, err := openIndexReader(ctx, path, sources, waiting)
-	if err != nil {
-		return nil, err
-	}
-
-	if err := index.loadFiles(ctx, historyScope{clause: "", args: nil}, ""); err != nil {
-		return nil, indexUnavailable(errors.Join(err, index.close(ctx)))
-	}
-
-	return index, nil
-}
-
 // openIndexReader opens an existing current index for reading without
 // creating, upgrading, or refreshing it, and without loading its histories.
 func openIndexReader(
