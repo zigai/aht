@@ -30,7 +30,7 @@ func (message Message) Capture(
 	}
 
 	if len(message.ToolCalls) > 0 {
-		decoder.Capture(ctx, "tool", string(message.ToolCalls), id, line, timestamp)
+		decoder.Capture(ctx, ToolCallRole, string(message.ToolCalls), id, line, timestamp)
 	}
 }
 

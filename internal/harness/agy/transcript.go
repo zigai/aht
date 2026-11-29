@@ -108,13 +108,13 @@ func readTranscriptRecord(
 		capture("assistant", content)
 
 		for _, call := range toolCalls(record["tool_calls"]) {
-			capture("tool", call)
+			capture(transcript.ToolCallRole, call)
 		}
 	case "SYSTEM_MESSAGE", "CHECKPOINT", "ERROR_MESSAGE", "CONVERSATION_HISTORY":
 		capture("context", content)
 	default:
 		// GENERIC and the typed step kinds (VIEW_FILE, RUN_COMMAND, ...) hold tool results.
-		capture("tool", content)
+		capture(transcript.ToolOutputRole, content)
 	}
 }
 

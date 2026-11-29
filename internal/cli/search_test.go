@@ -307,7 +307,7 @@ func TestSearchCLIJSONAndToolOptIn(t *testing.T) {
 	path := searchCLIFixture(t)
 
 	store := filepath.Join(t.TempDir(), "state.json")
-	for _, tools := range []bool{false, true} {
+	for flag, tools := range map[string]bool{"": false, "--include-tool-calls": false, "--include-tools": true} {
 		args := []string{
 			"--no-config",
 			"--store",
@@ -320,8 +320,8 @@ func TestSearchCLIJSONAndToolOptIn(t *testing.T) {
 			"--dir",
 			"/work",
 		}
-		if tools {
-			args = append(args, "--include-tools")
+		if flag != "" {
+			args = append(args, flag)
 		}
 
 		var stdout, stderr bytes.Buffer
@@ -335,7 +335,7 @@ func TestSearchCLIJSONAndToolOptIn(t *testing.T) {
 		}
 
 		if (len(result.Matches) == 1) != tools {
-			t.Fatalf("tool selection = %#v", result.Matches)
+			t.Fatalf("tool selection %q = %#v", flag, result.Matches)
 		}
 	}
 
@@ -608,6 +608,9 @@ func TestSearchCLIRejectsInvalidOptionsBeforeConfig(t *testing.T) {
 		{"search", "x", "--exclude-harness", "bad"},
 		{"search", "x", "--no-refresh", "--include-tools"},
 		{"search", "x", "--no-refresh", "--role", "tool"},
+		{"search", "x", "--no-refresh", "--include-tool-calls"},
+		{"search", "x", "--no-refresh", "--role", "tool-call"},
+		{"search", "x", "--no-refresh", "--role", "tool-output"},
 		{"search", "--sort", "relevance"},
 	} {
 		configPath := filepath.Join(t.TempDir(), "missing-config.toml")
@@ -1168,6 +1171,8 @@ func TestSearchMatchTTY(t *testing.T) {
 		Excerpts: []history.Excerpt{
 			{Role: "user", Text: "Please fix the failing workflow"},
 			{Role: "assistant", Text: "I fixed the workflow test"},
+			{Role: history.RoleToolCall, Text: "edit workflow.yaml"},
+			{Role: history.RoleToolOutput, Text: "applied"},
 		},
 	}
 	match.ResumeCommand = []string{"pi", "--session", "/work/my  project/session.jsonl"}
@@ -1197,7 +1202,13 @@ func TestSearchMatchTTY(t *testing.T) {
 		t.Errorf("TTY output did not highlight the match span: %q", output)
 	}
 
-	for _, text := range []string{"live", "Please fix the failing", "I fixed the"} {
+	for _, text := range []string{
+		"live",
+		"Please fix the failing",
+		"I fixed the",
+		"\x1b[2mtool-call:" + styleReset,
+		"\x1b[2mtool-output:" + styleReset,
+	} {
 		if !strings.Contains(output, text) {
 			t.Errorf("TTY output missing %q: %q", text, output)
 		}
@@ -1218,6 +1229,8 @@ func TestSearchCLIRoleFilter(t *testing.T) {
 		{"assistant", 0, true},
 		{"all", 1, true},
 		{"tool", 0, true},
+		{"tool-call", 0, true},
+		{"tool-output", 0, true},
 		{"invalid", 0, false},
 	} {
 		t.Run("role="+test.role, func(t *testing.T) {
@@ -1272,6 +1285,109 @@ func TestSearchCLIRoleFilter(t *testing.T) {
 				)
 			}
 		})
+	}
+}
+
+func TestSearchCLIToolCallRoles(t *testing.T) {
+	searchCLIHome(t)
+
+	path := filepath.Join(t.TempDir(), "history.jsonl")
+	writeSearchFixtureBody(
+		t,
+		path,
+		`{"type":"session","id":"native-id","cwd":"/work/project"}
+{"type":"message","id":"u1","message":{"role":"user","content":"fix the parser"}}
+{"type":"message","id":"a1","message":{"role":"assistant","content":[`+
+			`{"type":"toolCall","name":"edit","arguments":{"patch":"call-marker"}}]}}
+{"type":"message","id":"t1","message":{"role":"toolResult","content":"output-marker"}}
+`,
+	)
+
+	for _, test := range []struct {
+		args []string
+		role history.Role
+	}{
+		{[]string{"call-marker", "--include-tool-calls"}, history.RoleToolCall},
+		{[]string{"output-marker", "--include-tool-calls"}, ""},
+		{[]string{"call-marker", "--role", "tool-call"}, history.RoleToolCall},
+		{[]string{"output-marker", "--role", "tool-call"}, ""},
+		{[]string{"output-marker", "--role", "tool-output"}, history.RoleToolOutput},
+		{[]string{"call-marker", "--role", "tool-output"}, ""},
+		{[]string{"call-marker", "--role", "tool"}, history.RoleToolCall},
+		{[]string{"output-marker", "--include-tools"}, history.RoleToolOutput},
+	} {
+		output := runSearchOutput(
+			t,
+			append([]string{"--json", "search", "--source", "pi=" + path}, test.args...)...,
+		)
+
+		var result history.Result
+		if err := json.Unmarshal([]byte(output), &result); err != nil {
+			t.Fatal(err)
+		}
+
+		switch {
+		case test.role == "" && len(result.Matches) != 0,
+			test.role != "" && (len(result.Matches) != 1 ||
+				result.Matches[0].Excerpts[0].Role != test.role):
+			t.Fatalf("%v: matches = %#v, want role %q", test.args, result.Matches, test.role)
+		}
+	}
+}
+
+func TestSearchCLIExcludesSubagents(t *testing.T) {
+	searchCLIHome(t)
+
+	root := t.TempDir()
+
+	session := filepath.Join(root, "-work", "2026-09-01T10-00-00-000Z_parent-session")
+	for path, id := range map[string]string{
+		session + ".jsonl":                       "parent-session",
+		filepath.Join(session, "Reviewer.jsonl"): "child-session",
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		writeSearchFixtureBody(
+			t,
+			path,
+			`{"type":"session","id":"`+id+`","cwd":"/work"}
+{"type":"message","id":"u1","message":{"role":"user","content":"shared-term"}}
+`,
+		)
+	}
+
+	for _, test := range []struct {
+		args []string
+		ids  string
+	}{
+		{[]string{"shared-term"}, "child-session\nparent-session\n"},
+		{[]string{"shared-term", "--no-subagents"}, "parent-session\n"},
+		{[]string{"--no-subagents"}, "parent-session\n"},
+	} {
+		output := runSearchOutput(
+			t,
+			append(
+				[]string{
+					"search",
+					"--source",
+					"omp=" + root,
+					"--format",
+					"id",
+					"--sort",
+					"created",
+				},
+				test.args...,
+			)...,
+		)
+
+		lines := strings.Split(strings.TrimSpace(output), "\n")
+		slices.Sort(lines)
+
+		if got := strings.Join(lines, "\n") + "\n"; got != test.ids {
+			t.Fatalf("%v: ids = %q, want %q", test.args, got, test.ids)
+		}
 	}
 }
 

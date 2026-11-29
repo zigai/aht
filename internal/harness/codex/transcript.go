@@ -64,7 +64,7 @@ func readTranscriptRecord(
 		case "function_call", "custom_tool_call":
 			t.Capture(
 				ctx,
-				"tool",
+				transcript.ToolCallRole,
 				transcript.Str(
 					payload,
 					"name",
@@ -80,7 +80,7 @@ func readTranscriptRecord(
 		case "function_call_output", "custom_tool_call_output":
 			t.Capture(
 				ctx,
-				"tool",
+				transcript.ToolOutputRole,
 				transcript.ContentText(payload["output"]),
 				transcript.Str(payload, "call_id"),
 				line,
@@ -186,9 +186,30 @@ func fastResponseItem(
 	switch payload.Type {
 	case "message":
 		return payload.Channel == "analysis"
-	case "function_call", "custom_tool_call", "function_call_output", "custom_tool_call_output":
+	case "function_call", "custom_tool_call":
+		if !t.IncludeTools && !t.IncludeToolCalls {
+			t.Capture(
+				ctx,
+				transcript.ToolCallRole,
+				"",
+				payload.CallID,
+				line,
+				transcript.ParseTime(timestamp),
+			)
+
+			return true
+		}
+	case "function_call_output", "custom_tool_call_output":
 		if !t.IncludeTools {
-			t.Capture(ctx, "tool", "", payload.CallID, line, transcript.ParseTime(timestamp))
+			t.Capture(
+				ctx,
+				transcript.ToolOutputRole,
+				"",
+				payload.CallID,
+				line,
+				transcript.ParseTime(timestamp),
+			)
+
 			return true
 		}
 	case "reasoning",
@@ -372,11 +393,18 @@ func readResponseItem(
 			arguments = payload.Input
 		}
 
-		decoder.Capture(ctx, "tool", payload.Name+" "+arguments, payload.CallID, line, at)
+		decoder.Capture(
+			ctx,
+			transcript.ToolCallRole,
+			payload.Name+" "+arguments,
+			payload.CallID,
+			line,
+			at,
+		)
 	case "function_call_output", "custom_tool_call_output":
 		decoder.Capture(
 			ctx,
-			"tool",
+			transcript.ToolOutputRole,
 			transcript.ContentText(payload.Output),
 			payload.CallID,
 			line,

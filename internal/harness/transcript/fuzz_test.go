@@ -31,12 +31,12 @@ func FuzzMessageParts(f *testing.F) {
 
 func checkMessageParts(t *testing.T, data []byte) {
 	parts := MessageParts(data, "assistant", true)
-	if len(parts) > 2 {
+	if len(parts) > 3 {
 		t.Fatalf("seed=%q: emitted %d parts", data, len(parts))
 	}
 
 	for _, part := range parts {
-		if part.Role != "assistant" && part.Role != "tool" {
+		if part.Role != "assistant" && part.Role != ToolCallRole && part.Role != ToolOutputRole {
 			t.Fatalf("seed=%q: unexpected role %q", data, part.Role)
 		}
 

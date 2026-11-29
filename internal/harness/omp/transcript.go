@@ -3,8 +3,13 @@ package omp
 import (
 	"context"
 	"path/filepath"
+	"regexp"
 
 	"github.com/zigai/aht/v2/internal/harness/transcript"
+)
+
+var sessionArtifactsDir = regexp.MustCompile(
+	`^\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d{3}Z_(.+)$`,
 )
 
 func (ompHarness) Transcript() transcript.Reader {
@@ -12,6 +17,7 @@ func (ompHarness) Transcript() transcript.Reader {
 		Patterns:          []string{"*.jsonl"},
 		Sources:           transcriptSources,
 		SkipFile:          toolCallLog,
+		Initialize:        initializeTranscript,
 		Record:            transcriptRecord,
 		FastRecord:        transcript.FastTreeRecord,
 		LocalTitles:       true,
@@ -31,6 +37,22 @@ func transcriptRecord(
 	}
 
 	transcript.TreeRecord(ctx, decoder, record, line)
+}
+
+func initializeTranscript(decoder *transcript.Decoder) {
+	decoder.Conversation.ParentSessionID = parentSession(decoder.Conversation.Path)
+}
+
+func parentSession(path string) string {
+	// A session keeps its subagent transcripts, including those of nested
+	// subagents, in a <timestamp>_<session-id> directory beside its own.
+	for dir := filepath.Dir(path); dir != filepath.Dir(dir); dir = filepath.Dir(dir) {
+		if match := sessionArtifactsDir.FindStringSubmatch(filepath.Base(dir)); match != nil {
+			return match[1]
+		}
+	}
+
+	return ""
 }
 
 func transcriptSources(home string) ([]string, error) {

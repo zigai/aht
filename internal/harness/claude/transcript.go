@@ -49,13 +49,14 @@ func readTranscriptRecord(
 	case "mode", "permission-mode":
 		if id := transcript.Str(r, "sessionId"); id != "" {
 			*t.Recognized = true
-			c.SessionID = id
+
+			identifySession(c, id)
 		}
 	case "user", "assistant":
 		*t.Recognized = true
 
 		if id := transcript.Str(r, "sessionId"); id != "" {
-			c.SessionID = id
+			identifySession(c, id)
 		}
 
 		if cwd := transcript.Str(r, "cwd"); cwd != "" {
@@ -122,7 +123,8 @@ func readFastRecord(ctx context.Context, decoder *transcript.Decoder, data []byt
 	case "mode", "permission-mode":
 		if entry.SessionID != "" {
 			*decoder.Recognized = true
-			decoder.Conversation.SessionID = entry.SessionID
+
+			identifySession(decoder.Conversation, entry.SessionID)
 		}
 
 		return true
@@ -156,7 +158,7 @@ func (entry transcriptEntry) readMessage(
 	}
 
 	if entry.SessionID != "" {
-		decoder.Conversation.SessionID = entry.SessionID
+		identifySession(decoder.Conversation, entry.SessionID)
 	}
 
 	if entry.CWD != "" {
@@ -215,7 +217,14 @@ func captureToolResults(
 	}
 
 	if hasText {
-		decoder.Capture(ctx, "tool", "", id, line, transcript.ParseTime(timestamp))
+		decoder.Capture(
+			ctx,
+			transcript.ToolOutputRole,
+			"",
+			id,
+			line,
+			transcript.ParseTime(timestamp),
+		)
 	}
 
 	return true
@@ -245,6 +254,36 @@ func transcriptSources(home string) ([]string, error) {
 func workflowJournal(path string) bool {
 	return filepath.Base(path) == "journal.jsonl" &&
 		filepath.Base(filepath.Dir(filepath.Dir(path))) == "workflows"
+}
+
+func identifySession(conversation *transcript.Conversation, id string) {
+	if conversation.SessionID == id {
+		return
+	}
+
+	conversation.SessionID = id
+	conversation.ParentSessionID = parentSession(conversation.Path, id)
+}
+
+func parentSession(path string, id string) string {
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) == "subagents" {
+		// A direct child sharing its session's ID folds into that session's transcript.
+		if session := filepath.Base(filepath.Dir(dir)); session != id {
+			return session
+		}
+
+		return ""
+	}
+
+	// Workflow agents keep their session's ID but are separate conversations.
+	workflows := filepath.Dir(dir)
+	if subagents := filepath.Dir(workflows); filepath.Base(workflows) == "workflows" &&
+		filepath.Base(subagents) == "subagents" {
+		return filepath.Base(filepath.Dir(subagents))
+	}
+
+	return ""
 }
 
 // subagentParent maps <session>/subagents/agent-<id>.jsonl, which Claude Code

@@ -43,7 +43,7 @@ func partV1Row(ctx context.Context, t *Decoder, row Row) error {
 			t.Capture(ctx, row.Role, Str(r, "text"), row.MessageID, 0, StoredTime(row.Timestamp))
 		}
 	case "tool":
-		t.Capture(ctx, "tool", ToolBlockText(r), row.MessageID, 0, StoredTime(row.Timestamp))
+		t.CaptureTool(ctx, ToolBlockText(r), row.MessageID, 0, StoredTime(row.Timestamp))
 	}
 
 	return nil

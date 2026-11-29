@@ -451,6 +451,10 @@ func TestPartialSearchAndLimits(t *testing.T) {
 		{Terms: []string{"x"}, ExcludeHarnesses: []registry.Harness{"bad"}},
 		{Terms: []string{"x"}, NoRefresh: true, IncludeTools: true},
 		{Terms: []string{"x"}, NoRefresh: true, Role: history.RoleTool},
+		{Terms: []string{"x"}, NoRefresh: true, IncludeToolCalls: true},
+		{Terms: []string{"x"}, NoRefresh: true, Role: history.RoleToolCall},
+		{Terms: []string{"x"}, NoRefresh: true, Role: history.RoleToolOutput},
+		{Terms: []string{"x"}, Role: "tool-calls"},
 	} {
 		if _, err := c.Search(t.Context(), q); !errors.Is(err, history.ErrInvalidQuery) {
 			t.Fatalf("invalid query accepted: %#v", q)
@@ -907,6 +911,10 @@ func assertNativeTextPolicy(t *testing.T, h registry.Harness, file string, body 
 	assertRoleFilteringPolicy(t, h, file, body)
 }
 
+func splitToolRole(role history.Role) bool {
+	return role == history.RoleToolCall || role == history.RoleToolOutput
+}
+
 func assertRoleFilteringPolicy(t *testing.T, h registry.Harness, file string, body string) {
 	t.Helper()
 
@@ -924,7 +932,7 @@ func assertRoleFilteringPolicy(t *testing.T, h registry.Harness, file string, bo
 		"tool-only",
 		true,
 	); len(got.Matches) != 1 ||
-		got.Matches[0].Excerpts[0].Role != "tool" {
+		!splitToolRole(got.Matches[0].Excerpts[0].Role) {
 		t.Fatalf("tool opt-in = %#v", got.Matches)
 	}
 
@@ -1405,8 +1413,173 @@ func TestToolExcerptsAreOptIn(t *testing.T) {
 			)
 			requireMatches(t, tools, err, 1)
 
-			if tools.Matches[0].Excerpts[0].Role != "tool" {
-				t.Fatalf("tool excerpt role = %q", tools.Matches[0].Excerpts[0].Role)
+			if role := tools.Matches[0].Excerpts[0].Role; role != history.RoleToolOutput {
+				t.Fatalf("tool excerpt role = %q", role)
+			}
+		})
+	}
+}
+
+const splitToolHistory = `{"type":"session","id":"split","cwd":"/work",` +
+	`"timestamp":"2026-09-01T10:00:00Z"}
+{"type":"message","id":"u1","timestamp":"2026-09-01T10:01:00Z",` +
+	`"message":{"role":"user","content":"fix the parser"}}
+{"type":"message","id":"a1","timestamp":"2026-09-01T10:02:00Z",` +
+	`"message":{"role":"assistant","content":[{"type":"text","text":"editing"},` +
+	`{"type":"toolCall","name":"edit","arguments":{"patch":"call-marker"}}]}}
+{"type":"message","id":"t1","timestamp":"2026-09-01T10:03:00Z",` +
+	`"message":{"role":"toolResult","content":[{"type":"text","text":"output-marker"}]}}
+`
+
+func TestToolCallAndOutputRolesSelectTheirHalf(t *testing.T) {
+	t.Parallel()
+	path := writeHistory(t, t.TempDir(), "session.jsonl", splitToolHistory)
+
+	sources := []history.Source{{Harness: registry.Harness("pi"), Path: path}}
+	tests := []struct {
+		name   string
+		query  history.Query
+		call   bool
+		output bool
+	}{
+		{"default", history.Query{}, false, false},
+		{"include tool calls", history.Query{IncludeToolCalls: true}, true, false},
+		{"include tools", history.Query{IncludeTools: true}, true, true},
+		{"role tool", history.Query{Role: history.RoleTool}, true, true},
+		{"role tool-call", history.Query{Role: history.RoleToolCall}, true, false},
+		{"role tool-output", history.Query{Role: history.RoleToolOutput}, false, true},
+		{
+			"role tool-call with tools",
+			history.Query{Role: history.RoleToolCall, IncludeTools: true},
+			true,
+			false,
+		},
+		{"role all", history.Query{Role: history.RoleAll}, false, false},
+		{
+			"role all with tool calls",
+			history.Query{Role: history.RoleAll, IncludeToolCalls: true},
+			true,
+			false,
+		},
+		{
+			"role all with tools",
+			history.Query{Role: history.RoleAll, IncludeTools: true},
+			true,
+			true,
+		},
+		{
+			"role user with tools",
+			history.Query{Role: history.RoleUser, IncludeTools: true},
+			false,
+			false,
+		},
+	}
+
+	for _, mode := range searchModes(t, sources) {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, tt := range tests {
+				for term, want := range map[string]struct {
+					match bool
+					role  history.Role
+				}{
+					"call-marker":   {tt.call, history.RoleToolCall},
+					"output-marker": {tt.output, history.RoleToolOutput},
+				} {
+					query := tt.query
+					query.Terms = []string{term}
+
+					result, err := mode.catalog.Search(t.Context(), query)
+					if err != nil ||
+						len(result.Matches) != map[bool]int{false: 0, true: 1}[want.match] {
+						t.Fatalf("%s %q: matches=%#v err=%v", tt.name, term, result.Matches, err)
+					}
+
+					if want.match && result.Matches[0].Excerpts[0].Role != want.role {
+						t.Fatalf(
+							"%s %q: excerpt role = %q, want %q",
+							tt.name,
+							term,
+							result.Matches[0].Excerpts[0].Role,
+							want.role,
+						)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestExcludeSubagentsMatchesInIndexedAndDirectScans(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	parent := writeHistory(
+		t,
+		root,
+		"-work/2026-09-01T10-00-00-000Z_parent-session.jsonl",
+		strings.ReplaceAll(splitToolHistory, `"id":"split"`, `"id":"parent-session"`),
+	)
+	child := writeHistory(
+		t,
+		root,
+		"-work/2026-09-01T10-00-00-000Z_parent-session/Reviewer.jsonl",
+		strings.ReplaceAll(splitToolHistory, `"id":"split"`, `"id":"child-session"`),
+	)
+
+	sources := []history.Source{{Harness: registry.Harness("omp"), Path: root}}
+	for _, mode := range searchModes(t, sources) {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, tt := range []struct {
+				exclude bool
+				paths   []string
+			}{
+				{false, []string{parent, child}},
+				{true, []string{parent}},
+			} {
+				filter := history.Filter{ExcludeSubagents: tt.exclude}
+
+				result, err := mode.catalog.Search(
+					t.Context(),
+					history.Query{Filter: filter, Terms: []string{"parser"}},
+				)
+				if err != nil || len(result.Issues) != 0 {
+					t.Fatalf(
+						"search exclude=%t: issues %#v, err %v",
+						tt.exclude,
+						result.Issues,
+						err,
+					)
+				}
+
+				listed, err := mode.catalog.List(t.Context(), history.ListQuery{Filter: filter})
+				if err != nil || len(listed.Issues) != 0 {
+					t.Fatalf("list exclude=%t: issues %#v, err %v", tt.exclude, listed.Issues, err)
+				}
+
+				for name, matches := range map[string][]history.Match{
+					"search": result.Matches,
+					"list":   listed.Matches,
+				} {
+					parents := map[string]string{}
+					for _, match := range matches {
+						parents[match.Conversation.Path] = match.Conversation.ParentSessionID
+					}
+
+					if len(parents) != len(tt.paths) || parents[parent] != "" ||
+						!tt.exclude && parents[child] != "parent-session" {
+						t.Fatalf(
+							"%s exclude=%t parents = %q, want paths %q",
+							name,
+							tt.exclude,
+							parents,
+							tt.paths,
+						)
+					}
+				}
 			}
 		})
 	}

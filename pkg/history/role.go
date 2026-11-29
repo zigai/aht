@@ -1,12 +1,14 @@
 package history
 
 const (
-	RoleUser      Role = "user"
-	RoleAssistant Role = "assistant"
-	RoleAgent     Role = "agent"
-	RoleContext   Role = "context"
-	RoleTool      Role = "tool"
-	RoleAll       Role = "all"
+	RoleUser       Role = "user"
+	RoleAssistant  Role = "assistant"
+	RoleAgent      Role = "agent"
+	RoleContext    Role = "context"
+	RoleTool       Role = "tool"
+	RoleToolCall   Role = "tool-call"
+	RoleToolOutput Role = "tool-output"
+	RoleAll        Role = "all"
 )
 
 const (
@@ -18,8 +20,10 @@ const (
 )
 
 // Role is the author of a message part. An excerpt's Role is user, assistant,
-// context, or tool. A query also accepts agent, an alias of assistant, and all;
-// an empty query Role selects user and assistant parts.
+// context, tool-call, tool-output, or tool when a harness stores a call and its
+// output together. A query also accepts agent, an alias of assistant, and all;
+// an empty query Role selects user and assistant parts. A RoleTool query
+// selects every tool part.
 type Role string
 
 // Status is a source's coverage in a [Result].
@@ -28,9 +32,14 @@ type Status string
 // Valid reports whether r is accepted in a [Query].
 func (r Role) Valid() bool {
 	switch r {
-	case RoleUser, RoleAssistant, RoleAgent, RoleContext, RoleTool, RoleAll:
+	case RoleUser, RoleAssistant, RoleAgent, RoleContext, RoleTool, RoleToolCall, RoleToolOutput,
+		RoleAll:
 		return true
 	}
 
 	return false
+}
+
+func toolRole(r Role) bool {
+	return r == RoleTool || r == RoleToolCall || r == RoleToolOutput
 }

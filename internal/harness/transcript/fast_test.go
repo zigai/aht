@@ -22,6 +22,22 @@ type treeReadState struct {
 	captures     []treeCapture
 }
 
+type toolSelection struct {
+	tools bool
+	calls bool
+}
+
+var toolSelections = []toolSelection{
+	{tools: false, calls: false},
+	{tools: false, calls: true},
+	{tools: true, calls: false},
+}
+
+func (selection toolSelection) omits(role string) bool {
+	return role == ToolOutputRole && !selection.tools ||
+		role == ToolCallRole && !selection.tools && !selection.calls
+}
+
 func TestFastTreeRecordMatchesOrdinaryReader(t *testing.T) {
 	t.Parallel()
 
@@ -184,8 +200,8 @@ func TestFastTreeRecordMatchesOrdinaryReader(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			for _, includeTools := range []bool{false, true} {
-				compareTreeRecordReaders(t, tt.line, tt.fast, includeTools)
+			for _, selection := range toolSelections {
+				compareTreeRecordReaders(t, tt.line, tt.fast, selection)
 			}
 		})
 	}
@@ -248,8 +264,8 @@ func TestTreeRecordContextProjectionAndToolModes(t *testing.T) {
 	}
 
 	for _, fast := range []bool{false, true} {
-		for _, includeTools := range []bool{false, true} {
-			state := replayTreeTranscript(t, fast, includeTools, lines)
+		for _, selection := range toolSelections {
+			state := replayTreeTranscript(t, fast, selection, lines)
 
 			var captures []TextPart
 			for _, capture := range state.captures {
@@ -260,19 +276,19 @@ func TestTreeRecordContextProjectionAndToolModes(t *testing.T) {
 				{Role: "context", Text: "direct context"},
 				{Role: "context", Text: "block context"},
 				{Role: "context", Text: "nested context"},
-				{Role: "tool", Text: ""},
-				{Role: "tool", Text: ""},
+				{Role: ToolOutputRole, Text: ""},
+				{Role: ToolOutputRole, Text: ""},
 			}
-			if includeTools {
+			if selection.tools {
 				want[3].Text = "nested output"
 				want[4].Text = "output"
 			}
 
 			if !reflect.DeepEqual(want, captures) {
 				t.Fatalf(
-					"fast=%t includeTools=%t captures=%#v want=%#v",
+					"fast=%t selection=%+v captures=%#v want=%#v",
 					fast,
-					includeTools,
+					selection,
 					captures,
 					want,
 				)
@@ -281,9 +297,9 @@ func TestTreeRecordContextProjectionAndToolModes(t *testing.T) {
 			wantConversation := Conversation{SessionID: "native", CWD: "/work"}
 			if state.conversation != wantConversation || !state.recognized {
 				t.Fatalf(
-					"fast=%t includeTools=%t recognized=%t conversation=%+v want=%+v",
+					"fast=%t selection=%+v recognized=%t conversation=%+v want=%+v",
 					fast,
-					includeTools,
+					selection,
 					state.recognized,
 					state.conversation,
 					wantConversation,
@@ -293,13 +309,14 @@ func TestTreeRecordContextProjectionAndToolModes(t *testing.T) {
 	}
 }
 
-func (state *treeReadState) decoder(includeTools bool) *Decoder {
+func (state *treeReadState) decoder(selection toolSelection) *Decoder {
 	return &Decoder{
-		Conversation: &state.conversation,
-		Recognized:   &state.recognized,
-		IncludeTools: includeTools,
+		Conversation:     &state.conversation,
+		Recognized:       &state.recognized,
+		IncludeTools:     selection.tools,
+		IncludeToolCalls: selection.calls,
 		Emit: func(_ context.Context, role, body, id string, line int, at time.Time) {
-			if role == "tool" && !includeTools {
+			if selection.omits(role) {
 				body = ""
 			}
 
@@ -308,13 +325,18 @@ func (state *treeReadState) decoder(includeTools bool) *Decoder {
 	}
 }
 
-func compareTreeRecordReaders(t *testing.T, line string, wantHandled bool, includeTools bool) {
+func compareTreeRecordReaders(
+	t *testing.T,
+	line string,
+	wantHandled bool,
+	selection toolSelection,
+) {
 	t.Helper()
 	ctx := t.Context()
 
 	var want treeReadState
 
-	wantDecoder := want.decoder(includeTools)
+	wantDecoder := want.decoder(selection)
 
 	var record Record
 
@@ -325,7 +347,7 @@ func compareTreeRecordReaders(t *testing.T, line string, wantHandled bool, inclu
 
 	var got treeReadState
 
-	gotDecoder := got.decoder(includeTools)
+	gotDecoder := got.decoder(selection)
 
 	handled := FastTreeRecord(ctx, gotDecoder, []byte(line), 5)
 	if handled != wantHandled {
@@ -343,21 +365,21 @@ func compareTreeRecordReaders(t *testing.T, line string, wantHandled bool, inclu
 	}
 
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("includeTools=%t state=%#v want=%#v", includeTools, got, want)
+		t.Fatalf("selection=%+v state=%#v want=%#v", selection, got, want)
 	}
 }
 
 func replayTreeTranscript(
 	t *testing.T,
 	fast bool,
-	includeTools bool,
+	selection toolSelection,
 	lines []string,
 ) treeReadState {
 	t.Helper()
 
 	var state treeReadState
 
-	decoder := state.decoder(includeTools)
+	decoder := state.decoder(selection)
 	for index, line := range lines {
 		if fast && FastTreeRecord(t.Context(), decoder, []byte(line), index+1) {
 			continue

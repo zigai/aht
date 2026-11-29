@@ -15,7 +15,18 @@ type (
 		Role string
 		Text string
 	}
+	// ToolText is the searchable text of a tool invocation and of its result.
+	ToolText struct {
+		Call   string
+		Output string
+	}
 )
+
+type messageText struct {
+	text    strings.Builder
+	calls   strings.Builder
+	outputs strings.Builder
+}
 
 type messageBlock struct {
 	Type      string          `json:"type"`
@@ -48,64 +59,82 @@ func MessageParts(raw json.RawMessage, role string, tools bool) []TextPart {
 	return MessageBlockParts(blocks, role, tools)
 }
 
-func (block messageBlock) toolText(tools bool) (string, bool) {
+func (block messageBlock) toolText(tools bool) (ToolText, bool) {
+	var text ToolText
+
 	switch block.Type {
 	case "tool_result":
 		if tools {
-			return ContentText(block.Content), true
+			text.Output = ContentText(block.Content)
 		}
 	case "tool_use", "toolCall":
 		if tools {
-			return block.Name + " " + string(block.Input) + string(block.Arguments), true
+			text.Call = block.Name + " " + string(block.Input) + string(block.Arguments)
 		}
 	case "image", "thinking", "reasoning":
 	default:
-		return "", false
+		return text, false
 	}
 
-	return "", true
+	return text, true
 }
 
 func MessageBlockParts(blocks []Record, role string, tools bool) []TextPart {
-	var (
-		text     strings.Builder
-		toolText strings.Builder
-	)
+	var collected messageText
 
 	for _, block := range blocks {
 		kind := Str(block, "type")
 		if kind == "text" || kind == "input_text" || kind == "output_text" {
-			text.WriteString(Str(block, "text"))
-			text.WriteByte('\n')
+			collected.text.WriteString(Str(block, "text"))
+			collected.text.WriteByte('\n')
 
 			continue
 		}
 
 		if tools {
-			if body := ToolContent(block); body != "" {
-				toolText.WriteString(body)
-				toolText.WriteByte('\n')
-			}
+			collected.addTool(ToolContent(block))
 		}
 	}
 
-	var parts []TextPart
-	if text.Len() > 0 {
-		parts = append(parts, TextPart{Role: role, Text: strings.TrimSuffix(text.String(), "\n")})
+	return collected.parts(role)
+}
+
+func (text *messageText) addTool(tool ToolText) {
+	if tool.Call != "" {
+		text.calls.WriteString(tool.Call)
+		text.calls.WriteByte('\n')
 	}
 
-	if toolText.Len() > 0 {
-		parts = append(
-			parts,
-			TextPart{Role: "tool", Text: strings.TrimSuffix(toolText.String(), "\n")},
-		)
+	if tool.Output != "" {
+		text.outputs.WriteString(tool.Output)
+		text.outputs.WriteByte('\n')
+	}
+}
+
+func (text *messageText) parts(role string) []TextPart {
+	var parts []TextPart
+
+	for _, part := range []struct {
+		role string
+		text *strings.Builder
+	}{
+		{role, &text.text},
+		{ToolCallRole, &text.calls},
+		{ToolOutputRole, &text.outputs},
+	} {
+		if part.text.Len() > 0 {
+			parts = append(
+				parts,
+				TextPart{Role: part.role, Text: strings.TrimSuffix(part.text.String(), "\n")},
+			)
+		}
 	}
 
 	return parts
 }
 
 func ContentText(raw json.RawMessage) string {
-	parts := MessageParts(raw, "tool", false)
+	parts := MessageParts(raw, ToolOutputRole, false)
 
 	var text strings.Builder
 	for _, part := range parts {
@@ -189,41 +218,48 @@ func NativeTime(text string) time.Time {
 	return time.Time{}
 }
 
+// RecognizedRole maps a native message role to a captured role. Native tool
+// messages, such as toolResult and the chat-completions tool role, hold tool output.
 func RecognizedRole(role string) (string, bool) {
 	switch role {
 	case "user", "assistant", "context", TypedUserRole, InjectedUserRole:
 		return role, true
 	case "toolResult", "tool":
-		return "tool", true
+		return ToolOutputRole, true
 	default:
 		return "", false
 	}
 }
 
-func ToolContent(block Record) string {
+// ToolContent returns the searchable call and output text of a tool block;
+// both are empty for other blocks.
+func ToolContent(block Record) ToolText {
 	switch Str(block, "type") {
 	case "tool":
 		return ToolBlockText(block)
 	case "toolRequest":
 		call := Obj(Obj(block, "toolCall"), "value")
-		return Str(call, "name") + " " + string(call["arguments"])
+		return ToolText{Call: Str(call, "name") + " " + string(call["arguments"]), Output: ""}
 	case "toolResponse":
 		result := Obj(block, "toolResult")
 		if Str(result, "status") == "error" {
-			return Str(result, "error")
+			return ToolText{Call: "", Output: Str(result, "error")}
 		}
 
-		return ContentText(Obj(result, "value")["content"])
+		return ToolText{Call: "", Output: ContentText(Obj(result, "value")["content"])}
 	case "tool-call":
-		return Str(block, "toolName") + " " + string(block["input"])
+		return ToolText{Call: Str(block, "toolName") + " " + string(block["input"]), Output: ""}
 	case "tool-result":
-		return string(block["output"])
+		return ToolText{Call: "", Output: string(block["output"])}
 	case "tool_result":
-		return ContentText(block["content"])
+		return ToolText{Call: "", Output: ContentText(block["content"])}
 	case "tool_use", "toolCall":
-		return Str(block, "name") + " " + string(block["input"]) + string(block["arguments"])
+		return ToolText{
+			Call:   Str(block, "name") + " " + string(block["input"]) + string(block["arguments"]),
+			Output: "",
+		}
 	default:
-		return ""
+		return ToolText{Call: "", Output: ""}
 	}
 }
 
@@ -235,27 +271,28 @@ func StoredTime(value string) time.Time {
 	return ParseTime(json.RawMessage(value))
 }
 
-func ToolBlockText(r Record) string {
+// ToolBlockText splits a tool part that stores its call and result state
+// together into the call, its name and input, and the output, content, or error.
+func ToolBlockText(r Record) ToolText {
 	state := Obj(r, "state")
 
-	return FirstString(
-		r,
-		"tool",
-		"name",
-	) + " " + string(
-		state["input"],
-	) + " " + Str(
-		state,
-		"output",
-	) + " " + ContentText(
-		state["content"],
-	) + " " + Str(
-		state,
-		"error",
-	) + " " + Str(
-		Obj(state, "error"),
-		"message",
-	)
+	var output []string
+
+	for _, text := range []string{
+		Str(state, "output"),
+		ContentText(state["content"]),
+		Str(state, "error"),
+		Str(Obj(state, "error"), "message"),
+	} {
+		if text != "" {
+			output = append(output, text)
+		}
+	}
+
+	return ToolText{
+		Call:   FirstString(r, "tool", "name") + " " + string(state["input"]),
+		Output: strings.Join(output, " "),
+	}
 }
 
 func typedMessageParts(raw json.RawMessage, role string, tools bool) ([]TextPart, bool) {
@@ -264,43 +301,25 @@ func typedMessageParts(raw json.RawMessage, role string, tools bool) ([]TextPart
 		return nil, false
 	}
 
-	var (
-		text     strings.Builder
-		toolText strings.Builder
-	)
+	var collected messageText
 
 	for _, block := range blocks {
 		if block.Type == "text" || block.Type == "input_text" || block.Type == "output_text" {
-			text.WriteString(block.Text)
-			text.WriteByte('\n')
+			collected.text.WriteString(block.Text)
+			collected.text.WriteByte('\n')
 
 			continue
 		}
 
-		body, supported := block.toolText(tools)
+		tool, supported := block.toolText(tools)
 		if !supported {
 			return nil, false
 		}
 
-		if body != "" {
-			toolText.WriteString(body)
-			toolText.WriteByte('\n')
-		}
+		collected.addTool(tool)
 	}
 
-	var parts []TextPart
-	if text.Len() > 0 {
-		parts = append(parts, TextPart{Role: role, Text: strings.TrimSuffix(text.String(), "\n")})
-	}
-
-	if toolText.Len() > 0 {
-		parts = append(
-			parts,
-			TextPart{Role: "tool", Text: strings.TrimSuffix(toolText.String(), "\n")},
-		)
-	}
-
-	return parts, true
+	return collected.parts(role), true
 }
 
 func plainQuotedString(raw []byte) (string, bool) {

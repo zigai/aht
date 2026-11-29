@@ -285,12 +285,16 @@ func TestFastTranscriptPreservesConversationAndCaptures(t *testing.T) {
 		`{"type":"user","isMeta":true,"isMeta":false,"message":{"role":"user","content":"last flag wins"}}`,
 		`{"type":"user","isMeta":true,"message":null}`,
 	}
-	for _, includeTools := range []bool{false, true} {
-		want := replayTranscript(t, replayOptions{includeTools: includeTools}, lines)
+	for _, opts := range []replayOptions{
+		{includeTools: false, includeToolCalls: false},
+		{includeTools: false, includeToolCalls: true},
+		{includeTools: true, includeToolCalls: false},
+	} {
+		want := replayTranscript(t, opts, lines)
 
-		got := replayTranscript(t, replayOptions{fast: true, includeTools: includeTools}, lines)
-		if diff := cmp.Diff(want, got); diff != "" {
-			t.Fatalf("includeTools=%t (-ordinary +fast):\n%s", includeTools, diff)
+		opts.fast = true
+		if diff := cmp.Diff(want, replayTranscript(t, opts, lines)); diff != "" {
+			t.Fatalf("options=%+v (-ordinary +fast):\n%s", opts, diff)
 		}
 	}
 }
@@ -379,7 +383,7 @@ func TestTranscriptContextProjectionPreservesMetadata(t *testing.T) {
 			want := []transcriptCapture{
 				{Role: "context", Body: "injected", Line: 1},
 				{Role: "context", Body: "summary", Line: 2},
-				{Role: "tool", Line: 3},
+				{Role: transcript.ToolOutputRole, Line: 3},
 			}
 			if includeTools {
 				want[2].Body = "output"
@@ -418,8 +422,9 @@ func TestTranscriptContextProjectionPreservesMetadata(t *testing.T) {
 }
 
 type replayOptions struct {
-	fast         bool
-	includeTools bool
+	fast             bool
+	includeTools     bool
+	includeToolCalls bool
 }
 
 func replayTranscript(
@@ -434,12 +439,14 @@ func replayTranscript(
 	reader := claudeHarness{}.Transcript()
 
 	decoder := &transcript.Decoder{
-		UserParts:    reader.UserParts,
-		Conversation: &state.Conversation,
-		Recognized:   &state.Recognized,
-		IncludeTools: opts.includeTools,
+		UserParts:        reader.UserParts,
+		Conversation:     &state.Conversation,
+		Recognized:       &state.Recognized,
+		IncludeTools:     opts.includeTools,
+		IncludeToolCalls: opts.includeToolCalls,
 		Emit: func(_ context.Context, role, body, id string, line int, at time.Time) {
-			if role == "tool" && !opts.includeTools {
+			if role == transcript.ToolOutputRole && !opts.includeTools ||
+				role == transcript.ToolCallRole && !opts.includeTools && !opts.includeToolCalls {
 				body = ""
 			}
 
@@ -460,4 +467,51 @@ func replayTranscript(
 	}
 
 	return state
+}
+
+func TestFastTranscriptToolCallsSkipToolResults(t *testing.T) {
+	t.Parallel()
+
+	lines := []string{
+		`{"type":"assistant","sessionId":"native","uuid":"a","message":{"role":"assistant",` +
+			`"content":[{"type":"text","text":"editing"},{"type":"tool_use","name":"Edit","input":{"patch":"p"}}]}}`,
+		`{"type":"user","sessionId":"native","uuid":"t","message":{"role":"user",` +
+			`"content":[{"type":"tool_result","content":"applied"}]}}`,
+	}
+
+	for _, tt := range []struct {
+		decoder transcript.Decoder
+		output  string
+	}{
+		{transcript.Decoder{IncludeToolCalls: true}, ""},
+		{transcript.Decoder{IncludeTools: true}, "applied"},
+	} {
+		var (
+			conversation transcript.Conversation
+			recognized   bool
+			captures     []transcriptCapture
+		)
+
+		decoder := tt.decoder
+		decoder.Conversation = &conversation
+		decoder.Recognized = &recognized
+		decoder.Emit = func(_ context.Context, role, body, id string, line int, at time.Time) {
+			captures = append(captures, transcriptCapture{role, body, id, line, at})
+		}
+
+		for index, line := range lines {
+			if !readFastRecord(t.Context(), &decoder, []byte(line), index+1) {
+				t.Fatalf("fast reader rejected %s", line)
+			}
+		}
+
+		want := []transcriptCapture{
+			{Role: "assistant", Body: "editing", ID: "a", Line: 1},
+			{Role: transcript.ToolCallRole, Body: `Edit {"patch":"p"}`, ID: "a", Line: 1},
+			{Role: transcript.ToolOutputRole, Body: tt.output, ID: "t", Line: 2},
+		}
+		if diff := cmp.Diff(want, captures); diff != "" {
+			t.Fatalf("includeTools=%t captures (-want +got):\n%s", tt.decoder.IncludeTools, diff)
+		}
+	}
 }

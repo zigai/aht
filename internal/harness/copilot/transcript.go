@@ -50,7 +50,7 @@ func readTranscriptRecord(
 		)
 		t.Capture(
 			ctx,
-			"tool",
+			transcript.ToolCallRole,
 			string(data["toolRequests"]),
 			transcript.Str(r, "id"),
 			line,
@@ -60,7 +60,7 @@ func readTranscriptRecord(
 		setModel(t, transcript.Str(data, "model"))
 		t.Capture(
 			ctx,
-			"tool",
+			transcript.ToolOutputRole,
 			transcript.FirstString(transcript.Obj(data, "result"), "detailedContent", "content"),
 			transcript.Str(r, "id"),
 			line,

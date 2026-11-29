@@ -29,18 +29,32 @@ type transcriptState struct {
 	Metadata     []transcript.Conversation
 }
 
-func (state *transcriptState) omitToolBodies() {
+func (state *transcriptState) omitToolBodies(opts replayOptions) {
 	for index := range state.Captures {
-		if state.Captures[index].Role == "tool" {
-			state.Captures[index].Body = ""
+		switch state.Captures[index].Role {
+		case transcript.ToolCallRole:
+			if !opts.includeTools && !opts.includeToolCalls {
+				state.Captures[index].Body = ""
+			}
+		case transcript.ToolOutputRole:
+			if !opts.includeTools {
+				state.Captures[index].Body = ""
+			}
 		}
 	}
 }
 
 type replayOptions struct {
-	projection   string
-	includeTools bool
-	fast         bool
+	projection       string
+	includeTools     bool
+	includeToolCalls bool
+	fast             bool
+}
+
+var toolModes = []replayOptions{
+	{includeTools: false, includeToolCalls: false},
+	{includeTools: false, includeToolCalls: true},
+	{includeTools: true, includeToolCalls: false},
 }
 
 func replayTranscript(
@@ -55,11 +69,12 @@ func replayTranscript(
 	reader := codexHarness{}.Transcript()
 
 	decoder := &transcript.Decoder{
-		UserParts:    reader.UserParts,
-		Conversation: &result.Conversation,
-		Recognized:   &result.Recognized,
-		Projection:   opts.projection,
-		IncludeTools: opts.includeTools,
+		UserParts:        reader.UserParts,
+		Conversation:     &result.Conversation,
+		Recognized:       &result.Recognized,
+		Projection:       opts.projection,
+		IncludeTools:     opts.includeTools,
+		IncludeToolCalls: opts.includeToolCalls,
 		Emit: func(_ context.Context, role, body, id string, line int, at time.Time) {
 			result.Captures = append(result.Captures, transcriptCapture{role, body, id, line, at})
 		},
@@ -231,30 +246,18 @@ func TestFastTranscriptPreservesConversationAndCaptures(t *testing.T) {
 	}
 
 	for _, projection := range []string{"", typedUserProjection} {
-		for _, includeTools := range []bool{false, true} {
-			ordinary := replayTranscript(
-				t,
-				replayOptions{projection: projection, includeTools: includeTools},
-				lines,
-			)
+		for _, opts := range toolModes {
+			opts.projection = projection
+			ordinary := replayTranscript(t, opts, lines)
 
-			fast := replayTranscript(
-				t,
-				replayOptions{projection: projection, includeTools: includeTools, fast: true},
-				lines,
-			)
-			if !includeTools {
-				ordinary.omitToolBodies()
-				fast.omitToolBodies()
-			}
+			opts.fast = true
+			fast := replayTranscript(t, opts, lines)
+
+			ordinary.omitToolBodies(opts)
+			fast.omitToolBodies(opts)
 
 			if diff := cmp.Diff(ordinary, fast); diff != "" {
-				t.Fatalf(
-					"projection=%q includeTools=%t (-ordinary +fast):\n%s",
-					projection,
-					includeTools,
-					diff,
-				)
+				t.Fatalf("options=%+v (-ordinary +fast):\n%s", opts, diff)
 			}
 		}
 	}
@@ -516,5 +519,61 @@ func TestTranscriptBranchAndModel(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestFastTranscriptToolCallsSkipToolOutput(t *testing.T) {
+	t.Parallel()
+
+	lines := []string{
+		`{"type":"session_meta","payload":{"id":"native","cwd":"/work"}}`,
+		`{"type":"response_item","payload":{"type":"function_call","name":"shell",` +
+			`"arguments":"{\"cmd\":\"make\"}","call_id":"f"}}`,
+		`{"type":"response_item","payload":{"type":"function_call_output","output":"built","call_id":"f"}}`,
+		`{"type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch",` +
+			`"input":"patch","call_id":"c"}}`,
+		`{"type":"response_item","payload":{"type":"custom_tool_call_output","output":"done","call_id":"c"}}`,
+	}
+
+	for _, tt := range []struct {
+		opts replayOptions
+		want []string
+	}{
+		{
+			replayOptions{includeToolCalls: true, fast: true},
+			[]string{`shell {"cmd":"make"}`, "", "apply_patch patch", ""},
+		},
+		{
+			replayOptions{includeTools: true, fast: true},
+			[]string{`shell {"cmd":"make"}`, "built", "apply_patch patch", "done"},
+		},
+		{
+			replayOptions{includeToolCalls: true},
+			[]string{`shell {"cmd":"make"}`, "built", "apply_patch patch", "done"},
+		},
+	} {
+		result := replayTranscript(t, tt.opts, lines)
+
+		bodies := make([]string, 0, len(result.Captures))
+		for index, capture := range result.Captures {
+			if want := []string{
+				transcript.ToolCallRole,
+				transcript.ToolOutputRole,
+			}[index%2]; capture.Role != want {
+				t.Fatalf(
+					"options=%+v capture %d role = %q, want %q",
+					tt.opts,
+					index,
+					capture.Role,
+					want,
+				)
+			}
+
+			bodies = append(bodies, capture.Body)
+		}
+
+		if diff := cmp.Diff(tt.want, bodies); diff != "" {
+			t.Fatalf("options=%+v bodies (-want +got):\n%s", tt.opts, diff)
+		}
 	}
 }

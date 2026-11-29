@@ -66,7 +66,7 @@ func readTranscriptMessage(
 	}
 
 	decoder.Message(ctx, message, transcript.Str(message, "id"), line, timestamp)
-	decoder.Capture(ctx, "tool", string(message["toolCalls"]), "", line, timestamp)
+	decoder.Capture(ctx, transcript.ToolCallRole, string(message["toolCalls"]), "", line, timestamp)
 }
 
 func readTranscriptLoopEvent(
@@ -92,7 +92,7 @@ func readTranscriptLoopEvent(
 	case "tool.call":
 		decoder.Capture(
 			ctx,
-			"tool",
+			transcript.ToolCallRole,
 			transcript.Str(event, "name")+" "+string(event["args"]),
 			transcript.Str(event, "toolCallId"),
 			line,
@@ -102,7 +102,7 @@ func readTranscriptLoopEvent(
 		result := transcript.Obj(event, "result")
 		decoder.Capture(
 			ctx,
-			"tool",
+			transcript.ToolOutputRole,
 			transcript.ContentText(result["output"]),
 			transcript.Str(event, "toolCallId"),
 			line,

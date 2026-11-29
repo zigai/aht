@@ -97,7 +97,7 @@ func readMessageParts(
 
 	role := kind
 	if kind == "tool_result" {
-		role = "tool"
+		role = transcript.ToolOutputRole
 	}
 
 	var text strings.Builder
@@ -106,7 +106,7 @@ func readMessageParts(
 		if call := transcript.Obj(part, "functionCall"); call != nil {
 			t.Capture(
 				ctx,
-				"tool",
+				transcript.ToolCallRole,
 				transcript.Str(call, "name")+" "+string(call["args"]),
 				id,
 				line,
@@ -119,7 +119,7 @@ func readMessageParts(
 		if response := transcript.Obj(part, "functionResponse"); response != nil {
 			t.Capture(
 				ctx,
-				"tool",
+				transcript.ToolOutputRole,
 				functionResponseText(transcript.Obj(response, "response")),
 				id,
 				line,

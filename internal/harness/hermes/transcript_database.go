@@ -77,7 +77,14 @@ func readDatabaseRow(ctx context.Context, t *transcript.Decoder, row transcript.
 	}
 
 	t.Capture(ctx, role, body, row.MessageID, 0, timestamp)
-	t.Capture(ctx, "tool", transcript.Str(r, "tool_calls"), row.MessageID, 0, timestamp)
+	t.Capture(
+		ctx,
+		transcript.ToolCallRole,
+		transcript.Str(r, "tool_calls"),
+		row.MessageID,
+		0,
+		timestamp,
+	)
 
 	return nil
 }

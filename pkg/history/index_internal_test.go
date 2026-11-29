@@ -3733,7 +3733,7 @@ func TestToolsSearchFoldsChildPartsAndReportsIssuesOnce(t *testing.T) {
 		t.Fatalf("result=%#v err=%v", result, err)
 	}
 
-	if result.Matches[0].Excerpts[1].Role != "tool" ||
+	if result.Matches[0].Excerpts[1].Role != RoleToolOutput ||
 		result.Matches[0].Excerpts[1].Text != "child-tool-marker" {
 		t.Fatalf("excerpts=%#v", result.Matches[0].Excerpts)
 	}

@@ -873,11 +873,12 @@ func parseRefresh(ctx context.Context, job *refreshJob) refreshResult {
 	started := time.Now()
 	writer := newIndexWriter()
 	reader := &parser{
-		sourceMetadata: job.metadata,
-		writer:         writer,
-		sink:           writer,
-		selected:       func(*transcriptState) bool { return true },
-		includeTools:   false,
+		sourceMetadata:   job.metadata,
+		writer:           writer,
+		sink:             writer,
+		selected:         func(*transcriptState) bool { return true },
+		includeTools:     false,
+		includeToolCalls: false,
 	}
 
 	buffer := newFileIssueBuffer()
@@ -1018,11 +1019,12 @@ func (job *refreshJob) skipsTitles(
 	buffer *fileIssueBuffer,
 ) (bool, error) {
 	identify := &parser{
-		sourceMetadata: reader.sourceMetadata,
-		includeTools:   false,
-		writer:         nil,
-		sink:           discardTranscript{},
-		selected:       reader.selected,
+		sourceMetadata:   reader.sourceMetadata,
+		includeTools:     false,
+		includeToolCalls: false,
+		writer:           nil,
+		sink:             discardTranscript{},
+		selected:         reader.selected,
 	}
 
 	scratch := newFileIssueBuffer()
@@ -1369,6 +1371,7 @@ func (index *historyIndex) upsertConversation(
 		c.Messages,
 		c.GitBranch,
 		conversationTitle(c),
+		c.ParentSessionID,
 	}
 
 	id := resumeID
@@ -1376,7 +1379,7 @@ func (index *historyIndex) upsertConversation(
 		_, err = index.tx.ExecContext(
 			ctx,
 			"UPDATE conversations SET metadata=?,cwd=?,root=?,started=?,active=?,messages=?,"+
-				"branch=?,title=? WHERE id=?",
+				"branch=?,title=?,parent_session=? WHERE id=?",
 			append(columns, id)...,
 		)
 	} else {
@@ -1385,7 +1388,7 @@ func (index *historyIndex) upsertConversation(
 		inserted, err = index.tx.ExecContext(
 			ctx,
 			"INSERT INTO conversations(file_id,metadata,cwd,root,started,"+
-				"active,messages,branch,title) VALUES(?,?,?,?,?,?,?,?,?)",
+				"active,messages,branch,title,parent_session) VALUES(?,?,?,?,?,?,?,?,?,?)",
 			append([]any{fileID}, columns...)...,
 		)
 		if err == nil {

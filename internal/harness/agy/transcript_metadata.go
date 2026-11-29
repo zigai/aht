@@ -19,16 +19,12 @@ import (
 
 const promptHistoryName = "history.jsonl"
 
-const (
-	summaryColumnsQuery = "SELECT name FROM pragma_table_info('conversation_summaries')"
-	summaryQuery        = "SELECT conversation_id, workspace_uris, title FROM conversation_summaries"
-	// A summaries table without a title column still supplies workspaces.
-	untitledSummaryQuery = "SELECT conversation_id, workspace_uris, '' FROM conversation_summaries"
-)
+const summaryColumnsQuery = "SELECT name FROM pragma_table_info('conversation_summaries')"
 
 type conversationMetadata struct {
 	Workspace string `json:"workspace,omitzero"`
 	Title     string `json:"title,omitzero"`
+	Parent    string `json:"parent,omitzero"`
 }
 
 func isTranscriptFile(name string) bool {
@@ -89,7 +85,7 @@ func transcriptSourceMetadata(
 	}
 
 	// Each value is the conversation's encoded metadata, so the transcript
-	// stamp changes when either its workspace or its title changes.
+	// stamp changes when its workspace, title, or parent changes.
 	metadata := make(map[string]string, len(conversations))
 	for id, conversation := range conversations {
 		encoded, err := json.Marshal(conversation)
@@ -120,15 +116,9 @@ func readSummaries(
 
 	defer func() { _ = db.Close() }()
 
-	query := untitledSummaryQuery
-
-	titled, err := hasTitleColumn(ctx, db)
+	query, err := summaryQuery(ctx, db)
 	if err != nil {
 		return err
-	}
-
-	if titled {
-		query = summaryQuery
 	}
 
 	rows, err := db.QueryContext(ctx, query)
@@ -139,16 +129,18 @@ func readSummaries(
 	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
-		var id, uris, title string
-		if err := rows.Scan(&id, &uris, &title); err != nil {
+		var id, uris, title, parent string
+		if err := rows.Scan(&id, &uris, &title, &parent); err != nil {
 			return fmt.Errorf("read Antigravity conversation summary: %w", err)
 		}
 
 		conversation := conversationMetadata{
 			Workspace: firstWorkspace(uris),
 			Title:     strings.TrimSpace(title),
+			Parent:    strings.TrimSpace(parent),
 		}
-		if id != "" && (conversation.Workspace != "" || conversation.Title != "") {
+		if id != "" &&
+			(conversation.Workspace != "" || conversation.Title != "" || conversation.Parent != "") {
 			conversations[id] = conversation
 		}
 	}
@@ -160,30 +152,34 @@ func readSummaries(
 	return nil
 }
 
-func hasTitleColumn(ctx context.Context, db *sql.DB) (bool, error) {
+func summaryQuery(ctx context.Context, db *sql.DB) (string, error) {
 	rows, err := db.QueryContext(ctx, summaryColumnsQuery)
 	if err != nil {
-		return false, fmt.Errorf("query Antigravity conversation summary columns: %w", err)
+		return "", fmt.Errorf("query Antigravity conversation summary columns: %w", err)
 	}
 
 	defer func() { _ = rows.Close() }()
 
-	titled := false
+	// Older summary tables without these columns still supply workspaces.
+	columns := map[string]string{"title": "''", "parent_conversation_id": "''"}
 
 	for rows.Next() {
 		var name string
 		if err := rows.Scan(&name); err != nil {
-			return false, fmt.Errorf("read Antigravity conversation summary column: %w", err)
+			return "", fmt.Errorf("read Antigravity conversation summary column: %w", err)
 		}
 
-		titled = titled || name == "title"
+		if _, ok := columns[name]; ok {
+			columns[name] = name
+		}
 	}
 
 	if err := rows.Err(); err != nil {
-		return false, fmt.Errorf("read Antigravity conversation summary columns: %w", err)
+		return "", fmt.Errorf("read Antigravity conversation summary columns: %w", err)
 	}
 
-	return titled, nil
+	return "SELECT conversation_id, workspace_uris, " + columns["title"] + ", " +
+		columns["parent_conversation_id"] + " FROM conversation_summaries", nil
 }
 
 func firstWorkspace(uris string) string {
@@ -271,6 +267,10 @@ func initializeTranscript(decoder *transcript.Decoder) {
 
 	if conversation.Title != "" {
 		decoder.Conversation.Title = conversation.Title
+	}
+
+	if conversation.Parent != id {
+		decoder.Conversation.ParentSessionID = conversation.Parent
 	}
 }
 

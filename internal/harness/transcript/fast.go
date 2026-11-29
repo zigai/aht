@@ -116,7 +116,7 @@ func readTreeMessage(
 	if !decoder.IncludeTools && message.Role == "toolResult" && len(message.ToolCalls) == 0 {
 		if hasText, supported := toolResultContent(message.Content); supported {
 			if hasText {
-				decoder.Capture(ctx, "tool", "", id, line, ParseTime(timestamp))
+				decoder.Capture(ctx, ToolOutputRole, "", id, line, ParseTime(timestamp))
 			}
 
 			return true

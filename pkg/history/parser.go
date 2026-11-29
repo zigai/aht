@@ -7,21 +7,23 @@ type transcriptSink interface {
 	conversation(ctx context.Context, t *transcriptState)
 }
 type parser struct {
-	sourceMetadata map[string]string
-	includeTools   bool
-	writer         *indexWriter
-	sink           transcriptSink
-	selected       func(*transcriptState) bool
+	sourceMetadata   map[string]string
+	includeTools     bool
+	includeToolCalls bool
+	writer           *indexWriter
+	sink             transcriptSink
+	selected         func(*transcriptState) bool
 }
 
 type discardTranscript struct{}
 
 func (s *search) parser() *parser {
 	return &parser{
-		sourceMetadata: s.sourceMetadata,
-		includeTools:   s.query.IncludeTools,
-		writer:         nil,
-		sink:           s,
+		sourceMetadata:   s.sourceMetadata,
+		includeTools:     s.query.IncludeTools,
+		includeToolCalls: s.query.IncludeToolCalls,
+		writer:           nil,
+		sink:             s,
 		selected: func(t *transcriptState) bool {
 			return s.issueConversationSelected(t.match.Conversation, s.transcriptQualifies(t))
 		},

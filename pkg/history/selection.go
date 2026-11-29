@@ -76,6 +76,18 @@ var filterRules = []filterRule{
 				}
 		},
 	},
+	{
+		accepts: func(f Filter, c Conversation) bool {
+			return !f.ExcludeSubagents || c.ParentSessionID == ""
+		},
+		sql: func(f Filter) (string, []any) {
+			if f.ExcludeSubagents {
+				return "c.parent_session=''", nil
+			}
+
+			return "1", nil
+		},
+	},
 }
 
 var roleRules = []roleRule{
@@ -83,6 +95,8 @@ var roleRules = []roleRule{
 	{role: RoleAssistant, visible: true, indexed: true},
 	{role: RoleContext, visible: false, indexed: true},
 	{role: RoleTool, visible: true, indexed: false},
+	{role: RoleToolCall, visible: true, indexed: false},
+	{role: RoleToolOutput, visible: true, indexed: false},
 }
 
 type filterRule struct {
@@ -128,19 +142,41 @@ func (f Filter) selectionSQL() (string, []any) {
 	return predicate.String(), args
 }
 
+func (q Query) scansTools() bool {
+	return q.IncludeTools || q.IncludeToolCalls
+}
+
 func (q Query) acceptsRole(role Role) bool {
-	if role == RoleTool && !q.IncludeTools {
+	if !q.includesTools(role) {
 		return false
 	}
 
-	if q.Role != "" {
-		return q.Role == RoleAll || q.Role == role
+	switch q.Role {
+	case "":
+	case RoleAll:
+		return true
+	case RoleTool:
+		return toolRole(role)
+	case RoleUser, RoleAssistant, RoleAgent, RoleContext, RoleToolCall, RoleToolOutput:
+		return q.Role == role
 	}
 
 	for _, rule := range roleRules {
 		if rule.role == role {
 			return rule.visible
 		}
+	}
+
+	return true
+}
+
+func (q Query) includesTools(role Role) bool {
+	switch role {
+	case RoleToolCall:
+		return q.scansTools()
+	case RoleTool, RoleToolOutput:
+		return q.IncludeTools
+	case RoleUser, RoleAssistant, RoleAgent, RoleContext, RoleAll:
 	}
 
 	return true
@@ -157,12 +193,12 @@ func indexedRole(role Role) bool {
 }
 
 func (q Query) rolePredicate(filter string, args []any) (string, []any) {
-	if q.Role != "" && q.Role != RoleAll {
+	if q.Role != "" && q.Role != RoleAll && !toolRole(q.Role) {
 		return "(" + filter + ") AND p.role=?", append(args, string(q.Role))
 	}
 
 	for _, rule := range roleRules {
-		if q.Role == "" && !rule.visible || rule.role == RoleTool && !q.IncludeTools {
+		if !q.acceptsRole(rule.role) {
 			filter = "(" + filter + ") AND p.role<>?"
 
 			args = append(args, string(rule.role))

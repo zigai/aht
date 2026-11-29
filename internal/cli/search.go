@@ -183,6 +183,12 @@ func (app *application) newSearchCommand() *cobra.Command {
 		nil,
 		"skip conversations with session ID `<id,...>` (repeatable)",
 	)
+	flags.BoolVar(
+		&options.query.ExcludeSubagents,
+		"no-subagents",
+		false,
+		"exclude subagent conversations",
+	)
 	flags.StringArrayVar(
 		&options.query.Dirs,
 		"dir",
@@ -263,6 +269,12 @@ func (app *application) newSearchCommand() *cobra.Command {
 		"also search tool calls and tool output",
 	)
 	flags.BoolVar(
+		&options.query.IncludeToolCalls,
+		"include-tool-calls",
+		false,
+		"also search tool calls and arguments without tool output",
+	)
+	flags.BoolVar(
 		&options.query.CaseSensitive,
 		"case-sensitive",
 		false,
@@ -272,7 +284,8 @@ func (app *application) newSearchCommand() *cobra.Command {
 		&options.role,
 		"role",
 		"",
-		"search only messages from this role `<user|agent|context|tool|all>` (default: user and agent)",
+		"search only messages from this role "+
+			"`<user|agent|context|tool|tool-call|tool-output|all>` (default: user and agent)",
 	)
 	flags.IntVar(
 		&options.query.Excerpts,
@@ -501,7 +514,7 @@ func (options *searchOptions) validateRole() error {
 	role := history.Role(strings.ToLower(strings.TrimSpace(options.role)))
 	if !role.Valid() {
 		return fmt.Errorf(
-			"search: %w %q; choose user, agent, context, tool, or all",
+			"search: %w %q; choose user, agent, context, tool, tool-call, tool-output, or all",
 			errSearchRole,
 			options.role,
 		)
@@ -1180,7 +1193,7 @@ func (app *application) writeSearchExcerptsTTY(excerpts []history.Excerpt, width
 			styled = "\x1b[1;33m" + role + styleReset
 		case history.RoleAssistant:
 			styled = "\x1b[1;37m" + role + styleReset
-		case history.RoleTool:
+		case history.RoleTool, history.RoleToolCall, history.RoleToolOutput:
 			styled = "\x1b[2m" + role + styleReset
 		case history.RoleAgent, history.RoleContext, history.RoleAll:
 		}

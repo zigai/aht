@@ -77,6 +77,7 @@ type Sort string
 // Dir and ExcludeDirs match recorded working directories or workspace roots and
 // their descendants. ExcludeHarnesses skips harnesses even when Harnesses names
 // them; ExcludeSessionIDs drops conversations whose SessionID equals one exactly.
+// ExcludeSubagents drops conversations with a ParentSessionID.
 // Since keeps conversations active at or after Since; Until keeps conversations
 // started at or before Until; conversations without native timestamps never
 // match a time bound. GitBranch matches exactly; Model matches a
@@ -92,6 +93,7 @@ type Filter struct {
 	Harnesses         []registry.Harness `json:"harnesses,omitempty"`
 	ExcludeHarnesses  []registry.Harness `json:"exclude_harnesses,omitempty"`
 	ExcludeSessionIDs []string           `json:"exclude_session_ids,omitempty"`
+	ExcludeSubagents  bool               `json:"exclude_subagents,omitempty"`
 	Dirs              []string           `json:"dirs,omitempty"`
 	ExcludeDirs       []string           `json:"exclude_dirs,omitempty"`
 	Since             time.Time          `json:"since,omitzero"`
@@ -114,6 +116,10 @@ type Filter struct {
 // exclusions also match the conversation's titles, so a conversation can match
 // through its titles alone, without excerpts.
 //
+// IncludeTools also searches tool calls and tool output; IncludeToolCalls
+// searches tool calls without their output. RoleTool selects both halves,
+// RoleToolCall only calls, and RoleToolOutput only output.
+//
 // Terms are literal and case-insensitive with Unicode case folding unless
 // CaseSensitive is set. Regex treats terms and exclusions as Go regular
 // expressions; Word requires matches to start and end at word boundaries.
@@ -128,21 +134,22 @@ type Query struct {
 	Filter
 
 	// Text is one more term; Harness selects one more harness.
-	Text          string           `json:"text"`
-	Harness       registry.Harness `json:"harness,omitempty"`
-	Terms         []string         `json:"terms"`
-	Exclude       []string         `json:"exclude,omitempty"`
-	Any           bool             `json:"any,omitempty"`
-	SameMessage   bool             `json:"same_message,omitempty"`
-	Regex         bool             `json:"regex"`
-	Word          bool             `json:"word"`
-	Role          Role             `json:"role,omitempty"`
-	IncludeTools  bool             `json:"include_tools"`
-	CaseSensitive bool             `json:"case_sensitive"`
-	Excerpts      int              `json:"excerpts,omitempty"`
-	ExcerptRunes  int              `json:"excerpt_runes,omitempty"`
-	Sort          Sort             `json:"sort,omitempty"`
-	Limit         int              `json:"limit"`
+	Text             string           `json:"text"`
+	Harness          registry.Harness `json:"harness,omitempty"`
+	Terms            []string         `json:"terms"`
+	Exclude          []string         `json:"exclude,omitempty"`
+	Any              bool             `json:"any,omitempty"`
+	SameMessage      bool             `json:"same_message,omitempty"`
+	Regex            bool             `json:"regex"`
+	Word             bool             `json:"word"`
+	Role             Role             `json:"role,omitempty"`
+	IncludeTools     bool             `json:"include_tools"`
+	IncludeToolCalls bool             `json:"include_tool_calls,omitempty"`
+	CaseSensitive    bool             `json:"case_sensitive"`
+	Excerpts         int              `json:"excerpts,omitempty"`
+	ExcerptRunes     int              `json:"excerpt_runes,omitempty"`
+	Sort             Sort             `json:"sort,omitempty"`
+	Limit            int              `json:"limit"`
 }
 
 // ListQuery lists conversations selected by Filter. Limit and Sort behave as in
@@ -196,9 +203,11 @@ type Conversation struct {
 	ProjectRoot string           `json:"project_root,omitempty"`
 	GitBranch   string           `json:"git_branch,omitempty"`
 	Model       string           `json:"model,omitempty"`
-	Messages    int              `json:"messages"`
-	CreatedAt   time.Time        `json:"created_at,omitzero"`
-	UpdatedAt   time.Time        `json:"updated_at,omitzero"`
+	// ParentSessionID names the session that spawned a subagent conversation.
+	ParentSessionID string    `json:"parent_session_id,omitempty"`
+	Messages        int       `json:"messages"`
+	CreatedAt       time.Time `json:"created_at,omitzero"`
+	UpdatedAt       time.Time `json:"updated_at,omitzero"`
 }
 
 // Span is a byte range of Excerpt.Text that matched a query term.
@@ -435,22 +444,23 @@ func (q ListQuery) Validate() error {
 
 func (q ListQuery) searchQuery() Query {
 	return Query{
-		Filter:        q.Filter,
-		Text:          "",
-		Harness:       "",
-		Terms:         nil,
-		Exclude:       nil,
-		Any:           false,
-		SameMessage:   false,
-		Regex:         false,
-		Word:          false,
-		Role:          "",
-		IncludeTools:  false,
-		CaseSensitive: false,
-		Excerpts:      0,
-		ExcerptRunes:  0,
-		Sort:          q.Sort,
-		Limit:         q.Limit,
+		Filter:           q.Filter,
+		Text:             "",
+		Harness:          "",
+		Terms:            nil,
+		Exclude:          nil,
+		Any:              false,
+		SameMessage:      false,
+		Regex:            false,
+		Word:             false,
+		Role:             "",
+		IncludeTools:     false,
+		IncludeToolCalls: false,
+		CaseSensitive:    false,
+		Excerpts:         0,
+		ExcerptRunes:     0,
+		Sort:             q.Sort,
+		Limit:            q.Limit,
 	}
 }
 
@@ -471,7 +481,7 @@ func validateTermText(terms []string) error {
 func validateRole(role Role) error {
 	if role != "" && !role.Valid() {
 		return fmt.Errorf(
-			"%w: invalid role %q; choose user, agent, assistant, context, tool, or all",
+			"%w: invalid role %q; choose user, agent, assistant, context, tool, tool-call, tool-output, or all",
 			ErrInvalidQuery,
 			role,
 		)
@@ -913,8 +923,10 @@ func (s *queryPlan) applyDefaults() {
 	switch q.Role {
 	case RoleAgent:
 		q.Role = RoleAssistant
-	case RoleTool:
+	case RoleTool, RoleToolOutput:
 		q.IncludeTools = true
+	case RoleToolCall:
+		q.IncludeToolCalls = true
 	case "", RoleUser, RoleAssistant, RoleContext, RoleAll:
 	}
 
@@ -1488,7 +1500,7 @@ func (s *search) resultError() error {
 // readRetained hydrates only the final heap after every selected history has
 // been checked. Failed or canceled reads cannot expose metadata-only matches.
 func (s *search) readRetained(ctx context.Context, index *historyIndex) error {
-	if s.mode != scanModeSearch || s.query.IncludeTools {
+	if s.mode != scanModeSearch || s.query.scansTools() {
 		return nil
 	}
 
@@ -1567,7 +1579,7 @@ func (q Query) validateOperators() error {
 		)
 	}
 
-	if q.NoRefresh && (q.IncludeTools || q.Role == RoleTool) {
+	if q.NoRefresh && (q.scansTools() || toolRole(q.Role)) {
 		return fmt.Errorf(
 			"%w: tool text is not indexed, so tool searches must refresh native history",
 			ErrInvalidQuery,

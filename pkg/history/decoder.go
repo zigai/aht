@@ -19,10 +19,11 @@ func (s *parser) decoder(
 		Emit: func(_ context.Context, role, body, id string, line int, at time.Time) {
 			s.capture(t, role, body, id, line, at)
 		},
-		Issue:        func(path string, err error) { buffer.issue(source, path, err) },
-		Metadata:     s.sourceMetadata,
-		Projection:   t.projection,
-		IncludeTools: s.includeTools,
-		UserParts:    adapters.TranscriptFor(source.Harness).UserParts,
+		Issue:            func(path string, err error) { buffer.issue(source, path, err) },
+		Metadata:         s.sourceMetadata,
+		Projection:       t.projection,
+		IncludeTools:     s.includeTools,
+		IncludeToolCalls: s.includeToolCalls,
+		UserParts:        adapters.TranscriptFor(source.Harness).UserParts,
 	}
 }

@@ -1,9 +1,11 @@
 package claude_test
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/zigai/aht/v2/pkg/history"
@@ -77,6 +79,63 @@ func TestHistorySkipsWorkflowJournals(t *testing.T) {
 
 		if !slices.Equal(paths, test.paths) {
 			t.Fatalf("search %q paths = %q, want %q", test.term, paths, test.paths)
+		}
+	}
+}
+
+func TestHistoryMarksWorkflowAgentsAsSubagents(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	session := filepath.Join(root, "-work", "example-session")
+	parent := session + ".jsonl"
+	workflowAgent := filepath.Join(session, "subagents", "workflows", "wf_123", "agent-2.jsonl")
+	foreignAgent := filepath.Join(session, "subagents", "agent-3.jsonl")
+
+	writeHistoryFile(t, parent, userRecord("u1", "shared-term parent"))
+	writeHistoryFile(
+		t,
+		filepath.Join(session, "subagents", "agent-1.jsonl"),
+		userRecord("u2", "shared-term folded child"),
+	)
+	writeHistoryFile(t, workflowAgent, userRecord("u3", "shared-term workflow agent"))
+	writeHistoryFile(
+		t,
+		foreignAgent,
+		strings.ReplaceAll(
+			userRecord("u4", "shared-term foreign agent"),
+			`"sessionId":"example-session"`,
+			`"sessionId":"other-session"`,
+		),
+	)
+
+	catalog := history.Catalog{
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+		Sources:   []history.Source{{Harness: registry.Harness("claude"), Path: root}},
+	}
+
+	for _, exclude := range []bool{false, true} {
+		result, err := catalog.Search(t.Context(), history.Query{
+			ExcludeSubagents: exclude,
+			Terms:            []string{"shared-term"},
+		})
+		if err != nil || len(result.Issues) != 0 {
+			t.Fatalf("exclude=%t search = issues %#v, err %v", exclude, result.Issues, err)
+		}
+
+		parents := map[string]string{}
+		for _, match := range result.Matches {
+			parents[match.Conversation.Path] = match.Conversation.ParentSessionID
+		}
+
+		want := map[string]string{parent: ""}
+		if !exclude {
+			want[workflowAgent] = "example-session"
+			want[foreignAgent] = "example-session"
+		}
+
+		if !maps.Equal(parents, want) {
+			t.Fatalf("exclude=%t parents = %q, want %q", exclude, parents, want)
 		}
 	}
 }

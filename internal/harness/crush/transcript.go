@@ -98,22 +98,20 @@ func readDatabaseRow(ctx context.Context, t *transcript.Decoder, row transcript.
 		return transcript.ErrInvalidRecord
 	}
 
-	text, tools := messageText(parts)
+	text, tool := messageText(parts)
 
 	timestamp := transcript.StoredTime(row.Timestamp)
 	if text != "" {
 		t.Capture(ctx, role, text, row.MessageID, 0, timestamp)
 	}
 
-	if tools != "" {
-		t.Capture(ctx, "tool", tools, row.MessageID, 0, timestamp)
-	}
+	t.CaptureTool(ctx, tool, row.MessageID, 0, timestamp)
 
 	return nil
 }
 
-func messageText(parts []transcript.Record) (string, string) {
-	var text, tools []string
+func messageText(parts []transcript.Record) (string, transcript.ToolText) {
+	var text, calls, outputs []string
 
 	for _, part := range parts {
 		data := transcript.Obj(part, "data")
@@ -126,16 +124,25 @@ func messageText(parts []transcript.Record) (string, string) {
 				text = append(text, body)
 			}
 		case "tool_call":
-			tools = append(tools, transcript.Str(data, "name")+" "+transcript.Str(data, "input"))
+			calls = append(calls, transcript.Str(data, "name")+" "+transcript.Str(data, "input"))
 		case "tool_result":
-			tools = append(tools, transcript.Str(data, "name")+" "+transcript.Str(data, "content"))
-		case "shell_command":
-			tools = append(
-				tools,
-				transcript.Str(data, "command")+" "+transcript.Str(data, "output"),
+			outputs = append(
+				outputs,
+				transcript.Str(data, "name")+" "+transcript.Str(data, "content"),
 			)
+		case "shell_command":
+			if command := transcript.Str(data, "command"); command != "" {
+				calls = append(calls, command)
+			}
+
+			if output := transcript.Str(data, "output"); output != "" {
+				outputs = append(outputs, output)
+			}
 		}
 	}
 
-	return strings.Join(text, "\n"), strings.Join(tools, "\n")
+	return strings.Join(text, "\n"), transcript.ToolText{
+		Call:   strings.Join(calls, "\n"),
+		Output: strings.Join(outputs, "\n"),
+	}
 }

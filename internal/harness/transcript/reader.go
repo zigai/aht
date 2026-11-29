@@ -23,6 +23,8 @@ const (
 const (
 	TypedUserRole    = "typed-user"
 	InjectedUserRole = "injected-user"
+	ToolCallRole     = "tool-call"
+	ToolOutputRole   = "tool-output"
 )
 
 var (
@@ -45,8 +47,10 @@ type Conversation struct {
 	ProjectRoot string           `json:"project_root,omitempty"`
 	GitBranch   string           `json:"git_branch,omitempty"`
 	Model       string           `json:"model,omitempty"`
-	Messages    int              `json:"messages"`
-	CreatedAt   time.Time        `json:"created_at,omitzero"`
+	// ParentSessionID names the session that spawned a subagent conversation.
+	ParentSessionID string    `json:"parent_session_id,omitempty"`
+	Messages        int       `json:"messages"`
+	CreatedAt       time.Time `json:"created_at,omitzero"`
 	// UpdatedAt falls back to the transcript's modification time when no record has a timestamp.
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 }
@@ -58,8 +62,11 @@ type Decoder struct {
 	Issue        func(string, error)
 	Projection   string
 	Metadata     map[string]string
-	IncludeTools bool
-	UserParts    func(string) []TextPart
+	// IncludeTools selects tool calls and tool output; IncludeToolCalls
+	// selects tool calls alone, so readers may skip decoding tool output.
+	IncludeTools     bool
+	IncludeToolCalls bool
+	UserParts        func(string) []TextPart
 }
 type Row struct {
 	SessionID string
@@ -129,6 +136,24 @@ func (d *Decoder) Capture(
 
 	if d.Emit != nil {
 		d.Emit(ctx, role, body, id, line, at)
+	}
+}
+
+// CaptureTool captures the nonempty call and output of a tool invocation as
+// separate parts.
+func (d *Decoder) CaptureTool(
+	ctx context.Context,
+	tool ToolText,
+	id string,
+	line int,
+	at time.Time,
+) {
+	if tool.Call != "" {
+		d.Capture(ctx, ToolCallRole, tool.Call, id, line, at)
+	}
+
+	if tool.Output != "" {
+		d.Capture(ctx, ToolOutputRole, tool.Output, id, line, at)
 	}
 }
 

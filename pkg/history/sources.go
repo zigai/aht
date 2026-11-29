@@ -183,7 +183,7 @@ func (s *search) scanDiscovered(
 	status *SourceStatus,
 ) {
 	switch {
-	case s.mode == scanModeSearch && s.query.IncludeTools:
+	case s.mode == scanModeSearch && s.query.scansTools():
 		scanToolsFiles(ctx, s, source, files, status)
 	case s.index != nil:
 		s.scanIndex(ctx, source, files, status)

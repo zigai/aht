@@ -1208,7 +1208,7 @@ func TestToolsStreamCancellationRetainsDeliveredMatch(t *testing.T) {
 			)
 			if !errors.Is(err, context.Canceled) || len(delivered) != 1 ||
 				len(result.Matches) != 0 ||
-				delivered[0].Excerpts[0].Role != "tool" {
+				delivered[0].Excerpts[0].Role != history.RoleToolCall {
 				t.Fatalf("delivered=%#v result=%#v err=%v", delivered, result, err)
 			}
 		})

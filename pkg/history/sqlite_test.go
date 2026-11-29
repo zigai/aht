@@ -430,7 +430,8 @@ func assertDatabaseSearch(t *testing.T, h registry.Harness, path string) {
 		t.Context(),
 		history.Query{Terms: []string{"tool-only"}, IncludeTools: true},
 	)
-	if err != nil || len(result.Matches) != 1 || result.Matches[0].Excerpts[0].Role != "tool" {
+	if err != nil || len(result.Matches) != 1 ||
+		!splitToolRole(result.Matches[0].Excerpts[0].Role) {
 		t.Fatalf("tool search = %#v, %v", result, err)
 	}
 
@@ -615,8 +616,8 @@ func TestSQLiteToolRowsAreSearchableOnlyWithTools(t *testing.T) {
 			)
 			requireMatches(t, tools, err, 1)
 
-			if tools.Matches[0].Excerpts[0].Role != "tool" {
-				t.Fatalf("tool row excerpt role = %q", tools.Matches[0].Excerpts[0].Role)
+			if role := tools.Matches[0].Excerpts[0].Role; role != history.RoleToolOutput {
+				t.Fatalf("tool row excerpt role = %q", role)
 			}
 		})
 	}

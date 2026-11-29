@@ -21,7 +21,7 @@ import (
 
 const (
 	// indexVersion is the schema version written by indexSchema.
-	indexVersion = 7
+	indexVersion = 8
 	// oldestIndexVersion is the oldest schema this build recognizes as its own;
 	// older own versions are rebuilt from native history.
 	oldestIndexVersion = 2
@@ -53,7 +53,7 @@ CREATE TABLE conversations (
  id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
  metadata TEXT NOT NULL, cwd TEXT NOT NULL, root TEXT NOT NULL,
  started INTEGER NOT NULL, active INTEGER NOT NULL, messages INTEGER NOT NULL, branch TEXT NOT NULL,
- title TEXT NOT NULL);
+ title TEXT NOT NULL, parent_session TEXT NOT NULL);
 CREATE INDEX conversations_file ON conversations(file_id);
 CREATE INDEX conversations_cwd ON conversations(cwd);
 CREATE INDEX conversations_root ON conversations(root);
