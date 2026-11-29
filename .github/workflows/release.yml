@@ -181,6 +181,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     env:
       AHT_RELEASE_SHA: ${{ needs.verify-tag.outputs.commit }}
     steps:
@@ -248,6 +250,15 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           AHT_RELEASE_ID: ${{ steps.draft.outputs.release-id }}
         run: go run ./internal/tools/release publish-draft
+
+      - name: Attest build provenance
+        if: steps.draft.outputs.published != 'true'
+        uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.rpm
 
   cleanup-failed-draft:
     if: ${{ always() && needs.verify-tag.result == 'success' && needs.publish-release.result != 'success' }}
