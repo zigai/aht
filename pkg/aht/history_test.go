@@ -187,6 +187,42 @@ func TestListHistoryReadsDefaultSourcesWithoutText(t *testing.T) {
 	}
 }
 
+func TestReadHistoryReadsDefaultSourcesByPrefix(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	sessions := filepath.Join(home, ".pi", "agent", "sessions", "project")
+	if err := os.MkdirAll(sessions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	body := `{"type":"session","id":"session-read","cwd":"/work/app"}` + "\n" +
+		`{"type":"message","message":{"role":"user","content":"hello"}}` + "\n" +
+		`{"type":"message","message":{"role":"assistant","content":"hi there"}}` + "\n"
+	if err := os.WriteFile(filepath.Join(sessions, "read.jsonl"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := aht.ReadHistory(
+		t.Context(),
+		aht.HistoryReadQuery{SessionID: "session-r", Tail: 1},
+	)
+	if err != nil {
+		t.Fatalf("ReadHistory error = %v", err)
+	}
+
+	if result.Conversation.SessionID != "session-read" || result.TotalMessages != 2 ||
+		len(result.Messages) != 1 || result.Messages[0].Text != "hi there" {
+		t.Fatalf("ReadHistory = %+v", result)
+	}
+
+	_, err = aht.ReadHistory(t.Context(), aht.HistoryReadQuery{SessionID: "other"})
+	if !errors.Is(err, aht.ErrHistoryConversationNotFound) {
+		t.Fatalf("ReadHistory missing session error = %v", err)
+	}
+}
+
 func TestHistoryQueryKeepsTextAndHarnessFields(t *testing.T) {
 	path := writePiHistory(
 		t,

@@ -26,6 +26,12 @@ var (
 	// ErrHistoryIndexUnavailable identifies a history index refresh that could
 	// not use the disposable index.
 	ErrHistoryIndexUnavailable = history.ErrIndexUnavailable
+	// ErrHistoryConversationNotFound reports a session ID that selects no
+	// conversation in [ReadHistory].
+	ErrHistoryConversationNotFound = history.ErrConversationNotFound
+	// ErrHistoryAmbiguousSession reports a session ID prefix that selects
+	// several conversations in [ReadHistory].
+	ErrHistoryAmbiguousSession = history.ErrAmbiguousSession
 )
 
 type (
@@ -33,8 +39,12 @@ type (
 	HistoryQuery = history.Query
 	// HistoryListQuery lists conversations by metadata without searching text.
 	HistoryListQuery = history.ListQuery
-	HistoryFilter    = history.Filter
-	HistorySort      = history.Sort
+	// HistoryReadQuery selects one conversation and a window of its messages.
+	HistoryReadQuery = history.ReadQuery
+	// HistoryReadResult holds one conversation's selected messages.
+	HistoryReadResult = history.ReadResult
+	HistoryFilter     = history.Filter
+	HistorySort       = history.Sort
 	// HistoryRole is the author of a message part in queries and excerpts.
 	HistoryRole = history.Role
 	// HistoryStatus is a history source's coverage in a result.
@@ -80,6 +90,23 @@ func ListHistory(ctx context.Context, query HistoryListQuery) (HistoryResult, er
 	var historyCatalog HistoryCatalog
 
 	result, err := historyCatalog.List(ctx, query)
+	if err != nil {
+		return result, err
+	}
+
+	return result, nil
+}
+
+// ReadHistory returns the messages of one retained conversation, selected by
+// exact session ID or unique prefix, independently of the tracker. Errors can
+// be classified with [errors.Is]: [ErrInvalidHistoryQuery],
+// [ErrHistoryConversationNotFound], [ErrHistoryAmbiguousSession],
+// [ErrHistoryIndexUnavailable] with NoRefresh, and [ErrHistoryIncomplete] when
+// the conversation's history cannot be read.
+func ReadHistory(ctx context.Context, query HistoryReadQuery) (HistoryReadResult, error) {
+	var historyCatalog HistoryCatalog
+
+	result, err := historyCatalog.Read(ctx, query)
 	if err != nil {
 		return result, err
 	}

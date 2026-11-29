@@ -198,6 +198,7 @@ func (app *application) newRootCommand() *cobra.Command {
 	root.AddCommand(
 		app.newListCommand(),
 		app.newSearchCommand(),
+		app.newShowCommand(),
 		app.newWatchCommand(),
 		app.newWaitCommand(),
 		app.newInfoCommand(),
