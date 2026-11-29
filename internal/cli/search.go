@@ -310,7 +310,7 @@ func (app *application) newSearchCommand() *cobra.Command {
 		&options.query.IncludeToolCalls,
 		"include-tool-calls",
 		false,
-		"also search tool calls and arguments, up to 4096 bytes each, without tool output",
+		"also search tool calls and arguments, up to 512 bytes each, without tool output",
 	)
 	flags.BoolVar(
 		&options.query.CaseSensitive,

@@ -21,7 +21,7 @@ import (
 
 const (
 	// indexVersion is the schema version written by indexSchema.
-	indexVersion = 9
+	indexVersion = 10
 	// oldestIndexVersion is the oldest schema this build recognizes as its own;
 	// older own versions are rebuilt from native history.
 	oldestIndexVersion = 2

@@ -13,7 +13,8 @@ const (
 	// maxToolCallBytes caps the searchable text of one tool call, so large
 	// write or patch payloads cannot bloat the index; names and paths are read
 	// from the whole call first.
-	maxToolCallBytes = 4096
+	maxToolCallBytes = 512
+	maxPathBytes     = 4096
 	maxToolNameBytes = 128
 	maxToolDepth     = 16
 )
@@ -301,7 +302,7 @@ func (call *toolCall) addPaths(value any) {
 
 func (call *toolCall) addPath(path string) {
 	path = strings.TrimSpace(path)
-	if path == "" || len(path) > maxToolCallBytes || strings.ContainsAny(path, "\n\x00") {
+	if path == "" || len(path) > maxPathBytes || strings.ContainsAny(path, "\n\x00") {
 		return
 	}
 

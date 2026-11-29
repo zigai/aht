@@ -40,7 +40,7 @@ var (
 // transcript instead of the index, because the index holds no tool output, and
 // so does IncludeToolCalls or RoleToolCall unless NoRefresh is set. NoRefresh
 // reads the existing index without refreshing it and cannot be combined with
-// tool output; tool calls read from the index keep their first 4096 bytes.
+// tool output; tool calls read from the index keep their first 512 bytes.
 //
 // Head and Tail keep the first or last messages; AroundLine keeps Context
 // messages, three when zero, on each side of the message on or nearest the
@@ -310,7 +310,7 @@ func (c Catalog) Read(ctx context.Context, query ReadQuery) (ReadResult, error) 
 
 	var messages []Excerpt
 
-	// Indexed tool calls keep only their first 4096 bytes, so a refreshing
+	// Indexed tool calls keep only their first 512 bytes, so a refreshing
 	// read takes them from the native history in full.
 	if target.scan.result.IndexUnavailable || plan.query.scansToolOutput() ||
 		(plan.query.IncludeToolCalls && !query.NoRefresh) {

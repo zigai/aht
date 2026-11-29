@@ -131,7 +131,7 @@ type Filter struct {
 // IncludeTools also searches tool calls and tool output; IncludeToolCalls
 // searches tool calls without their output. RoleTool selects both halves,
 // RoleToolCall only calls, and RoleToolOutput only output. The searchable text
-// of one tool call is its first 4096 bytes.
+// of one tool call is its first 512 bytes.
 //
 // Terms are literal and case-insensitive with Unicode case folding unless
 // CaseSensitive is set. Regex treats terms and exclusions as Go regular
