@@ -1172,7 +1172,10 @@ func (app *application) writeSearchMatch(match history.Match) error {
 		}
 	}
 
-	details = append(details, humanDetail{label: "History", value: c.Path})
+	details = append(
+		details,
+		humanDetail{label: "History", value: c.Path, wrap: unwrappedHumanText},
+	)
 	if !c.UpdatedAt.IsZero() {
 		details = append(
 			details,

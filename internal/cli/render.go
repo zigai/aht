@@ -416,6 +416,10 @@ func wrapHumanText(value string, width int) []string {
 	return wrapDelimitedHumanText(value, width, " ")
 }
 
+func unwrappedHumanText(value string, _ int) []string {
+	return []string{sanitizeHumanText(value)}
+}
+
 func wrapHumanPath(value string, width int) []string {
 	return wrapDelimitedHumanText(value, width, `/\`)
 }

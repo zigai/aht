@@ -346,7 +346,7 @@ func (app *application) writeShowHeader(result history.ReadResult) error {
 	details = append(
 		details,
 		humanDetail{label: "Messages", value: strconv.Itoa(result.TotalMessages)},
-		humanDetail{label: "History", value: c.Path},
+		humanDetail{label: "History", value: c.Path, wrap: unwrappedHumanText},
 	)
 
 	resume := pasteableResumeLine(history.Match{
