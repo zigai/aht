@@ -21,12 +21,42 @@ const maxRequiredAlternatives = 16
 // alternatives replaces an empty or short literal when every match contains at
 // least one of them, normalized like literal. pattern is set for regular
 // expressions; word requires literal matches to sit between word boundaries.
+// anyOf, when set, makes the matcher a disjunction of its members, which
+// replace every other field.
 type matcher struct {
 	literal       string
 	alternatives  []string
 	pattern       *regexp.Regexp
 	word          bool
 	caseSensitive bool
+	anyOf         []matcher
+}
+
+// compileTerms compiles the query's terms followed by one disjunction for
+// each any-of group.
+func compileTerms(q Query) ([]matcher, error) {
+	terms, err := compileMatchers(q.Terms, q)
+	if err != nil {
+		return nil, err
+	}
+
+	for _, group := range q.AnyGroups {
+		members, err := compileMatchers(group, q)
+		if err != nil {
+			return nil, err
+		}
+
+		terms = append(terms, matcher{
+			literal:       "",
+			alternatives:  nil,
+			pattern:       nil,
+			word:          q.Word,
+			caseSensitive: q.CaseSensitive,
+			anyOf:         members,
+		})
+	}
+
+	return terms, nil
 }
 
 func compileMatchers(terms []string, q Query) ([]matcher, error) {
@@ -38,6 +68,7 @@ func compileMatchers(terms []string, q Query) ([]matcher, error) {
 			pattern:       nil,
 			word:          q.Word,
 			caseSensitive: q.CaseSensitive,
+			anyOf:         nil,
 		}
 		if q.Regex {
 			var err error
@@ -63,6 +94,7 @@ func regexMatcher(term string, q Query) (matcher, error) {
 		pattern:       nil,
 		word:          false,
 		caseSensitive: q.CaseSensitive,
+		anyOf:         nil,
 	}
 
 	expression := term
@@ -458,6 +490,25 @@ func shortestRunes(set []string) int {
 // requiredLiterals returns the literals every match contains at least one of,
 // or nil when the matcher has none.
 func (m matcher) requiredLiterals() []string {
+	if m.anyOf != nil {
+		var union []string
+
+		for _, member := range m.anyOf {
+			literals := member.requiredLiterals()
+			if len(literals) == 0 {
+				return nil
+			}
+
+			for _, literal := range literals {
+				if !slices.Contains(union, literal) {
+					union = append(union, literal)
+				}
+			}
+		}
+
+		return union
+	}
+
 	if m.literal != "" {
 		return []string{m.literal}
 	}
@@ -467,7 +518,26 @@ func (m matcher) requiredLiterals() []string {
 
 // verifies reports whether index candidates found through the literal still need
 // this matcher's full check.
-func (m matcher) verifies() bool { return m.pattern != nil || m.word }
+func (m matcher) verifies() bool {
+	if m.anyOf != nil {
+		return slices.ContainsFunc(m.anyOf, matcher.verifies)
+	}
+
+	return m.pattern != nil || m.word
+}
+
+// exactLiteral reports whether a case-sensitive containment check of the
+// required literals alone decides the matcher.
+func (m matcher) exactLiteral() bool {
+	if m.anyOf != nil {
+		return !slices.ContainsFunc(
+			m.anyOf,
+			func(member matcher) bool { return !member.exactLiteral() },
+		)
+	}
+
+	return !m.verifies() && m.literal != ""
+}
 
 // matches reports whether body, whose normalized form is normalized, contains
 // a match.
@@ -476,8 +546,25 @@ func (m matcher) matches(body string, normalized string) bool {
 	return ok
 }
 
-// first returns the rune offset and rune length in body of the first match.
+// first returns the rune offset and rune length in body of the first match;
+// a disjunction reports its earliest member match.
 func (m matcher) first(body string, normalized string) (int, int, bool) {
+	if m.anyOf != nil {
+		anchor, length, found := 0, 0, false
+
+		for _, member := range m.anyOf {
+			if offset, runes, ok := member.first(
+				body,
+				normalized,
+			); ok &&
+				(!found || offset < anchor) {
+				anchor, length, found = offset, runes, true
+			}
+		}
+
+		return anchor, length, found
+	}
+
 	if m.pattern != nil {
 		location := m.pattern.FindStringIndex(body)
 		if location == nil {
@@ -573,6 +660,15 @@ func spans(text string, matchers []matcher) []Span {
 }
 
 func (m matcher) spans(text string) []Span {
+	if m.anyOf != nil {
+		found := make([]Span, 0, len(m.anyOf))
+		for _, member := range m.anyOf {
+			found = append(found, member.spans(text)...)
+		}
+
+		return found
+	}
+
 	if m.pattern != nil {
 		var found []Span
 

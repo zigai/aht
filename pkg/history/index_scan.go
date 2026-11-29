@@ -12,6 +12,7 @@ type indexScan struct {
 	failure                   func(Source, string, error)
 	refresh                   []SourceRefresh
 	keep                      func(context.Context, Match, int64)
+	hold                      func(*transcriptState)
 	halted                    func() bool
 	report                    func(Progress)
 	issue                     func(Source, string, error)
@@ -40,6 +41,7 @@ func (s *search) indexScan() *indexScan {
 		failure:                   s.reportIndexError,
 		refresh:                   nil,
 		keep:                      s.keep,
+		hold:                      s.hold,
 		halted:                    s.halted,
 		report:                    s.report,
 		fileIssue:                 s.fileIssue,

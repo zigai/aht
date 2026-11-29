@@ -21,7 +21,7 @@ func (s *search) parser() *parser {
 	return &parser{
 		sourceMetadata:   s.sourceMetadata,
 		includeTools:     s.query.IncludeTools,
-		includeToolCalls: s.query.IncludeToolCalls,
+		includeToolCalls: s.query.IncludeToolCalls || s.query.filtersTools(),
 		writer:           nil,
 		sink:             s,
 		selected: func(t *transcriptState) bool {
@@ -37,6 +37,14 @@ func (s *search) part(t *transcriptState, part Excerpt) {
 		}
 
 		return
+	}
+
+	if part.Role == RoleToolCall {
+		if s.query.filtersTools() {
+			t.toolHits = t.toolHits.or(s.query.toolHits(parseToolCall(part.Text)))
+		}
+
+		part.Text = capToolCall(part.Text)
 	}
 
 	s.matchText(t, part.Role, part.Text, part.MessageID, part.Line, part.Timestamp)

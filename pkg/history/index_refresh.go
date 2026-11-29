@@ -13,6 +13,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -45,12 +46,27 @@ type indexCheckpoint struct {
 
 // bufferedConversation is one parsed conversation waiting to be written.
 // resumed marks the conversation continued from an append checkpoint; dropped
-// marks one that turned out to lack a native session identity.
+// marks one that turned out to lack a native session identity. tools and
+// files are the names and paths its tool calls name, in first-seen order.
 type bufferedConversation struct {
 	conversation Conversation
 	parts        []Excerpt
+	tools        []string
+	files        []string
 	resumed      bool
 	dropped      bool
+}
+
+// partStatements inserts parsed parts and tool calls with their full-text
+// rows and the tools and files a conversation's tool calls name.
+type partStatements struct {
+	parts     *indexStatement
+	partsFTS  *indexStatement
+	toolCalls *indexStatement
+	toolsFTS  *indexStatement
+	tools     *indexStatement
+	files     *indexStatement
+	next      int64
 }
 
 // indexWriter collects one history's parsed content off the database
@@ -759,7 +775,7 @@ func (index *historyIndex) visitGroup(
 	source Source,
 	group []groupFile,
 ) {
-	if err := index.matches(ctx, s.queryPlan, group, s.keep); err != nil {
+	if err := index.matches(ctx, s, group); err != nil {
 		index.report(s, source, group[0].file.path, err)
 		return
 	}
@@ -878,7 +894,7 @@ func parseRefresh(ctx context.Context, job *refreshJob) refreshResult {
 		sink:             writer,
 		selected:         func(*transcriptState) bool { return true },
 		includeTools:     false,
-		includeToolCalls: false,
+		includeToolCalls: true,
 	}
 
 	buffer := newFileIssueBuffer()
@@ -1244,13 +1260,18 @@ func (index *historyIndex) addFile(
 ) (indexedFile, error) {
 	parent := adapters.TranscriptFor(source.Harness).Parent
 
-	child := parent != nil && parent(path) != ""
+	parentPath := ""
+	if parent != nil {
+		parentPath = parent(path)
+	}
+
 	if _, err := index.tx.ExecContext(
 		ctx,
-		"INSERT INTO files(harness,path,child,stamp,checkpoint,issues,omitted) VALUES(?,?,?,'','','[]',0)",
+		"INSERT INTO files(harness,path,parent_path,stamp,checkpoint,issues,omitted) "+
+			"VALUES(?,?,?,'','','[]',0)",
 		source.Harness,
 		path,
-		child,
+		parentPath,
 	); err != nil {
 		return indexedFile{}, index.failure(fmt.Errorf("add indexed history: %w", err))
 	}
@@ -1295,21 +1316,11 @@ func (index *historyIndex) writeConversations(
 	fileID int64, resumeID int64,
 	writer *indexWriter,
 ) (_ int64, err error) {
-	insert, err := index.tx.PrepareContext(
-		ctx,
-		"INSERT INTO parts(conversation_id,role,body,message_id,line,timestamp) VALUES(?,?,?,?,?,?)",
-	)
+	statements, err := index.preparePartStatements(ctx)
 	if err != nil {
-		return 0, fmt.Errorf("prepare history indexing: %w", err)
+		return 0, err
 	}
-	defer func() { err = errors.Join(err, insert.Close()) }()
-
-	fullText, err := index.tx.PrepareContext(ctx, "INSERT INTO parts_fts(rowid,folded) VALUES(?,?)")
-	if err != nil {
-		return 0, fmt.Errorf("prepare full-text indexing: %w", err)
-	}
-
-	defer func() { err = errors.Join(err, fullText.Close()) }()
+	defer func() { err = errors.Join(err, statements.close()) }()
 
 	var first int64
 	if writer.resume != nil {
@@ -1342,7 +1353,7 @@ func (index *historyIndex) writeConversations(
 			first = id
 		}
 
-		if err := index.insertParts(ctx, insert, fullText, id, buffered.parts); err != nil {
+		if err := index.insertParts(ctx, statements, id, buffered); err != nil {
 			return 0, err
 		}
 	}
@@ -1364,6 +1375,7 @@ func (index *historyIndex) upsertConversation(
 
 	columns := []any{
 		string(metadata),
+		c.SessionID,
 		cleanIndexDir(c.CWD),
 		cleanIndexDir(c.ProjectRoot),
 		startedColumn(c),
@@ -1378,8 +1390,8 @@ func (index *historyIndex) upsertConversation(
 	if buffered.resumed {
 		_, err = index.tx.ExecContext(
 			ctx,
-			"UPDATE conversations SET metadata=?,cwd=?,root=?,started=?,active=?,messages=?,"+
-				"branch=?,title=?,parent_session=? WHERE id=?",
+			"UPDATE conversations SET metadata=?,session=?,cwd=?,root=?,started=?,active=?,"+
+				"messages=?,branch=?,title=?,parent_session=? WHERE id=?",
 			append(columns, id)...,
 		)
 	} else {
@@ -1387,8 +1399,8 @@ func (index *historyIndex) upsertConversation(
 
 		inserted, err = index.tx.ExecContext(
 			ctx,
-			"INSERT INTO conversations(file_id,metadata,cwd,root,started,"+
-				"active,messages,branch,title,parent_session) VALUES(?,?,?,?,?,?,?,?,?,?)",
+			"INSERT INTO conversations(file_id,metadata,session,cwd,root,started,"+
+				"active,messages,branch,title,parent_session) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
 			append([]any{fileID}, columns...)...,
 		)
 		if err == nil {
@@ -1400,26 +1412,111 @@ func (index *historyIndex) upsertConversation(
 		return 0, index.failure(fmt.Errorf("index conversation: %w", err))
 	}
 
+	if title := conversationTitle(c); title != "" {
+		if _, err := index.tx.ExecContext(
+			ctx,
+			"INSERT INTO titles_fts(rowid,folded) VALUES(?,?)",
+			id,
+			fold(title),
+		); err != nil {
+			return 0, index.failure(fmt.Errorf("index conversation title: %w", err))
+		}
+	}
+
 	return id, nil
+}
+
+// preparePartStatements prepares the part inserts of one write. Parts and
+// tool calls draw their ids from one sequence above every stored id.
+func (index *historyIndex) preparePartStatements(
+	ctx context.Context,
+) (_ *partStatements, err error) {
+	statements := new(partStatements)
+
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, statements.close())
+		}
+	}()
+
+	for _, prepared := range []struct {
+		target **indexStatement
+		query  string
+	}{
+		{
+			&statements.parts,
+			"INSERT INTO parts(id,conversation_id,role,body,message_id,line,timestamp) VALUES(?,?,?,?,?,?,?)",
+		},
+		{&statements.partsFTS, "INSERT INTO parts_fts(rowid,folded) VALUES(?,?)"},
+		{
+			&statements.toolCalls,
+			"INSERT INTO tool_calls(id,conversation_id,body,message_id,line,timestamp) VALUES(?,?,?,?,?,?)",
+		},
+		{&statements.toolsFTS, "INSERT INTO tool_calls_fts(rowid,folded) VALUES(?,?)"},
+		{&statements.tools, "INSERT OR IGNORE INTO conversation_tools(conversation_id,name) VALUES(?,?)"},
+		{&statements.files, "INSERT OR IGNORE INTO conversation_files(conversation_id,path) VALUES(?,?)"},
+	} {
+		if *prepared.target, err = index.tx.PrepareContext(ctx, prepared.query); err != nil {
+			return nil, fmt.Errorf("prepare history indexing: %w", err)
+		}
+	}
+
+	if err := index.tx.queryRow(
+		"SELECT max(coalesce((SELECT max(id) FROM parts),0),coalesce((SELECT max(id) FROM tool_calls),0))",
+	).Scan(ctx, &statements.next); err != nil {
+		return nil, index.failure(fmt.Errorf("read indexed part ids: %w", err))
+	}
+
+	return statements, nil
+}
+
+func (statements *partStatements) close() error {
+	var err error
+
+	for _, stmt := range []*indexStatement{
+		statements.parts,
+		statements.partsFTS,
+		statements.toolCalls,
+		statements.toolsFTS,
+		statements.tools,
+		statements.files,
+	} {
+		if stmt != nil {
+			err = errors.Join(err, stmt.Close())
+		}
+	}
+
+	return err
 }
 
 func (index *historyIndex) insertParts(
 	ctx context.Context,
-	insert *indexStatement, fullText *indexStatement,
+	statements *partStatements,
 	conversationID int64,
-	parts []Excerpt,
+	buffered bufferedConversation,
 ) error {
-	for _, part := range parts {
-		inserted, err := insert.ExecContext(
-			ctx,
+	for _, part := range buffered.parts {
+		statements.next++
+		id := statements.next
+		timestamp := part.Timestamp.Format(time.RFC3339Nano)
+
+		insert, fullText := statements.parts, statements.partsFTS
+		args := []any{
+			id,
 			conversationID,
 			string(part.Role),
 			part.Text,
 			part.MessageID,
 			part.Line,
-			part.Timestamp.Format(time.RFC3339Nano),
-		)
-		if err != nil {
+			timestamp,
+		}
+
+		if part.Role == RoleToolCall {
+			insert, fullText = statements.toolCalls, statements.toolsFTS
+			args = []any{id, conversationID, part.Text, part.MessageID, part.Line, timestamp}
+		}
+
+		if _, err := insert.ExecContext(ctx, args...); err != nil {
 			return index.failure(fmt.Errorf("index message text: %w", err))
 		}
 
@@ -1429,13 +1526,19 @@ func (index *historyIndex) insertParts(
 			continue
 		}
 
-		id, err := inserted.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("identify indexed message text: %w", err)
-		}
-
 		if _, err := fullText.ExecContext(ctx, id, fold(part.Text)); err != nil {
 			return index.failure(fmt.Errorf("index full-text message: %w", err))
+		}
+	}
+
+	for _, use := range []struct {
+		insert *indexStatement
+		values []string
+	}{{statements.tools, buffered.tools}, {statements.files, buffered.files}} {
+		for _, value := range use.values {
+			if _, err := use.insert.ExecContext(ctx, conversationID, value); err != nil {
+				return index.failure(fmt.Errorf("index tool use: %w", err))
+			}
 		}
 	}
 
@@ -1490,6 +1593,10 @@ func (index *historyIndex) saveRefresh(
 	checkpoint, err := json.Marshal(writer.checkpoint)
 	if err != nil {
 		return indexedFile{}, fmt.Errorf("encode index checkpoint: %w", err)
+	}
+
+	if issues == nil {
+		issues = []Issue{}
 	}
 
 	encoded, err := json.Marshal(issues)
@@ -1573,6 +1680,8 @@ func (writer *indexWriter) current() *bufferedConversation {
 			bufferedConversation{
 				conversation: conversation,
 				parts:        nil,
+				tools:        nil,
+				files:        nil,
 				resumed:      resumed,
 				dropped:      false,
 			},
@@ -1588,7 +1697,29 @@ func (writer *indexWriter) append(part Excerpt) {
 		return
 	}
 
+	if part.Role == RoleToolCall && strings.TrimSpace(part.Text) == "" {
+		return
+	}
+
 	buffered := writer.current()
+
+	if part.Role == RoleToolCall {
+		call := parseToolCall(part.Text)
+		for _, name := range call.names {
+			if !slices.Contains(buffered.tools, name) {
+				buffered.tools = append(buffered.tools, name)
+			}
+		}
+
+		for _, path := range call.paths {
+			if !slices.Contains(buffered.files, path) {
+				buffered.files = append(buffered.files, path)
+			}
+		}
+
+		part.Text = capToolCall(part.Text)
+	}
+
 	buffered.parts = append(buffered.parts, part)
 }
 

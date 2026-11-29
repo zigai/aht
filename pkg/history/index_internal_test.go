@@ -1541,7 +1541,59 @@ func compareGeneratedHistorySearch(property *rapid.T, catalog Catalog, query Que
 		property.Fatalf("query=%#v indexed result differs (-direct +indexed):\n%s", query, diff)
 	}
 
+	compareGeneratedSnapshot(property, catalog, got, gotErr, func(stored Filter) (Result, error) {
+		snapshot := query
+		snapshot.Filter = stored
+
+		return catalog.Search(property.Context(), snapshot)
+	}, query.Filter, query.scansToolOutput())
+
 	return got
+}
+
+// compareGeneratedSnapshot refreshes the whole index, which a search leaves
+// stale for histories that cannot match it, and checks that searching the
+// stored index answers like the refreshing search, without reading native
+// history.
+func compareGeneratedSnapshot(
+	property *rapid.T,
+	catalog Catalog,
+	refreshed Result,
+	refreshedErr error,
+	search func(Filter) (Result, error),
+	filter Filter,
+	toolOutput bool,
+) {
+	property.Helper()
+
+	if toolOutput || refreshedErr != nil || refreshed.IndexUnavailable ||
+		!rapid.Bool().Draw(property, "compare snapshot") {
+		return
+	}
+
+	refreshGeneratedHistory(property, catalog)
+
+	filter.NoRefresh = true
+
+	stored, err := search(filter)
+	if err != nil {
+		property.Fatalf("snapshot of %#v failed: %v", filter, err)
+	}
+
+	// A refreshing search skips histories older than Since without reading
+	// their stored diagnostics, which a snapshot reports.
+	ignored := []string{"Refresh", "Reparsed", "IndexUnavailable"}
+	if !filter.Since.IsZero() {
+		ignored = append(ignored, "Issues", "OmittedIssues")
+	}
+
+	if diff := cmp.Diff(
+		refreshed,
+		stored,
+		cmpopts.IgnoreFields(Result{}, ignored...),
+	); diff != "" {
+		property.Fatalf("filter=%#v snapshot differs (-refreshed +snapshot):\n%s", filter, diff)
+	}
 }
 
 func generatedRegistry(catalog Catalog) []registry.Session {
@@ -1592,6 +1644,13 @@ func compareGeneratedHistoryList(property *rapid.T, catalog Catalog, query ListQ
 	); diff != "" {
 		property.Fatalf("list=%#v indexed result differs (-direct +indexed):\n%s", query, diff)
 	}
+
+	compareGeneratedSnapshot(property, catalog, got, gotErr, func(stored Filter) (Result, error) {
+		snapshot := query
+		snapshot.Filter = stored
+
+		return catalog.List(property.Context(), snapshot)
+	}, query.Filter, false)
 }
 
 func generatedHistoryQuery(property *rapid.T, count int) Query {
@@ -1610,19 +1669,34 @@ func generatedHistoryQuery(property *rapid.T, count int) Query {
 
 	operator := rapid.SampledFrom([]string{"all", "any", "same"}).Draw(property, "operator")
 
+	var groups [][]string
+
+	minimumTerms := 1
+
+	if operator != "any" {
+		groups = rapid.SliceOfN(rapid.SliceOfN(rapid.SampledFrom(terms), 1, 3), 0, 2).
+			Draw(property, "any-of groups")
+		if len(groups) > 0 {
+			minimumTerms = 0
+		}
+	}
+
 	query := Query{
-		Terms:       rapid.SliceOfN(rapid.SampledFrom(terms), 1, 3).Draw(property, "terms"),
+		Terms: rapid.SliceOfN(rapid.SampledFrom(terms), minimumTerms, 3).
+			Draw(property, "terms"),
+		AnyGroups:   groups,
 		Exclude:     rapid.SliceOfN(rapid.SampledFrom(terms), 0, 2).Draw(property, "exclude"),
 		Any:         operator == "any",
 		SameMessage: operator == "same",
 		Regex:       rapid.Bool().Draw(property, "regex"),
 		Word:        rapid.Bool().Draw(property, "word"),
-		Role: rapid.SampledFrom([]Role{"", "user", "assistant", "context", "tool", "all"}).
+		Role: rapid.SampledFrom([]Role{"", "user", "assistant", "context", "tool", "tool-call", "all"}).
 			Draw(property, "role"),
-		IncludeTools:  rapid.Bool().Draw(property, "include tools"),
-		CaseSensitive: rapid.Bool().Draw(property, "case sensitive"),
-		Excerpts:      rapid.IntRange(0, 5).Draw(property, "excerpts"),
-		ExcerptRunes:  rapid.SampledFrom([]int{0, 1, 12}).Draw(property, "excerpt runes"),
+		IncludeTools:     rapid.Bool().Draw(property, "include tools"),
+		IncludeToolCalls: rapid.Bool().Draw(property, "include tool calls"),
+		CaseSensitive:    rapid.Bool().Draw(property, "case sensitive"),
+		Excerpts:         rapid.IntRange(0, 5).Draw(property, "excerpts"),
+		ExcerptRunes:     rapid.SampledFrom([]int{0, 1, 12}).Draw(property, "excerpt runes"),
 		Sort: rapid.SampledFrom([]Sort{SortUpdated, SortCreated, SortMatches, SortMessages, SortRelevance}).
 			Draw(property, "sort"),
 		Limit: rapid.IntRange(0, count+2).Draw(property, "query limit"),
@@ -1633,6 +1707,11 @@ func generatedHistoryQuery(property *rapid.T, count int) Query {
 		Model: rapid.SampledFrom([]string{"", "model", "large", "absent"}).
 			Draw(property, "model"),
 		MinMessages: rapid.IntRange(0, 8).Draw(property, "minimum messages"),
+		Files: rapid.SliceOfN(rapid.SampledFrom([]string{"alpha.go", "/WORK/", "beta", "absent.py"}), 0, 2).
+			Draw(property, "files"),
+		Tools: rapid.SliceOfN(rapid.SampledFrom([]string{"edit", "READ_FILE", "apply_patch", "absent"}), 0, 2).
+			Draw(property, "tools"),
+		GroupSubagents: rapid.Bool().Draw(property, "group subagents"),
 		Presence: rapid.SampledFrom([]registry.Presence{"", registry.PresenceLive, registry.PresenceGone}).
 			Draw(property, "presence"),
 		Since: rapid.SampledFrom([]time.Time{
@@ -1661,7 +1740,7 @@ func generatedHistoryQuery(property *rapid.T, count int) Query {
 			query.Terms[index] = regexp.QuoteMeta(term)
 		}
 
-		if rapid.Bool().Draw(property, "alternation") {
+		if len(query.Terms) > 0 && rapid.Bool().Draw(property, "alternation") {
 			query.Terms[0] += "|" + regexp.QuoteMeta(
 				rapid.SampledFrom(terms).Draw(property, "alternative"),
 			)
@@ -1669,6 +1748,12 @@ func generatedHistoryQuery(property *rapid.T, count int) Query {
 
 		for index, term := range query.Exclude {
 			query.Exclude[index] = regexp.QuoteMeta(term)
+		}
+
+		for _, group := range query.AnyGroups {
+			for index, term := range group {
+				group[index] = regexp.QuoteMeta(term)
+			}
 		}
 	}
 
@@ -1735,8 +1820,13 @@ func generatedHistory(property *rapid.T, harness registry.Harness, id string) []
 		)...,
 	)
 	for range rapid.IntRange(1, 6).Draw(property, "message count") {
-		role := rapid.SampledFrom([]string{"user", "assistant", "toolResult"}).
+		role := rapid.SampledFrom([]string{"user", "assistant", "toolResult", "toolCall"}).
 			Draw(property, "message role")
+
+		if role == "toolCall" {
+			body = append(body, generatedToolCall(property, harness, id)...)
+			continue
+		}
 
 		text := rapid.SampledFrom([]string{
 			"needle",
@@ -1767,6 +1857,77 @@ func generatedHistory(property *rapid.T, harness registry.Harness, id string) []
 	}
 
 	return body
+}
+
+// generatedToolCall writes one assistant tool call naming a file, in the
+// harness's native shape.
+func generatedToolCall(property *rapid.T, harness registry.Harness, id string) []byte {
+	timestamp := time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC).
+		Add(time.Duration(rapid.IntRange(0, 86400).Draw(property, "call time")) * time.Second).
+		Format(time.RFC3339)
+	path := rapid.SampledFrom([]string{"/work/alpha.go", "src/Beta.py", "/other/gamma.txt"}).
+		Draw(property, "call path")
+	text := rapid.SampledFrom([]string{"needle", "shared-token", "Stra\u00dfe", "call-only"}).
+		Draw(property, "call text")
+	name := rapid.SampledFrom([]string{"Edit", "read_file", "apply_patch"}).
+		Draw(property, "call name")
+
+	var record map[string]any
+
+	switch harness {
+	case "pi", "omp":
+		record = map[string]any{
+			"type":      "message",
+			"timestamp": timestamp,
+			"message": map[string]any{
+				"role": "assistant",
+				"content": []map[string]any{
+					{
+						"type":      "toolCall",
+						"name":      name,
+						"arguments": map[string]any{"path": path, "text": text},
+					},
+				},
+			},
+		}
+	case "codex":
+		arguments, err := json.Marshal(map[string]any{
+			"input": "*** Begin Patch\n*** Update File: " + path + "\n+" + text + "\n*** End Patch",
+		})
+		if err != nil {
+			property.Fatal(err)
+		}
+
+		record = map[string]any{
+			"type":      "response_item",
+			"timestamp": timestamp,
+			"payload": map[string]any{
+				"type":      "function_call",
+				"name":      name,
+				"arguments": string(arguments),
+				"call_id":   "call-" + id,
+			},
+		}
+	case "claude":
+		record = map[string]any{
+			"type":      "assistant",
+			"sessionId": id,
+			"timestamp": timestamp,
+			"message": map[string]any{
+				"role":  "assistant",
+				"model": "large-model",
+				"content": []map[string]any{
+					{
+						"type":  "tool_use",
+						"name":  name,
+						"input": map[string]any{"file_path": path, "text": text},
+					},
+				},
+			},
+		}
+	}
+
+	return marshalGeneratedHistoryRecord(property, record)
 }
 
 func generatedHistoryMessage(
@@ -4773,7 +4934,13 @@ func TestRegexAlternationUsesFullTextIndex(t *testing.T) {
 
 	index := openTestHistoryIndex(t, c)
 
-	statement, args, verify, err := index.partQuery(t.Context(), &plan, plan.terms, nil)
+	statement, args, verify, err := index.partQuery(
+		t.Context(),
+		&plan,
+		messageTable,
+		plan.terms,
+		nil,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -4956,5 +5123,158 @@ func TestSnapshotRejectsOutdatedIndexWithoutRebuilding(t *testing.T) {
 		Scan(&version); err != nil ||
 		version != 6 {
 		t.Fatalf("snapshot search changed the schema version to %d, %v", version, err)
+	}
+}
+
+func TestSnapshotLoadsOnlyTheHistoriesItReads(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	write := func(name string, cwd string, text string) {
+		body := `{"type":"session","id":"` + name + `","cwd":"` + cwd + `"}` + "\n" +
+			`{"type":"message","id":"u","message":{"role":"user","content":"` + text + `"}}` + "\n"
+		if err := os.WriteFile(
+			filepath.Join(root, name+".jsonl"),
+			[]byte(body),
+			0o600,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for n := range 12 {
+		write("plain-"+strconv.Itoa(n), "/work/plain", "ordinary text")
+	}
+
+	write("rare", "/work/rare", "rare-marker text")
+	write("broken", "/work/plain", "ordinary text")
+	appendRecord(t, filepath.Join(root, "broken.jsonl"), "{broken\n")
+
+	catalog := Catalog{
+		Sources:   []Source{{Harness: registry.Harness("pi"), Path: root}},
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+	}
+	if _, err := catalog.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name string
+		plan queryPlan
+		want []string
+	}{
+		{
+			"search",
+			queryPlan{mode: scanModeSearch, query: Query{Terms: []string{"rare-marker"}}},
+			[]string{"broken", "rare"},
+		},
+		{
+			"list",
+			queryPlan{mode: scanModeList, query: Query{Dirs: []string{"/work/rare"}}},
+			[]string{"broken", "rare"},
+		},
+		{
+			"tool calls",
+			queryPlan{mode: scanModeSearch, query: Query{Terms: []string{"absent"}, IncludeToolCalls: true}},
+			[]string{"broken"},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := &search{queryPlan: test.plan}
+
+			sources, err := catalog.begin(t.Context(), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			index, err := openIndexReader(
+				t.Context(),
+				catalog.IndexPath,
+				s.indexSources(sources),
+				func() {},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			t.Cleanup(func() {
+				if err := index.close(context.Background()); err != nil {
+					t.Error(err)
+				}
+			})
+
+			if err := index.loadScope(t.Context(), &s.queryPlan); err != nil {
+				t.Fatal(err)
+			}
+
+			var loaded []string
+			for _, file := range index.files {
+				loaded = append(loaded, strings.TrimSuffix(filepath.Base(file.path), ".jsonl"))
+			}
+
+			slices.Sort(loaded)
+
+			if diff := cmp.Diff(test.want, loaded); diff != "" {
+				t.Fatalf("loaded histories (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestAnyOfGroupsAndToolCallsUseFullText(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "session.jsonl")
+
+	edit := `{"type":"message","id":"a","message":{"role":"assistant","content":[` +
+		`{"type":"toolCall","name":"edit","arguments":{"path":"pgcrud.py"}}]}}` + "\n"
+	ordinary := `{"type":"message","message":{"role":"assistant","content":[` +
+		`{"type":"text","text":"ordinary"},{"type":"toolCall","name":"bash","arguments":{"command":"ls"}}]}}` + "\n"
+	body := `{"type":"session","id":"s","cwd":"/work"}
+{"type":"message","id":"u","message":{"role":"user","content":"iceaxe and jsonb"}}
+` + edit + strings.Repeat(ordinary, 40)
+
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	c := Catalog{
+		Sources:   []Source{{Harness: registry.Harness("pi"), Path: path}},
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+	}
+
+	query := Query{
+		AnyGroups:        [][]string{{"iceaxe", "pgcrud"}, {"jsonb", "is_json"}},
+		IncludeToolCalls: true,
+	}
+	compareIndexedSearch(t, c, query)
+
+	plan := queryPlan{mode: scanModeSearch, query: query}
+	if err := plan.compile(); err != nil {
+		t.Fatal(err)
+	}
+
+	index := openTestHistoryIndex(t, c)
+
+	for _, table := range plan.partTables() {
+		statement, args, verify, err := index.partQuery(
+			t.Context(),
+			&plan,
+			table,
+			plan.terms[:1],
+			nil,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if !strings.Contains(statement, table.fullText+" MATCH ?") || verify ||
+			!slices.Contains(args, any(`"iceaxe" OR "pgcrud"`)) {
+			t.Fatalf("%s plan = %s %#v verify=%t", table.name, statement, args, verify)
+		}
+	}
+
+	if tables := plan.partTables(); len(tables) != 2 || !tables[1].toolCalls {
+		t.Fatalf("tool call search reads %#v", tables)
 	}
 }

@@ -50,6 +50,9 @@ var (
 	errSearchStream        = errors.New(
 		"--stream reports matches as they are found and cannot be combined with --sort, --limit, or --group-by",
 	)
+	errSearchCount = errors.New(
+		"--count prints only the number of conversations and cannot be combined with --stream, --format, or --group-by",
+	)
 )
 
 type singleFlagValue struct {
@@ -71,10 +74,16 @@ type searchOptions struct {
 	groupBy          string
 	format           string
 	sources          []string
+	anyOf            []string
 	stream           bool
+	count            bool
 	verbose          bool
 	listing          bool
 	minMessages      int
+}
+
+type searchCount struct {
+	Count int `json:"count"`
 }
 
 // searchProgress shows a transient scan status on an interactive stderr while
@@ -126,6 +135,8 @@ func (app *application) newSearchCommand() *cobra.Command {
 		Long: "Search local conversation content, including sessions created before AHT was installed.\n" +
 			"Every text argument must appear in a conversation, in its messages or titles;\n" +
 			"--any needs one of them, --same-message all in one message; --not excludes conversations.\n" +
+			"Each --any-of group must also appear through at least one of its comma-separated terms.\n" +
+			"--file and --tool keep conversations whose tool calls name a matching path or tool.\n" +
 			"Matches are literal and case-insensitive by default; --regex and --word change matching.\n" +
 			"Without text, lists conversations selected by the filters.\n" +
 			"System and reasoning content are excluded. Results are " +
@@ -136,6 +147,8 @@ func (app *application) newSearchCommand() *cobra.Command {
 			"  aht search token refresh --not oauth --harness codex,claude --since 7d\n" +
 			"  aht search retry backoff jitter --any --sort relevance --no-refresh\n" +
 			"  aht search --dir ~/Projects/myapp --since 2w\n" +
+			"  aht search migration --any-of jsonb,is_json --file models.py --no-refresh\n" +
+			"  aht search --tool apply_patch --since 7d --count\n" +
 			"  aht search 'retry(ing)?' --regex --dir ~/Projects/myapp --format resume\n" +
 			"  aht search --group-by project --since 30d\n" +
 			"  aht search \"connection refused\" --include-tools --stream --json",
@@ -188,6 +201,24 @@ func (app *application) newSearchCommand() *cobra.Command {
 		"no-subagents",
 		false,
 		"exclude subagent conversations",
+	)
+	flags.BoolVar(
+		&options.query.GroupSubagents,
+		"group-subagents",
+		false,
+		"fold subagent conversations into their parent conversation",
+	)
+	flags.StringArrayVar(
+		&options.query.Files,
+		"file",
+		nil,
+		"keep conversations whose tool calls name a path containing `<pattern>` (repeatable)",
+	)
+	flags.StringSliceVar(
+		&options.query.Tools,
+		"tool",
+		nil,
+		"keep conversations that called tool `<name,...>` (repeatable)",
 	)
 	flags.StringArrayVar(
 		&options.query.Dirs,
@@ -249,6 +280,13 @@ func (app *application) newSearchCommand() *cobra.Command {
 		false,
 		"match conversations containing any text argument instead of all",
 	)
+	flags.StringArrayVar(
+		&options.anyOf,
+		"any-of",
+		nil,
+		"match conversations containing at least one comma-separated term in this group "+
+			"`<text,...>` (repeatable; all groups must match)",
+	)
 	flags.BoolVar(
 		&options.query.SameMessage,
 		"same-message",
@@ -272,7 +310,7 @@ func (app *application) newSearchCommand() *cobra.Command {
 		&options.query.IncludeToolCalls,
 		"include-tool-calls",
 		false,
-		"also search tool calls and arguments without tool output",
+		"also search tool calls and arguments, up to 4096 bytes each, without tool output",
 	)
 	flags.BoolVar(
 		&options.query.CaseSensitive,
@@ -316,6 +354,12 @@ func (app *application) newSearchCommand() *cobra.Command {
 		"stream",
 		false,
 		"print matches as they are found instead of sorted",
+	)
+	flags.BoolVar(
+		&options.count,
+		"count",
+		false,
+		"print only the number of matching conversations",
 	)
 	flags.BoolVar(
 		&options.query.NoRefresh,
@@ -367,7 +411,11 @@ func (app *application) newSearchCommand() *cobra.Command {
 }
 
 func (options *searchOptions) validate(now time.Time) ([]history.Source, error) {
-	options.listing = len(options.query.Terms) == 0
+	if err := options.parseAnyOf(); err != nil {
+		return nil, err
+	}
+
+	options.listing = len(options.query.Terms) == 0 && len(options.query.AnyGroups) == 0
 	if err := options.validateFilters(now); err != nil {
 		return nil, err
 	}
@@ -439,6 +487,29 @@ func (options *searchOptions) validateFilters(now time.Time) error {
 }
 
 func (options *searchOptions) validateOutput() error {
+	if err := options.validateOutputValues(); err != nil {
+		return err
+	}
+
+	if options.groupBy != "" && options.format != "" {
+		return fmt.Errorf(
+			"search: %w: --group-by and --format select different outputs",
+			errSearchOption,
+		)
+	}
+
+	if options.stream && (options.sort != "" || options.query.Limit != 0 || options.groupBy != "") {
+		return fmt.Errorf("search: %w", errSearchStream)
+	}
+
+	if options.count && (options.stream || options.format != "" || options.groupBy != "") {
+		return fmt.Errorf("search: %w", errSearchCount)
+	}
+
+	return nil
+}
+
+func (options *searchOptions) validateOutputValues() error {
 	switch options.groupBy {
 	case "", "project", "harness", "day":
 	default:
@@ -459,15 +530,31 @@ func (options *searchOptions) validateOutput() error {
 		)
 	}
 
-	if options.groupBy != "" && options.format != "" {
-		return fmt.Errorf(
-			"search: %w: --group-by and --format select different outputs",
-			errSearchOption,
-		)
-	}
+	return nil
+}
 
-	if options.stream && (options.sort != "" || options.query.Limit != 0 || options.groupBy != "") {
-		return fmt.Errorf("search: %w", errSearchStream)
+// parseAnyOf splits each --any-of value into its comma-separated terms.
+func (options *searchOptions) parseAnyOf() error {
+	options.query.AnyGroups = nil
+
+	for _, value := range options.anyOf {
+		var group []string
+
+		for term := range strings.SplitSeq(value, ",") {
+			if term = strings.TrimSpace(term); term != "" {
+				group = append(group, term)
+			}
+		}
+
+		if len(group) == 0 {
+			return fmt.Errorf(
+				"search: %w --any-of %q; provide comma-separated terms",
+				errSearchOption,
+				value,
+			)
+		}
+
+		options.query.AnyGroups = append(options.query.AnyGroups, group)
 	}
 
 	return nil
@@ -638,30 +725,46 @@ func (app *application) writeSearchOutput(
 	searchErr error,
 	opts searchOptions,
 ) error {
+	var err error
+
 	switch {
+	case opts.count:
+		err = app.writeSearchCount(len(result.Matches))
 	case opts.groupBy != "":
-		if err := app.writeSearchGroups(result.Matches, opts.groupBy); err != nil {
-			return err
-		}
+		err = app.writeSearchGroups(result.Matches, opts.groupBy)
 	case opts.format != "":
-		for _, match := range result.Matches {
-			if err := app.writeSearchField(match, opts.format); err != nil {
-				return err
-			}
-		}
+		err = app.writeSearchFields(result.Matches, opts.format)
 	case app.outputJSON:
 		return app.writeJSON(result)
 	case opts.listing:
-		if err := app.writeSearchList(result.Matches); err != nil {
-			return err
-		}
+		err = app.writeSearchList(result.Matches)
 	default:
-		if err := app.writeSearchResults(result.Matches, searchErr, opts); err != nil {
-			return err
-		}
+		err = app.writeSearchResults(result.Matches, searchErr, opts)
+	}
+
+	if err != nil {
+		return err
 	}
 
 	app.writeSearchDiagnostics(result, opts)
+
+	return nil
+}
+
+func (app *application) writeSearchCount(count int) error {
+	if app.outputJSON {
+		return app.writeJSON(searchCount{Count: count})
+	}
+
+	return app.writeln(strconv.Itoa(count))
+}
+
+func (app *application) writeSearchFields(matches []history.Match, format string) error {
+	for _, match := range matches {
+		if err := app.writeSearchField(match, format); err != nil {
+			return err
+		}
+	}
 
 	return nil
 }

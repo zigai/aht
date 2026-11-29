@@ -70,7 +70,7 @@ var filterRules = []filterRule{
 				panic(err)
 			}
 
-			return "json_extract(c.metadata,'$.session_id') NOT IN (SELECT value FROM json_each(?))",
+			return "c.session NOT IN (SELECT value FROM json_each(?))",
 				[]any{
 					string(ids),
 				}
@@ -95,7 +95,7 @@ var roleRules = []roleRule{
 	{role: RoleAssistant, visible: true, indexed: true},
 	{role: RoleContext, visible: false, indexed: true},
 	{role: RoleTool, visible: true, indexed: false},
-	{role: RoleToolCall, visible: true, indexed: false},
+	{role: RoleToolCall, visible: true, indexed: true},
 	{role: RoleToolOutput, visible: true, indexed: false},
 }
 
@@ -144,6 +144,12 @@ func (f Filter) selectionSQL() (string, []any) {
 
 func (q Query) scansTools() bool {
 	return q.IncludeTools || q.IncludeToolCalls
+}
+
+// scansToolOutput reports whether the query reads tool output, which only
+// native histories hold.
+func (q Query) scansToolOutput() bool {
+	return q.IncludeTools || q.Role == RoleTool || q.Role == RoleToolOutput
 }
 
 func (q Query) acceptsRole(role Role) bool {

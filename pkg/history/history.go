@@ -77,7 +77,14 @@ type Sort string
 // Dir and ExcludeDirs match recorded working directories or workspace roots and
 // their descendants. ExcludeHarnesses skips harnesses even when Harnesses names
 // them; ExcludeSessionIDs drops conversations whose SessionID equals one exactly.
-// ExcludeSubagents drops conversations with a ParentSessionID.
+// ExcludeSubagents drops conversations with a ParentSessionID; GroupSubagents
+// instead folds each into the selected conversation of its parent session,
+// whose metadata then represents the group, and keeps a subagent whose parent
+// is not selected as its own conversation. They cannot be combined.
+// Files keeps conversations whose tool calls name a path containing any
+// pattern, case-insensitively; Tools keeps conversations that invoked any of
+// the named tools, compared case-insensitively. Both look at tool calls only,
+// never at tool output.
 // Since keeps conversations active at or after Since; Until keeps conversations
 // started at or before Until; conversations without native timestamps never
 // match a time bound. GitBranch matches exactly; Model matches a
@@ -87,15 +94,18 @@ type Sort string
 //
 // NoRefresh reads the existing index as it is, without discovering native
 // history or refreshing changed files. A missing or unusable index returns
-// ErrIndexUnavailable instead of scanning native history, and tool searches
-// are invalid because the index holds no tool text.
+// ErrIndexUnavailable instead of scanning native history, and searches of tool
+// output are invalid because the index holds no tool output.
 type Filter struct {
 	Harnesses         []registry.Harness `json:"harnesses,omitempty"`
 	ExcludeHarnesses  []registry.Harness `json:"exclude_harnesses,omitempty"`
 	ExcludeSessionIDs []string           `json:"exclude_session_ids,omitempty"`
 	ExcludeSubagents  bool               `json:"exclude_subagents,omitempty"`
+	GroupSubagents    bool               `json:"group_subagents,omitempty"`
 	Dirs              []string           `json:"dirs,omitempty"`
 	ExcludeDirs       []string           `json:"exclude_dirs,omitempty"`
+	Files             []string           `json:"files,omitempty"`
+	Tools             []string           `json:"tools,omitempty"`
 	Since             time.Time          `json:"since,omitzero"`
 	Until             time.Time          `json:"until,omitzero"`
 	GitBranch         string             `json:"git_branch,omitempty"`
@@ -110,15 +120,18 @@ type Filter struct {
 
 // Query searches conversation text. A conversation matches when every term
 // matches at least one selected message part and no Exclude term matches any.
-// Any instead requires at least one term; SameMessage requires every term to
-// match one message part, and MatchingParts then counts only such parts. Any
-// and SameMessage cannot be combined. Without a Role, or with RoleAll, terms and
+// Each AnyGroups group is one more required term that any of its alternatives
+// satisfies. Any instead requires at least one term; SameMessage requires
+// every term, including each group, to match one message part, and
+// MatchingParts then counts only such parts. Any cannot be combined with
+// SameMessage or AnyGroups. Without a Role, or with RoleAll, terms and
 // exclusions also match the conversation's titles, so a conversation can match
 // through its titles alone, without excerpts.
 //
 // IncludeTools also searches tool calls and tool output; IncludeToolCalls
 // searches tool calls without their output. RoleTool selects both halves,
-// RoleToolCall only calls, and RoleToolOutput only output.
+// RoleToolCall only calls, and RoleToolOutput only output. The searchable text
+// of one tool call is its first 4096 bytes.
 //
 // Terms are literal and case-insensitive with Unicode case folding unless
 // CaseSensitive is set. Regex treats terms and exclusions as Go regular
@@ -137,6 +150,7 @@ type Query struct {
 	Text             string           `json:"text"`
 	Harness          registry.Harness `json:"harness,omitempty"`
 	Terms            []string         `json:"terms"`
+	AnyGroups        [][]string       `json:"any_groups,omitempty"`
 	Exclude          []string         `json:"exclude,omitempty"`
 	Any              bool             `json:"any,omitempty"`
 	SameMessage      bool             `json:"same_message,omitempty"`
@@ -218,7 +232,9 @@ type Span struct {
 
 // Excerpt is a bounded window around the first match in a message. Matches lists
 // every term match inside Text. Line is a one-based JSONL line, or zero for
-// databases. MessageID is native when available.
+// databases. MessageID is native when available. Path names the history the
+// excerpt came from when it is not the conversation's own Path, as for a
+// folded child or subagent history; Line counts lines of that history.
 // Reasoning and system text are excluded.
 type Excerpt struct {
 	Role      Role      `json:"role"`
@@ -227,6 +243,7 @@ type Excerpt struct {
 	MessageID string    `json:"message_id,omitempty"`
 	Line      int       `json:"line,omitempty"`
 	Timestamp time.Time `json:"timestamp,omitzero"`
+	Path      string    `json:"path,omitempty"`
 }
 
 // RegistryState is evidence from the caller's registry snapshot, not a fresh process
@@ -304,6 +321,7 @@ type search struct {
 	matched          int
 	failures         int
 	recent           matchHeap
+	held             []*transcriptState
 	result           Result
 	last             *lastMessage
 }
@@ -386,6 +404,17 @@ func (f Filter) Validate() error {
 		return fmt.Errorf("%w: minimum messages must be nonnegative", ErrInvalidQuery)
 	}
 
+	if f.ExcludeSubagents && f.GroupSubagents {
+		return fmt.Errorf(
+			"%w: excluding and grouping subagents select different results; choose one",
+			ErrInvalidQuery,
+		)
+	}
+
+	if err := validateTermText(slices.Concat(f.Files, f.Tools)); err != nil {
+		return err
+	}
+
 	if !f.Since.IsZero() && !f.Until.IsZero() && f.Until.Before(f.Since) {
 		return fmt.Errorf("%w: until precedes since", ErrInvalidQuery)
 	}
@@ -405,7 +434,7 @@ func (q Query) Validate() error {
 		return err
 	}
 
-	if _, err := compileMatchers(q.Terms, q); err != nil {
+	if _, err := compileTerms(q); err != nil {
 		return err
 	}
 
@@ -448,6 +477,7 @@ func (q ListQuery) searchQuery() Query {
 		Text:             "",
 		Harness:          "",
 		Terms:            nil,
+		AnyGroups:        nil,
 		Exclude:          nil,
 		Any:              false,
 		SameMessage:      false,
@@ -504,8 +534,8 @@ func validateSort(sort Sort, search bool) error {
 }
 
 // Search refreshes changed histories and searches the local index, or only
-// searches it with Filter.NoRefresh. Tools queries scan selected native
-// histories without storing tool text. An unusable index falls back to a
+// searches it with Filter.NoRefresh. Tool output queries scan selected native
+// histories without storing tool output. An unusable index falls back to a
 // direct scan unless NoRefresh is set. Sources and files retain discovery order. Matches
 // are ordered by Query.Sort. Cancellation returns the partial result and the
 // context error. Each call is independent; simultaneous calls are safe if callers
@@ -714,14 +744,19 @@ func (c Catalog) searchIndexed(ctx context.Context, s *search, sources []Source)
 // refreshing native history. It never falls back to a direct scan, which would
 // read the native history the caller chose not to read.
 func (c Catalog) searchSnapshot(ctx context.Context, s *search, sources []Source) error {
-	index, err := openIndexSnapshot(ctx, c.IndexPath, s.indexSources(sources), s.waitingForIndex)
+	index, err := openIndexReader(ctx, c.IndexPath, s.indexSources(sources), s.waitingForIndex)
 	if err != nil {
 		s.result.IndexUnavailable = errors.Is(err, ErrIndexUnavailable)
 		return err
 	}
 
 	s.index = index
-	runErr := s.runIndexed(ctx, sources)
+
+	runErr := index.loadScope(ctx, &s.queryPlan)
+	if runErr == nil {
+		runErr = s.runIndexed(ctx, sources)
+	}
+
 	closeErr := index.close(ctx)
 	s.index = nil
 
@@ -783,12 +818,21 @@ func (s *search) runIndexed(ctx context.Context, sources []Source) error {
 		commitErr = s.index.commit(ctx)
 	}
 
-	var excerptErr error
+	var groupErr, excerptErr error
 	if s.mode != scanModeRefresh {
+		groupErr = s.groupSubagents(ctx, s.index)
 		excerptErr = s.readRetained(ctx, s.index)
 	}
 
-	return errors.Join(scanErr, s.indexErr, commitErr, excerptErr, ctx.Err(), s.resultError())
+	return errors.Join(
+		scanErr,
+		s.indexErr,
+		commitErr,
+		groupErr,
+		excerptErr,
+		ctx.Err(),
+		s.resultError(),
+	)
 }
 
 // indexSources mirrors native discovery's path spelling: directory walks keep
@@ -819,7 +863,7 @@ func (s *search) runDirect(ctx context.Context, sources []Source) error {
 		return err
 	}
 
-	return errors.Join(ctx.Err(), s.resultError())
+	return errors.Join(s.groupSubagents(ctx, nil), ctx.Err(), s.resultError())
 }
 
 // forEachSource scans every selected source in input order. Sources the query
@@ -900,7 +944,7 @@ func (s *queryPlan) compile() error {
 
 	s.applyDefaults()
 
-	s.terms, err = compileMatchers(s.query.Terms, s.query)
+	s.terms, err = compileTerms(s.query)
 	if err != nil {
 		return err
 	}
@@ -910,7 +954,9 @@ func (s *queryPlan) compile() error {
 		return err
 	}
 
-	if s.mode == scanModeSearch {
+	// Grouping subagents needs every selected conversation, including parents
+	// whose own histories cannot match a term.
+	if s.mode == scanModeSearch && !s.query.GroupSubagents {
 		s.prefilter = newBytePrefilter(s.terms, s.query.Any)
 	}
 
@@ -993,6 +1039,8 @@ func (s *queryPlan) absolutePaths() error {
 	}
 
 	s.query.ExcludeDirs = excluded
+	s.query.Files = normalizeToolFilter(s.query.Files)
+	s.query.Tools = normalizeToolFilter(s.query.Tools)
 
 	return nil
 }
@@ -1003,6 +1051,7 @@ func (s *search) reset() {
 	s.matched = 0
 	s.failures = 0
 	s.recent.items = nil
+	s.held = nil
 	s.indexErr = nil
 	s.stopped = false
 	s.result.Matches = []Match{}
@@ -1296,13 +1345,31 @@ func (s *search) add(ctx context.Context, t *transcriptState) {
 		return
 	}
 
+	if s.query.GroupSubagents && s.mode != scanModeRefresh {
+		s.hold(t)
+		return
+	}
+
+	s.admit(ctx, t)
+}
+
+// admit keeps a whole conversation, with any histories folded into it, when
+// it satisfies the tool filters and, in a search, the query's terms.
+func (s *search) admit(ctx context.Context, t *transcriptState) {
+	if !s.query.acceptsToolHits(t.toolHits) {
+		return
+	}
+
 	if s.mode == scanModeSearch {
 		titles := s.matchTitle(conversationTitle(t.match.Conversation))
 		if t.excluded || !s.qualifies(t.conversationHits, titles) {
 			return
 		}
 
-		t.match.Excerpts = t.excerpts.pick(s.query.Excerpts)
+		t.match.Excerpts = ownExcerptPaths(
+			t.excerpts.pick(s.query.Excerpts),
+			t.match.Conversation.Path,
+		)
 		if s.query.Sort == SortRelevance {
 			t.match.Score = s.score(t.conversationHits, titles, t.match.Conversation.Messages)
 		}
@@ -1500,7 +1567,7 @@ func (s *search) resultError() error {
 // readRetained hydrates only the final heap after every selected history has
 // been checked. Failed or canceled reads cannot expose metadata-only matches.
 func (s *search) readRetained(ctx context.Context, index *historyIndex) error {
-	if s.mode != scanModeSearch || s.query.scansTools() {
+	if s.mode != scanModeSearch || s.query.scansToolOutput() {
 		return nil
 	}
 
@@ -1510,6 +1577,11 @@ func (s *search) readRetained(ctx context.Context, index *historyIndex) error {
 	for _, match := range retained {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("read retained excerpts: %w", err)
+		}
+
+		if match.indexID == 0 {
+			s.recent.items = append(s.recent.items, match)
+			continue
 		}
 
 		if err := index.readExcerpts(ctx, &s.queryPlan, match.indexID, &match.Match); err != nil {
@@ -1540,11 +1612,19 @@ func (q Query) validate() error {
 		return err
 	}
 
-	if len(q.Terms) == 0 {
+	if len(q.Terms) == 0 && len(q.AnyGroups) == 0 {
 		return fmt.Errorf("%w: provide at least one search term", ErrInvalidQuery)
 	}
 
-	if err := validateTermText(slices.Concat(q.Terms, q.Exclude)); err != nil {
+	for _, group := range q.AnyGroups {
+		if len(group) == 0 {
+			return fmt.Errorf("%w: provide at least one term in each any-of group", ErrInvalidQuery)
+		}
+	}
+
+	if err := validateTermText(
+		slices.Concat(slices.Concat(q.AnyGroups...), q.Terms, q.Exclude),
+	); err != nil {
 		return err
 	}
 
@@ -1579,9 +1659,16 @@ func (q Query) validateOperators() error {
 		)
 	}
 
-	if q.NoRefresh && (q.scansTools() || toolRole(q.Role)) {
+	if q.Any && len(q.AnyGroups) > 0 {
 		return fmt.Errorf(
-			"%w: tool text is not indexed, so tool searches must refresh native history",
+			"%w: any term and any-of groups combine terms differently; choose one",
+			ErrInvalidQuery,
+		)
+	}
+
+	if q.NoRefresh && q.scansToolOutput() {
+		return fmt.Errorf(
+			"%w: tool output is not indexed, so tool output searches must refresh native history",
 			ErrInvalidQuery,
 		)
 	}

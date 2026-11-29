@@ -37,6 +37,7 @@ type transcriptState struct {
 	match       Match
 	recognized  bool
 	excluded    bool
+	toolHits    toolHits
 	lastMessage string
 	projection  string
 	last        Excerpt
@@ -94,6 +95,7 @@ func newDatabaseTranscript(c Conversation) transcriptState {
 			RegistryStates: nil,
 		},
 		recognized:  true,
+		toolHits:    toolHits{files: false, tools: false},
 		hits:        nil,
 		count:       0,
 		best:        0,
@@ -108,6 +110,7 @@ func newDatabaseTranscript(c Conversation) transcriptState {
 			MessageID: "",
 			Line:      0,
 			Timestamp: time.Time{},
+			Path:      "",
 		},
 		hasLast: false,
 	}
@@ -127,6 +130,7 @@ func (t *transcriptState) keepLast(part Excerpt) {
 // metadata stays t's own, so filters judge the session its parent recorded.
 func (t *transcriptState) absorb(child *transcriptState, excerpts int) {
 	t.excluded = t.excluded || child.excluded
+	t.toolHits = t.toolHits.or(child.toolHits)
 
 	t.conversationHits.absorb(child.conversationHits)
 	t.match.MatchingParts = t.count
@@ -500,6 +504,7 @@ func (s *parser) capturePart(
 			MessageID: id,
 			Line:      line,
 			Timestamp: timestamp,
+			Path:      "",
 		},
 	)
 }
@@ -570,7 +575,9 @@ func (s *queryPlan) matchText(
 		return
 	}
 
-	t.excerpts.add(hits, s.excerpt(role, body, anchor, length, id, line, timestamp))
+	excerpt := s.excerpt(role, body, anchor, length, id, line, timestamp)
+	excerpt.Path = t.match.Conversation.Path
+	t.excerpts.add(hits, excerpt)
 }
 
 // excerpt builds the bounded window of a matching part around its first match.
@@ -592,7 +599,20 @@ func (s *queryPlan) excerpt(
 		MessageID: id,
 		Line:      line,
 		Timestamp: timestamp,
+		Path:      "",
 	}
+}
+
+// ownExcerptPaths clears the Path of excerpts that came from the
+// conversation's own history.
+func ownExcerptPaths(excerpts []Excerpt, path string) []Excerpt {
+	for i := range excerpts {
+		if excerpts[i].Path == path {
+			excerpts[i].Path = ""
+		}
+	}
+
+	return excerpts
 }
 
 func (s *queryPlan) skipsPart(t *transcriptState, role Role) bool {

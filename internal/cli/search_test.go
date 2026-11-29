@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 
 	"github.com/zigai/aht/v2/pkg/history"
 	"github.com/zigai/aht/v2/pkg/registry"
@@ -608,10 +609,15 @@ func TestSearchCLIRejectsInvalidOptionsBeforeConfig(t *testing.T) {
 		{"search", "x", "--exclude-harness", "bad"},
 		{"search", "x", "--no-refresh", "--include-tools"},
 		{"search", "x", "--no-refresh", "--role", "tool"},
-		{"search", "x", "--no-refresh", "--include-tool-calls"},
-		{"search", "x", "--no-refresh", "--role", "tool-call"},
 		{"search", "x", "--no-refresh", "--role", "tool-output"},
 		{"search", "--sort", "relevance"},
+		{"search", "x", "--any", "--any-of", "a,b"},
+		{"search", "--any-of", " , "},
+		{"search", "--group-subagents", "--no-subagents"},
+		{"search", "--file", " "},
+		{"search", "x", "--count", "--stream"},
+		{"search", "--count", "--format", "id"},
+		{"search", "--count", "--group-by", "day"},
 	} {
 		configPath := filepath.Join(t.TempDir(), "missing-config.toml")
 		args = append([]string{"--config", configPath}, args...)
@@ -1901,6 +1907,10 @@ func TestSearchCLIQueryOperators(t *testing.T) {
 		{[]string{"alpha", "--exclude-harness", "codex"}, []string{"both", "split", "one"}},
 		{[]string{"alpha", "beta", "--sort", "relevance"}, []string{"both", "split"}},
 		{[]string{"alpha", "beta", "--any", "--no-refresh"}, []string{"both", "split", "one"}},
+		{[]string{"--any-of", "beta,only"}, []string{"both", "split", "one"}},
+		{[]string{"alpha", "--any-of", "beta,absent"}, []string{"both", "split"}},
+		{[]string{"--any-of", "alpha", "--any-of", "beta, only", "--same-message"}, []string{"both", "one"}},
+		{[]string{"--any-of", "only,absent", "--no-refresh"}, []string{"one"}},
 	} {
 		args := append([]string{"search"}, test.args...)
 		output := runSearchOutput(t, append(args, "--source", source, "--format", "id")...)
@@ -1933,6 +1943,70 @@ func TestSearchCLIQueryOperators(t *testing.T) {
 		source,
 	); code != exitCodeGeneral {
 		t.Fatalf("excluded explicit source: code=%d", code)
+	}
+
+	for _, test := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"search", "alpha", "beta", "--count"}, "2\n"},
+		{[]string{"search", "--count"}, "3\n"},
+		{[]string{"search", "absent", "--count"}, "0\n"},
+		{[]string{"--json", "search", "alpha", "--count"}, "{\n  \"count\": 3\n}\n"},
+		{[]string{"--json", "search", "--count", "--limit", "1"}, "{\n  \"count\": 1\n}\n"},
+	} {
+		if got := runSearchOutput(t, append(test.args, "--source", source)...); got != test.want {
+			t.Errorf("%q = %q, want %q", test.args, got, test.want)
+		}
+	}
+}
+
+func TestSearchCLIToolFiltersAndSubagentGroups(t *testing.T) {
+	searchCLIHome(t)
+
+	root := t.TempDir()
+	session := filepath.Join(root, "-work", "2026-09-01T10-00-00-000Z_parent-session")
+
+	for path, body := range map[string]string{
+		session + ".jsonl": `{"type":"session","id":"parent-session","cwd":"/work"}
+{"type":"message","id":"u1","message":{"role":"user","content":"plan the migration"}}
+`,
+		filepath.Join(session, "Reviewer.jsonl"): `{"type":"session","id":"child-session","cwd":"/work"}
+{"type":"message","id":"u1","message":{"role":"user","content":"review the migration"}}
+{"type":"message","id":"a1","message":{"role":"assistant","content":[` +
+			`{"type":"toolCall","name":"Edit","arguments":{"path":"/work/models/Field.py"}}]}}
+`,
+	} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		writeSearchFixtureBody(t, path, body)
+	}
+
+	source := "omp=" + root
+
+	for _, test := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"migration"}, []string{"child-session", "parent-session"}},
+		{[]string{"migration", "--file", "field.py"}, []string{"child-session"}},
+		{[]string{"--tool", "edit"}, []string{"child-session"}},
+		{[]string{"--tool", "bash", "--tool", "EDIT", "--no-refresh"}, []string{"child-session"}},
+		{[]string{"--file", "absent.py"}, nil},
+		{[]string{"migration", "--group-subagents"}, []string{"parent-session"}},
+		{[]string{"--file", "field.py", "--group-subagents", "--no-refresh"}, []string{"parent-session"}},
+	} {
+		args := append([]string{"search"}, test.args...)
+		output := runSearchOutput(t, append(args, "--source", source, "--format", "id")...)
+
+		got := strings.Fields(output)
+		slices.Sort(got)
+
+		if diff := cmp.Diff(test.want, got, cmpopts.EquateEmpty()); diff != "" {
+			t.Errorf("%q (-want +got):\n%s", test.args, diff)
+		}
 	}
 }
 

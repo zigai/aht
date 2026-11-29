@@ -171,6 +171,10 @@ func (s *search) scanSource(ctx context.Context, source Source) {
 
 	s.scanDiscovered(ctx, source, files, &status)
 
+	if s.index != nil && s.index.snapshot {
+		s.countSnapshotFiles(ctx, source, info.IsDir(), &status)
+	}
+
 	if s.failureCount() > before {
 		status.Status = StatusFailed
 	}
@@ -183,7 +187,7 @@ func (s *search) scanDiscovered(
 	status *SourceStatus,
 ) {
 	switch {
-	case s.mode == scanModeSearch && s.query.scansTools():
+	case s.mode == scanModeSearch && s.query.scansToolOutput():
 		scanToolsFiles(ctx, s, source, files, status)
 	case s.index != nil:
 		s.scanIndex(ctx, source, files, status)

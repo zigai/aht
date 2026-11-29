@@ -451,10 +451,15 @@ func TestPartialSearchAndLimits(t *testing.T) {
 		{Terms: []string{"x"}, ExcludeHarnesses: []registry.Harness{"bad"}},
 		{Terms: []string{"x"}, NoRefresh: true, IncludeTools: true},
 		{Terms: []string{"x"}, NoRefresh: true, Role: history.RoleTool},
-		{Terms: []string{"x"}, NoRefresh: true, IncludeToolCalls: true},
-		{Terms: []string{"x"}, NoRefresh: true, Role: history.RoleToolCall},
 		{Terms: []string{"x"}, NoRefresh: true, Role: history.RoleToolOutput},
 		{Terms: []string{"x"}, Role: "tool-calls"},
+		{Terms: []string{"x", "y"}, Any: true, AnyGroups: [][]string{{"a", "b"}}},
+		{AnyGroups: [][]string{{}}},
+		{AnyGroups: [][]string{{"a", " "}}},
+		{AnyGroups: [][]string{{"("}}, Regex: true},
+		{Terms: []string{"x"}, ExcludeSubagents: true, GroupSubagents: true},
+		{Terms: []string{"x"}, Files: []string{" "}},
+		{Terms: []string{"x"}, Tools: []string{""}},
 	} {
 		if _, err := c.Search(t.Context(), q); !errors.Is(err, history.ErrInvalidQuery) {
 			t.Fatalf("invalid query accepted: %#v", q)
@@ -2117,4 +2122,400 @@ func TestNoRefreshSearchesTheIndexAsStored(t *testing.T) {
 	walrus.NoRefresh = false
 	result, err = catalog.Search(t.Context(), walrus)
 	requireMatches(t, result, err, 1)
+}
+
+// snapshotModes adds a search of the stored index to the refreshing and
+// direct searches, refreshing the index first so the snapshot is current.
+func snapshotModes(t *testing.T, sources []history.Source) []searchMode {
+	t.Helper()
+
+	modes := searchModes(t, sources)
+	stored := history.Catalog{
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+		Sources:   sources,
+	}
+
+	if _, err := stored.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	return append(modes, searchMode{name: "snapshot", catalog: stored})
+}
+
+func (mode searchMode) search(t *testing.T, query history.Query) history.Result {
+	t.Helper()
+
+	query.NoRefresh = mode.name == "snapshot"
+
+	result, err := mode.catalog.Search(t.Context(), query)
+	if err != nil || len(result.Issues) != 0 {
+		t.Fatalf("%s search %#v: issues %#v, err %v", mode.name, query, result.Issues, err)
+	}
+
+	return result
+}
+
+func (mode searchMode) list(t *testing.T, query history.ListQuery) history.Result {
+	t.Helper()
+
+	query.NoRefresh = mode.name == "snapshot"
+
+	result, err := mode.catalog.List(t.Context(), query)
+	if err != nil || len(result.Issues) != 0 {
+		t.Fatalf("%s list %#v: issues %#v, err %v", mode.name, query, result.Issues, err)
+	}
+
+	return result
+}
+
+func matchedSessions(result history.Result) []string {
+	sessions := make([]string, 0, len(result.Matches))
+	for _, match := range result.Matches {
+		sessions = append(sessions, match.Conversation.SessionID)
+	}
+
+	slices.Sort(sessions)
+
+	return sessions
+}
+
+func toolCallHistory(id string, call string) string {
+	return `{"type":"session","id":"` + id + `","cwd":"/work","timestamp":"2026-09-01T10:00:00Z"}
+{"type":"message","id":"u1","timestamp":"2026-09-01T10:01:00Z","message":{"role":"user","content":"fix the parser"}}
+{"type":"message","id":"a1","timestamp":"2026-09-01T10:02:00Z","message":{"role":"assistant","content":[` +
+		call + `]}}
+`
+}
+
+func TestToolFiltersSelectConversationsThroughTheirToolCalls(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	writeHistory(t, root, "edit.jsonl", toolCallHistory(
+		"edited",
+		`{"type":"toolCall","name":"Edit","arguments":{"path":"/work/models/Field.py","patch":"x"}}`,
+	))
+	writeHistory(t, root, "read.jsonl", toolCallHistory(
+		"read",
+		`{"type":"toolCall","name":"read_file","arguments":{"file_path":"/work/README.md"}}`,
+	))
+	writeHistory(
+		t,
+		root,
+		"plain.jsonl",
+		toolCallHistory("plain", `{"type":"text","text":"no tools"}`),
+	)
+
+	sources := []history.Source{{Harness: registry.Harness("pi"), Path: root}}
+	for _, mode := range snapshotModes(t, sources) {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, test := range []struct {
+				filter history.Filter
+				want   []string
+			}{
+				{history.Filter{Files: []string{"FIELD.py"}}, []string{"edited"}},
+				{history.Filter{Files: []string{"models/"}}, []string{"edited"}},
+				{history.Filter{Files: []string{"field.py", "readme"}}, []string{"edited", "read"}},
+				{history.Filter{Tools: []string{"EDIT"}}, []string{"edited"}},
+				{history.Filter{Tools: []string{"bash", "read_file"}}, []string{"read"}},
+				{history.Filter{Files: []string{"field.py"}, Tools: []string{"edit"}}, []string{"edited"}},
+				{history.Filter{Files: []string{"field.py"}, Tools: []string{"read_file"}}, []string{}},
+				{history.Filter{Files: []string{"edit"}}, []string{}},
+			} {
+				searched := mode.search(
+					t,
+					history.Query{Filter: test.filter, Terms: []string{"parser"}},
+				)
+				listed := mode.list(t, history.ListQuery{Filter: test.filter})
+
+				for name, result := range map[string]history.Result{"search": searched, "list": listed} {
+					if diff := cmp.Diff(test.want, matchedSessions(result)); diff != "" {
+						t.Errorf("%s %#v (-want +got):\n%s", name, test.filter, diff)
+					}
+				}
+
+				for _, match := range searched.Matches {
+					for _, excerpt := range match.Excerpts {
+						if excerpt.Role != history.RoleUser {
+							t.Errorf("filter %#v searched tool text: %#v", test.filter, excerpt)
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestToolCallSearchReadsTheStoredIndex(t *testing.T) {
+	t.Parallel()
+
+	long := strings.Repeat("x", 4090) + " beyond-cap"
+	path := writeHistory(t, t.TempDir(), "session.jsonl", toolCallHistory(
+		"calls",
+		`{"type":"toolCall","name":"edit","arguments":{"patch":"call-marker"}},`+
+			`{"type":"toolCall","name":"write","arguments":{"content":"`+long+`"}}`,
+	))
+
+	sources := []history.Source{{Harness: registry.Harness("pi"), Path: path}}
+	for _, mode := range snapshotModes(t, sources) {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, query := range []history.Query{
+				{Terms: []string{"call-marker"}, IncludeToolCalls: true},
+				{Terms: []string{"call-marker"}, Role: history.RoleToolCall},
+				{Terms: []string{"call-marker", "parser"}, IncludeToolCalls: true},
+			} {
+				result := mode.search(t, query)
+				if len(result.Matches) != 1 ||
+					!slices.ContainsFunc(
+						result.Matches[0].Excerpts,
+						func(excerpt history.Excerpt) bool {
+							return excerpt.Role == history.RoleToolCall &&
+								strings.Contains(excerpt.Text, "call-marker")
+						},
+					) {
+					t.Fatalf("query %#v = %#v", query, result.Matches)
+				}
+			}
+
+			for _, query := range []history.Query{
+				{Terms: []string{"call-marker"}},
+				{Terms: []string{"beyond-cap"}, IncludeToolCalls: true},
+				{Terms: []string{"call-marker"}, Role: history.RoleUser, IncludeToolCalls: true},
+			} {
+				if result := mode.search(t, query); len(result.Matches) != 0 {
+					t.Fatalf("query %#v matched %#v", query, result.Matches)
+				}
+			}
+		})
+	}
+
+	stored := history.Catalog{
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+		Sources:   sources,
+	}
+	if _, err := stored.Search(
+		t.Context(),
+		history.Query{
+			Terms:        []string{"call-marker"},
+			IncludeTools: true,
+			NoRefresh:    true,
+		},
+	); !errors.Is(err, history.ErrInvalidQuery) {
+		t.Fatalf("snapshot tool output search error = %v", err)
+	}
+}
+
+func TestAnyOfGroupsRequireOneTermOfEachGroup(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+
+	for id, messages := range map[string][]string{
+		"together": {"iceaxe stores jsonb"},
+		"apart":    {"pgcrud migration", "is_json check"},
+		"one":      {"iceaxe only"},
+		"short":    {"ab migration", "is_json"},
+	} {
+		var body strings.Builder
+		body.WriteString(
+			`{"type":"session","id":"` + id + `","cwd":"/work","timestamp":"2026-09-01T10:00:00Z"}` + "\n",
+		)
+
+		for n, text := range messages {
+			body.WriteString(`{"type":"message","id":"m` + strconv.Itoa(n) +
+				`","timestamp":"2026-09-01T10:01:00Z","message":{"role":"user","content":"` + text + `"}}` + "\n")
+		}
+
+		writeHistory(t, root, id+".jsonl", body.String())
+	}
+
+	groups := [][]string{{"iceaxe", "pgcrud"}, {"jsonb", "is_json"}}
+	sources := []history.Source{{Harness: registry.Harness("pi"), Path: root}}
+
+	for _, mode := range snapshotModes(t, sources) {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
+			for _, test := range []struct {
+				query history.Query
+				want  []string
+			}{
+				{history.Query{AnyGroups: groups}, []string{"apart", "together"}},
+				{history.Query{AnyGroups: groups, SameMessage: true}, []string{"together"}},
+				{history.Query{Terms: []string{"migration"}, AnyGroups: groups}, []string{"apart"}},
+				{history.Query{AnyGroups: groups, Exclude: []string{"pgcrud"}}, []string{"together"}},
+				{history.Query{AnyGroups: [][]string{{"ab", "zz"}, {"is_json"}}}, []string{"short"}},
+				{
+					history.Query{AnyGroups: [][]string{{"ice.xe", "pgc[r]ud"}}, Regex: true},
+					[]string{"apart", "one", "together"},
+				},
+				{history.Query{AnyGroups: groups, Sort: history.SortRelevance}, []string{"apart", "together"}},
+			} {
+				result := mode.search(t, test.query)
+				if diff := cmp.Diff(test.want, matchedSessions(result)); diff != "" {
+					t.Errorf("%#v (-want +got):\n%s", test.query, diff)
+				}
+			}
+		})
+	}
+}
+
+// subagentHistories writes an omp session whose subagent alone mentions the
+// marker, and an orphaned subagent of a session that is not present.
+func subagentHistories(t *testing.T) (string, string, string) {
+	t.Helper()
+
+	root := t.TempDir()
+	session := "-work/2026-09-01T10-00-00-000Z_parent-session"
+	parent := writeHistory(t, root, session+".jsonl", toolCallHistory(
+		"parent-session",
+		`{"type":"text","text":"delegating the review"}`,
+	))
+	child := writeHistory(t, root, session+"/Reviewer.jsonl", toolCallHistory(
+		"child-session",
+		`{"type":"text","text":"reviewer-marker found"},`+
+			`{"type":"toolCall","name":"edit","arguments":{"path":"/work/field.py"}}`,
+	))
+	writeHistory(
+		t,
+		root,
+		"-work/2026-09-01T11-00-00-000Z_missing-session/Orphan.jsonl",
+		toolCallHistory(
+			"orphan-session",
+			`{"type":"text","text":"reviewer-marker too"}`,
+		),
+	)
+
+	return root, parent, child
+}
+
+func TestGroupSubagentsFoldsSubagentsIntoTheirParents(t *testing.T) {
+	t.Parallel()
+
+	root, parent, child := subagentHistories(t)
+	sources := []history.Source{{Harness: registry.Harness("omp"), Path: root}}
+	grouped := history.Filter{GroupSubagents: true}
+
+	for _, mode := range snapshotModes(t, sources) {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
+			separate := mode.search(t, history.Query{Terms: []string{"reviewer-marker"}})
+			if diff := cmp.Diff(
+				[]string{"child-session", "orphan-session"},
+				matchedSessions(separate),
+			); diff != "" {
+				t.Fatalf("ungrouped (-want +got):\n%s", diff)
+			}
+
+			for _, query := range []history.Query{
+				{Filter: grouped, Terms: []string{"reviewer-marker"}},
+				{Filter: grouped, Terms: []string{"reviewer-marker"}, Limit: 1, Sort: history.SortCreated},
+				{Filter: grouped, Terms: []string{"reviewer-marker", "delegating"}},
+			} {
+				result := mode.search(t, query)
+
+				found := map[string]history.Match{}
+				for _, match := range result.Matches {
+					found[match.Conversation.SessionID] = match
+				}
+
+				folded, ok := found["parent-session"]
+				if !ok || folded.Conversation.Path != parent ||
+					!slices.ContainsFunc(folded.Excerpts, func(excerpt history.Excerpt) bool {
+						return excerpt.Path == child &&
+							strings.Contains(excerpt.Text, "reviewer-marker")
+					}) || found["child-session"].Conversation.SessionID != "" {
+					t.Fatalf("grouped %#v = %#v", query, result.Matches)
+				}
+
+				for _, excerpt := range folded.Excerpts {
+					if excerpt.Path == parent {
+						t.Fatalf("own excerpt names its conversation's path: %#v", excerpt)
+					}
+				}
+
+				if len(query.Terms) == 1 && query.Limit == 0 &&
+					found["orphan-session"].Conversation.SessionID == "" {
+					t.Fatalf("grouping dropped an orphaned subagent: %#v", result.Matches)
+				}
+			}
+
+			excluded := mode.search(t, history.Query{
+				Filter:  grouped,
+				Terms:   []string{"reviewer-marker"},
+				Exclude: []string{"delegating"},
+			})
+			if diff := cmp.Diff([]string{"orphan-session"}, matchedSessions(excluded)); diff != "" {
+				t.Fatalf("parent exclusion (-want +got):\n%s", diff)
+			}
+
+			touched := grouped
+			touched.Files = []string{"field.py"}
+
+			for name, result := range map[string]history.Result{
+				"list":           mode.list(t, history.ListQuery{Filter: grouped}),
+				"list with file": mode.list(t, history.ListQuery{Filter: touched}),
+			} {
+				want := []string{"orphan-session", "parent-session"}
+				if name == "list with file" {
+					want = []string{"parent-session"}
+				}
+
+				if diff := cmp.Diff(want, matchedSessions(result)); diff != "" {
+					t.Fatalf("%s (-want +got):\n%s", name, diff)
+				}
+			}
+		})
+	}
+}
+
+func TestNoRefreshCountsEveryStoredHistory(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	for n := range 12 {
+		writeHistory(t, root, "plain-"+strconv.Itoa(n)+".jsonl", toolCallHistory(
+			"plain-"+strconv.Itoa(n),
+			`{"type":"text","text":"ordinary reply"}`,
+		))
+	}
+
+	writeHistory(
+		t,
+		root,
+		"rare.jsonl",
+		toolCallHistory("rare", `{"type":"text","text":"rare-marker"}`),
+	)
+
+	sources := []history.Source{{Harness: registry.Harness("pi"), Path: root}}
+
+	catalog := history.Catalog{
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+		Sources:   sources,
+	}
+	if _, err := catalog.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	refreshed, err := catalog.Search(t.Context(), history.Query{Terms: []string{"rare-marker"}})
+	requireMatches(t, refreshed, err, 1)
+
+	stored, err := catalog.Search(
+		t.Context(),
+		history.Query{Terms: []string{"rare-marker"}, NoRefresh: true},
+	)
+	requireMatches(t, stored, err, 1)
+
+	if diff := cmp.Diff(
+		refreshed.Sources,
+		stored.Sources,
+	); diff != "" ||
+		stored.Sources[0].Files != 13 {
+		t.Fatalf("snapshot coverage (-refreshed +stored):\n%s", diff)
+	}
 }

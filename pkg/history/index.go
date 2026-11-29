@@ -21,11 +21,15 @@ import (
 
 const (
 	// indexVersion is the schema version written by indexSchema.
-	indexVersion = 8
+	indexVersion = 9
 	// oldestIndexVersion is the oldest schema this build recognizes as its own;
 	// older own versions are rebuilt from native history.
 	oldestIndexVersion = 2
-	indexApplicationID = 0x41485431 // ASCII "AHT1".
+	// directoriesIndexVersion added the directories table.
+	directoriesIndexVersion = 8
+	// toolCallIndexVersion added stored tool calls and title search.
+	toolCallIndexVersion = 9
+	indexApplicationID   = 0x41485431 // ASCII "AHT1".
 	// sqlitePrimaryCodeMask isolates a primary SQLite result code from extended codes.
 	sqlitePrimaryCodeMask = 0xff
 )
@@ -38,25 +42,54 @@ CREATE INDEX parts_search ON parts(id,conversation_id,role);
 // firstConversationSQL selects the first conversation row of the history f.
 const firstConversationSQL = "coalesce((SELECT min(c.id) FROM conversations c WHERE c.file_id=f.id),0)"
 
-var indexTables = []string{"directories", "files", "conversations", "parts", "parts_fts"}
+// indexTables lists the schema's tables with the version that introduced
+// each, so an older own schema is recognized before it is rebuilt.
+var indexTables = []indexTable{
+	{name: "directories", since: directoriesIndexVersion},
+	{name: "files", since: oldestIndexVersion},
+	{name: "conversations", since: oldestIndexVersion},
+	{name: "parts", since: oldestIndexVersion},
+	{name: "parts_fts", since: oldestIndexVersion},
+	{name: "tool_calls", since: toolCallIndexVersion},
+	{name: "tool_calls_fts", since: toolCallIndexVersion},
+	{name: "conversation_files", since: toolCallIndexVersion},
+	{name: "conversation_tools", since: toolCallIndexVersion},
+	{name: "titles_fts", since: toolCallIndexVersion},
+}
 
+// indexSchema stores message parts and tool calls in separate tables that
+// share one id sequence, so ids order both in transcript order. Titles have
+// a full-text index of their own, keyed by conversation id. Tool calls
+// keep their first maxToolCallBytes; the files they name and the tools a
+// conversation invoked are kept once per conversation, folded for matching.
+// parent_path is the native parent history of a child history, or empty.
 var indexSchema = `
 CREATE TABLE directories (
  harness TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL,
  stamp TEXT NOT NULL, children TEXT NOT NULL,
  PRIMARY KEY(harness,root,path));
 CREATE TABLE files (
- id INTEGER PRIMARY KEY, harness TEXT NOT NULL, path TEXT NOT NULL, child INTEGER NOT NULL,
+ id INTEGER PRIMARY KEY, harness TEXT NOT NULL, path TEXT NOT NULL, parent_path TEXT NOT NULL,
  stamp TEXT NOT NULL, checkpoint TEXT NOT NULL, issues TEXT NOT NULL, omitted INTEGER NOT NULL,
  UNIQUE(harness,path));
+CREATE INDEX files_parent ON files(harness,parent_path) WHERE parent_path<>'';
+CREATE INDEX files_diagnostics ON files(harness) WHERE issues<>'[]' OR omitted>0;
 CREATE TABLE conversations (
  id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
- metadata TEXT NOT NULL, cwd TEXT NOT NULL, root TEXT NOT NULL,
+ metadata TEXT NOT NULL, session TEXT NOT NULL, cwd TEXT NOT NULL, root TEXT NOT NULL,
  started INTEGER NOT NULL, active INTEGER NOT NULL, messages INTEGER NOT NULL, branch TEXT NOT NULL,
  title TEXT NOT NULL, parent_session TEXT NOT NULL);
 CREATE INDEX conversations_file ON conversations(file_id);
+CREATE INDEX conversations_session ON conversations(session);
 CREATE INDEX conversations_cwd ON conversations(cwd);
 CREATE INDEX conversations_root ON conversations(root);
+CREATE INDEX conversations_active ON conversations(active);
+CREATE VIRTUAL TABLE titles_fts USING fts5(folded, content='', contentless_delete=1,
+ tokenize='trigram case_sensitive 1');
+CREATE TRIGGER conversations_title_delete AFTER DELETE ON conversations WHEN old.title<>'' BEGIN
+ DELETE FROM titles_fts WHERE rowid=old.id; END;
+CREATE TRIGGER conversations_title_update AFTER UPDATE OF title ON conversations WHEN old.title<>'' BEGIN
+ DELETE FROM titles_fts WHERE rowid=old.id; END;
 CREATE TABLE parts (
  id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
  role TEXT NOT NULL, body TEXT NOT NULL,
@@ -66,6 +99,21 @@ CREATE VIRTUAL TABLE parts_fts USING fts5(folded, content='', contentless_delete
  tokenize='trigram case_sensitive 1');
 CREATE TRIGGER parts_delete AFTER DELETE ON parts WHEN old.role<>'context' BEGIN
  DELETE FROM parts_fts WHERE rowid=old.id; END;
+CREATE TABLE tool_calls (
+ id INTEGER PRIMARY KEY, conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+ body TEXT NOT NULL, message_id TEXT NOT NULL, line INTEGER NOT NULL, timestamp TEXT NOT NULL);
+CREATE INDEX tool_calls_conversation ON tool_calls(conversation_id,length(CAST(body AS BLOB)));
+CREATE VIRTUAL TABLE tool_calls_fts USING fts5(folded, content='', contentless_delete=1,
+ tokenize='trigram case_sensitive 1');
+CREATE TRIGGER tool_calls_delete AFTER DELETE ON tool_calls BEGIN
+ DELETE FROM tool_calls_fts WHERE rowid=old.id; END;
+CREATE TABLE conversation_files (
+ conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, path TEXT NOT NULL,
+ PRIMARY KEY(conversation_id,path)) WITHOUT ROWID;
+CREATE TABLE conversation_tools (
+ conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE, name TEXT NOT NULL,
+ PRIMARY KEY(conversation_id,name)) WITHOUT ROWID;
+CREATE INDEX conversation_tools_name ON conversation_tools(name);
 ` + fmt.Sprintf("PRAGMA application_id=%d;\nPRAGMA user_version=%d;\n", indexApplicationID, indexVersion)
 
 // dropIndexSchema removes every object of an older own schema version.
@@ -79,6 +127,18 @@ var (
 	errNewerIndex = errors.New("history index was written by a newer build")
 	errOlderIndex = errors.New("history index was written by an older build and must be rebuilt")
 )
+
+type indexTable struct {
+	name  string
+	since int
+}
+
+// historyScope is a FROM clause reading histories through the alias f, with
+// its arguments.
+type historyScope struct {
+	clause string
+	args   []any
+}
 
 // indexedFile is one history's committed index entry. resumeID is its first
 // conversation row, which an append resume extends; zero means none. The
@@ -105,8 +165,11 @@ type historyIndex struct {
 	plans              map[int64]*indexedMatches
 	excluded           map[int64]bool
 	titles             map[int64]titleHits
+	toolHits           map[int64]toolHits
+	families           *historyFamilies
 	queries            *indexQueries
 	seen               map[string]bool
+	sources            []Source
 	sourceFilter       string
 	sourceArgs         []any
 	rebuilt            bool
@@ -166,8 +229,29 @@ func openHistoryIndex(
 }
 
 // openIndexSnapshot opens an existing current index for reading without
-// creating, upgrading, or refreshing it. Anything else is ErrIndexUnavailable.
+// creating, upgrading, or refreshing it, with every history of the sources
+// loaded. Anything else is ErrIndexUnavailable.
 func openIndexSnapshot(
+	ctx context.Context,
+	path string,
+	sources []Source,
+	waiting func(),
+) (*historyIndex, error) {
+	index, err := openIndexReader(ctx, path, sources, waiting)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := index.loadFiles(ctx, historyScope{clause: "", args: nil}, ""); err != nil {
+		return nil, indexUnavailable(errors.Join(err, index.close(ctx)))
+	}
+
+	return index, nil
+}
+
+// openIndexReader opens an existing current index for reading without
+// creating, upgrading, or refreshing it, and without loading its histories.
+func openIndexReader(
 	ctx context.Context,
 	path string,
 	sources []Source,
@@ -212,10 +296,6 @@ func (index *historyIndex) loadCurrentSnapshot(ctx context.Context) error {
 	}
 
 	if err := index.validateSchemaTables(ctx, version); err != nil {
-		return err
-	}
-
-	if err := index.loadFiles(ctx); err != nil {
 		return err
 	}
 
@@ -299,11 +379,12 @@ func newHistoryIndex(
 
 	index := new(historyIndex)
 	index.db = db
-	index.sourceFilter, index.sourceArgs = sourceSQL(sources)
+	index.sources = sources
+	index.sourceFilter, index.sourceArgs = sourceSQL(sources, "f")
 	index.files, index.paths, index.seen = map[string]indexedFile{}, map[string]Source{}, map[string]bool{}
 
 	index.candidates, index.plans, index.excluded = map[int64]bool{}, map[int64]*indexedMatches{}, map[int64]bool{}
-	index.titles = map[int64]titleHits{}
+	index.titles, index.toolHits = map[int64]titleHits{}, map[int64]toolHits{}
 
 	if err = index.connect(ctx, waiting); err != nil {
 		return nil, errors.Join(err, index.close(ctx))
@@ -360,7 +441,7 @@ func (index *historyIndex) loadSnapshot(ctx context.Context, sources []Source) (
 	}()
 
 	// Cached directory stamps and their file lists must describe the same commit.
-	if err := index.loadFiles(ctx); err != nil {
+	if err := index.loadFiles(ctx, historyScope{clause: "", args: nil}, ""); err != nil {
 		return err
 	}
 
@@ -461,12 +542,14 @@ func (index *historyIndex) maintain(ctx context.Context) error {
 		}
 
 		pages := max(1, index.writtenBytes/max(pageSize, 1))
-		if _, err := index.conn.ExecContext(
-			ctx,
-			"INSERT INTO parts_fts(parts_fts, rank) VALUES('merge', ?)",
-			-pages,
-		); err != nil {
-			return index.failure(fmt.Errorf("merge history index: %w", err))
+		for _, table := range []string{"parts_fts", "tool_calls_fts", "titles_fts"} {
+			if _, err := index.conn.ExecContext(
+				ctx,
+				"INSERT INTO "+table+"("+table+", rank) VALUES('merge', ?)",
+				-pages,
+			); err != nil {
+				return index.failure(fmt.Errorf("merge history index: %w", err))
+			}
 		}
 	}
 
@@ -489,10 +572,12 @@ func (index *historyIndex) validateSchemaTables(ctx context.Context, version int
 		return fmt.Errorf("inspect history index tables: %w", err)
 	}
 
-	required := len(indexTables)
-	// Versions before indexVersion lack the directories table.
-	if version < indexVersion {
-		required--
+	required := 0
+
+	for _, table := range indexTables {
+		if table.since <= version {
+			required++
+		}
 	}
 
 	if count < required {
@@ -502,7 +587,7 @@ func (index *historyIndex) validateSchemaTables(ctx context.Context, version int
 	var foreignCount int
 	if err := index.conn.queryRow("SELECT count(*) FROM sqlite_schema WHERE type='table' AND "+
 		"name NOT LIKE 'sqlite_%' AND name NOT IN ("+indexTableList()+") AND name "+
-		"NOT LIKE 'parts_fts_%'").
+		"NOT LIKE 'parts_fts_%' AND name NOT LIKE 'tool_calls_fts_%' AND name NOT LIKE 'titles_fts_%'").
 		Scan(ctx, &foreignCount); err != nil {
 		if isIndexContentFailure(err) {
 			return schemaFailure(err)
@@ -612,11 +697,28 @@ func (index *historyIndex) enableWAL(ctx context.Context) error {
 	return nil
 }
 
-func (index *historyIndex) loadFiles(ctx context.Context) (err error) {
+// loadFiles loads the selected histories that satisfy the optional
+// predicate, read through the files alias f of from, which defaults to the
+// whole table.
+func (index *historyIndex) loadFiles(
+	ctx context.Context,
+	from historyScope,
+	predicate string,
+) (err error) {
+	if from.clause == "" {
+		from.clause = "files f"
+	}
+
+	query := "SELECT f.id,f.harness,f.path,f.stamp,f.issues,f.omitted FROM " + from.clause + " WHERE " +
+		index.sourceFilter
+	if predicate != "" {
+		query += " AND (" + predicate + ")"
+	}
+
 	rows, err := index.conn.QueryContext(
 		ctx,
-		"SELECT id,harness,path,stamp,issues,omitted FROM files f WHERE "+index.sourceFilter,
-		index.sourceArgs...,
+		query,
+		slices.Concat(from.args, index.sourceArgs)...,
 	)
 	if err != nil {
 		if isIndexContentFailure(err) || indexSQLiteCode(err) == sqlite3.SQLITE_ERROR {
@@ -919,9 +1021,10 @@ func directorySQL(dirs []string) (string, []any) {
 }
 
 // sourceSQL restricts both cached file metadata and candidate conversations to
-// the selected native sources. Nil is reserved for internal unscoped index use;
-// an empty selection must not load or clean up unrelated histories.
-func sourceSQL(sources []Source) (string, []any) {
+// the selected native sources, reading histories through the files alias. Nil
+// is reserved for internal unscoped index use; an empty selection must not load
+// or clean up unrelated histories.
+func sourceSQL(sources []Source, alias string) (string, []any) {
 	if sources == nil {
 		return "1", nil
 	}
@@ -937,7 +1040,10 @@ func sourceSQL(sources []Source) (string, []any) {
 	for _, source := range sources {
 		prefix, upper := subtreeBounds(source.Path)
 
-		filters = append(filters, "(f.harness=? AND (f.path=? OR (f.path>=? AND f.path<?)))")
+		filters = append(
+			filters,
+			"("+alias+".harness=? AND ("+alias+".path=? OR ("+alias+".path>=? AND "+alias+".path<?)))",
+		)
 		args = append(args, source.Harness, source.Path, prefix, upper)
 	}
 
@@ -952,11 +1058,13 @@ func dropTablesSQL() string {
 	var statements strings.Builder
 
 	statements.WriteString(
-		"DROP TRIGGER IF EXISTS parts_insert;\nDROP TRIGGER IF EXISTS parts_delete;\n",
+		"DROP TRIGGER IF EXISTS parts_insert;\nDROP TRIGGER IF EXISTS parts_delete;\n" +
+			"DROP TRIGGER IF EXISTS tool_calls_delete;\nDROP TRIGGER IF EXISTS conversations_title_delete;\n" +
+			"DROP TRIGGER IF EXISTS conversations_title_update;\n",
 	)
 
 	for _, table := range slices.Backward(indexTables) {
-		statements.WriteString("DROP TABLE IF EXISTS " + table + ";\n")
+		statements.WriteString("DROP TABLE IF EXISTS " + table.name + ";\n")
 	}
 
 	return statements.String()
@@ -965,7 +1073,7 @@ func dropTablesSQL() string {
 func indexTableList() string {
 	quoted := make([]string, len(indexTables))
 	for i, table := range indexTables {
-		quoted[i] = "'" + table + "'"
+		quoted[i] = "'" + table.name + "'"
 	}
 
 	return strings.Join(quoted, ",")

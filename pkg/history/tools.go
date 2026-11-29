@@ -13,11 +13,16 @@ func scanToolsFiles(
 	files []historyFile,
 	status *SourceStatus,
 ) {
+	// The metadata pass finds every history a selected conversation lives in;
+	// grouping happens once the histories themselves are scanned.
+	filter := s.query.Filter
+	filter.GroupSubagents = false
+
 	metadata := new(search)
 	metadata.scanEnvironment = s.scanEnvironment
 	metadata.queryPlan = queryPlan{
 		mode:      scanModeList,
-		query:     (ListQuery{Filter: s.query.Filter, Sort: "", Limit: 0}).searchQuery(),
+		query:     (ListQuery{Filter: filter, Sort: "", Limit: 0}).searchQuery(),
 		terms:     nil,
 		exclude:   nil,
 		prefilter: nil,
