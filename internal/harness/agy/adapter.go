@@ -412,3 +412,63 @@ func (agyHarness) ObservableProcess(process processinfo.Process) bool {
 
 	return true
 }
+
+func (agyHarness) ProcessSessionIdentity(
+	process processinfo.Process,
+) (registry.ObservationIdentity, bool) {
+	sessionID := agyProcessSessionID(process.Args)
+	if sessionID == "" {
+		return registry.ObservationIdentity{}, false
+	}
+
+	return registry.ObservationIdentity{
+		SessionID:   sessionID,
+		SessionPath: "",
+		CWD:         process.CWD,
+		Attributes:  nil,
+	}, true
+}
+
+func agyProcessSessionID(args []string) string {
+	if len(args) <= 1 {
+		return ""
+	}
+
+	sessionID := ""
+
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+
+		flag, value, assigned := strings.Cut(arg, "=")
+		if !isAgyConversationFlag(flag) {
+			continue
+		}
+
+		if !assigned {
+			if i+1 >= len(args) || strings.HasPrefix(args[i+1], "-") {
+				continue
+			}
+
+			i++
+			value = args[i]
+		}
+
+		if trimmed := strings.TrimSpace(value); trimmed != "" {
+			sessionID = trimmed
+		}
+	}
+
+	return sessionID
+}
+
+func isAgyConversationFlag(flag string) bool {
+	switch flag {
+	case "--conversation", "-conversation", "--resume", "-resume", "-r":
+		return true
+	default:
+		return false
+	}
+}

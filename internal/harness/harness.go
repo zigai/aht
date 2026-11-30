@@ -164,6 +164,12 @@ type ProcessFilter interface {
 	ObservableProcess(process processinfo.Process) bool
 }
 
+// ProcessSessionIdentifier extracts an explicit session identity from a live
+// process's command line when no native report or catalog has identified it yet.
+type ProcessSessionIdentifier interface {
+	ProcessSessionIdentity(process processinfo.Process) (registry.ObservationIdentity, bool)
+}
+
 type BaseAdapter struct {
 	definition Definition
 }

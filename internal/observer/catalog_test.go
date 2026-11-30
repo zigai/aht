@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -519,5 +520,110 @@ func TestObserverAppliesNativeCatalogActivityEachCycle(t *testing.T) {
 
 	if sessions[0].Activity() == nil || *sessions[0].Activity() != registry.ActivityRunning {
 		t.Fatalf("second catalog state = %#v", sessions[0])
+	}
+}
+
+func TestProcessSessionIdentityIdentifiesAndYieldsToNativeHook(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 10, 10, 12, 0, 0, 0, time.UTC)
+	store := registry.NewJournal(filepath.Join(t.TempDir(), "sessions.json"), adapters.Rules{})
+
+	process := processinfo.Process{
+		PID:            77,
+		PPID:           1,
+		ProcessGroupID: 77,
+		Foreground:     true,
+		StartIdentity:  "boot:77",
+		Executable:     "/home/user/.local/bin/agy",
+		Args:           []string{"/home/user/.local/bin/agy", "--conversation", "conv-from-argv"},
+		CWD:            "/work",
+	}
+
+	// Seed a provisional sighting for the same PID to prove live upgrade works too.
+	if _, err := store.Observe(t.Context(), registry.Observation{
+		Harness: "agy",
+		At:      at.Add(-time.Second),
+		Evidence: &registry.Sighting{
+			Process: registry.ProcessIdentity{
+				PID:            process.PID,
+				PPID:           process.PPID,
+				ProcessGroupID: process.ProcessGroupID,
+				Foreground:     true,
+				StartIdentity:  process.StartIdentity,
+				Executable:     process.Executable,
+				CWD:            process.CWD,
+			},
+			Present: true,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	watcher := New(Options{
+		Store: store,
+		Now:   func() time.Time { return at },
+		ProcessList: func(context.Context) ([]processinfo.Process, error) {
+			return []processinfo.Process{process}, nil
+		},
+		PaneList:    func(context.Context) ([]mux.Pane, error) { return nil, nil },
+		CatalogList: func(context.Context) ([]CatalogEntry, error) { return nil, nil },
+	})
+	if _, err := watcher.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions, err := store.List(t.Context(), registry.Filter{})
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions after process-arg identification = %#v, err = %v", sessions, err)
+	}
+
+	if sessions[0].IdentityState != registry.IdentityIdentified ||
+		sessions[0].SessionID != "conv-from-argv" ||
+		!slices.Equal(
+			sessions[0].ResumeCommand,
+			[]string{"agy", "--conversation", "conv-from-argv"},
+		) {
+		t.Fatalf("identified session = %#v", sessions[0])
+	}
+
+	// If the user switches conversations inside the same process, a native report
+	// replaces the session and subsequent observer cycles must not revert it to argv.
+	at = at.Add(time.Second)
+	if _, err := store.Observe(t.Context(), registry.Observation{
+		Harness: "agy",
+		At:      at,
+		Subject: registry.ObservationIdentity{SessionID: "conv-from-native", CWD: "/work"},
+		Evidence: &registry.Report{
+			Event: "PreInvocation",
+			Process: &registry.ProcessIdentity{
+				PID:            process.PID,
+				PPID:           process.PPID,
+				ProcessGroupID: process.ProcessGroupID,
+				Foreground:     true,
+				StartIdentity:  process.StartIdentity,
+				Executable:     process.Executable,
+				CWD:            process.CWD,
+			},
+			Activity: new(registry.ActivityRunning),
+			Claim:    new(registry.PresenceLive),
+			Listing: &registry.Listing{
+				ResumeCommand: []string{"agy", "--conversation", "conv-from-native"},
+				CWD:           "/work",
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	at = at.Add(time.Second)
+
+	if _, err := watcher.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	live, err := store.List(t.Context(), registry.Filter{Presence: registry.PresenceLive})
+	if err != nil || len(live) != 1 || live[0].SessionID != "conv-from-native" {
+		t.Fatalf("live sessions after native switch = %#v, err = %v", live, err)
 	}
 }

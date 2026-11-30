@@ -10,6 +10,7 @@ import (
 	"github.com/zigai/aht/v2/internal/harness"
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/internal/harness/agy"
+	"github.com/zigai/aht/v2/internal/processinfo"
 	"github.com/zigai/aht/v2/internal/testharness"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
@@ -615,5 +616,105 @@ func TestHandledHookEventsAreInstalled(t *testing.T) {
 
 	if unhandled.ReportOK {
 		t.Fatalf("HandleHook(unregistered) unexpectedly reported: %#v", unhandled.Report)
+	}
+}
+
+func TestProcessSessionIdentity(t *testing.T) {
+	t.Parallel()
+
+	adapter := agy.New()
+
+	tests := []struct {
+		name   string
+		args   []string
+		cwd    string
+		wantID string
+		wantOK bool
+	}{
+		{
+			name: "space-separated conversation flag",
+			args: []string{
+				"/home/user/.local/bin/agy",
+				"--conversation",
+				"a7274e37-e79f-4b26-bf85-3a9c86c19e21",
+			},
+			cwd:    "/repo",
+			wantID: "a7274e37-e79f-4b26-bf85-3a9c86c19e21",
+			wantOK: true,
+		},
+		{
+			name:   "assigned conversation flag",
+			args:   []string{"agy", "--conversation=10e97d2d-7e31-41ae-9d6c-1298449a0a2f"},
+			cwd:    "/repo",
+			wantID: "10e97d2d-7e31-41ae-9d6c-1298449a0a2f",
+			wantOK: true,
+		},
+		{
+			name:   "resume and short alias last flag wins",
+			args:   []string{"agy", "--resume", "first-id", "-r", "second-id"},
+			cwd:    "/repo",
+			wantID: "second-id",
+			wantOK: true,
+		},
+		{
+			name:   "stops at double dash",
+			args:   []string{"agy", "--", "--conversation", "ignored"},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name:   "missing flag value before next flag",
+			args:   []string{"agy", "--conversation", "--model", "gemini"},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name:   "bare agy has no session id",
+			args:   []string{"agy"},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := adapter.ProcessSessionIdentity(processinfo.Process{
+				Executable: "/home/user/.local/bin/agy",
+				Args:       test.args,
+				CWD:        test.cwd,
+			})
+			if ok != test.wantOK {
+				t.Fatalf(
+					"ProcessSessionIdentity(%v) ok = %t, want %t (got %#v)",
+					test.args,
+					ok,
+					test.wantOK,
+					got,
+				)
+			}
+
+			if got.SessionID != test.wantID {
+				t.Fatalf(
+					"ProcessSessionIdentity(%v).SessionID = %q, want %q",
+					test.args,
+					got.SessionID,
+					test.wantID,
+				)
+			}
+
+			if ok && got.CWD != test.cwd {
+				t.Fatalf(
+					"ProcessSessionIdentity(%v).CWD = %q, want %q",
+					test.args,
+					got.CWD,
+					test.cwd,
+				)
+			}
+		})
 	}
 }

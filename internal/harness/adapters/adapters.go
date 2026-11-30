@@ -32,6 +32,7 @@ import (
 	"github.com/zigai/aht/v2/internal/harness/pi"
 	"github.com/zigai/aht/v2/internal/harness/prime"
 	"github.com/zigai/aht/v2/internal/harness/qwen"
+	"github.com/zigai/aht/v2/internal/processinfo"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
@@ -147,6 +148,23 @@ func ProcessFilterFor(harnessID registry.Harness) (harness.ProcessFilter, bool) 
 	filter, ok := adapter.(harness.ProcessFilter)
 
 	return filter, ok
+}
+
+func ProcessSessionIdentity(
+	harnessID registry.Harness,
+	process processinfo.Process,
+) (registry.ObservationIdentity, bool) {
+	adapter, ok := Find(harnessID)
+	if !ok {
+		return registry.ObservationIdentity{}, false
+	}
+
+	identifier, ok := adapter.(harness.ProcessSessionIdentifier)
+	if !ok {
+		return registry.ObservationIdentity{}, false
+	}
+
+	return identifier.ProcessSessionIdentity(process)
 }
 
 // IntegrationVersionFor returns the generated-artifact version of a harness,

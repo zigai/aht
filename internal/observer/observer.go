@@ -526,6 +526,13 @@ func (o *Observer) runCycle(ctx context.Context) (Result, error) {
 	harnessByPID := resolveHarnesses(processes)
 	pruneNestedHarnesses(processes, tree, harnessByPID, knownSessions)
 	normalizeHarnessForeground(processes, tree, harnessByPID)
+	catalogEntries, catalogByPID = augmentProcessCatalogEntries(
+		processes,
+		harnessByPID,
+		knownSessions,
+		catalogEntries,
+		catalogByPID,
+	)
 
 	candidates := o.holdUnconfirmedProcesses(
 		knownSessions,
@@ -919,6 +926,62 @@ func claimCurrentCatalogEntries(
 		}
 
 		catalogByPID[entry.ProcessPID] = entry
+	}
+
+	return entries, catalogByPID
+}
+
+func augmentProcessCatalogEntries(
+	processes []processinfo.Process,
+	harnessByPID map[int]registry.Harness,
+	knownSessions []registry.Session,
+	entries []CatalogEntry,
+	catalogByPID map[int]CatalogEntry,
+) ([]CatalogEntry, map[int]CatalogEntry) {
+	for _, process := range processes {
+		harnessID, ok := harnessByPID[process.PID]
+		if !ok {
+			continue
+		}
+
+		if _, exists := catalogByPID[process.PID]; exists {
+			continue
+		}
+
+		if reportedSessionOwns(knownSessions, harnessID, process) {
+			continue
+		}
+
+		identity, ok := adapters.ProcessSessionIdentity(harnessID, process)
+		if !ok || (identity.SessionID == "" && identity.SessionPath == "") {
+			continue
+		}
+
+		entry := CatalogEntry{
+			Harness:     harnessID,
+			SessionID:   identity.SessionID,
+			SessionPath: identity.SessionPath,
+			ResumeCommand: adapters.ResumeCommandFor(
+				harnessID,
+				identity.SessionID,
+				identity.SessionPath,
+			),
+			CWD:         cmp.Or(identity.CWD, process.CWD),
+			ProjectRoot: "",
+			ProcessPID:  process.PID,
+			Current:     true,
+			Activity:    "",
+			Attributes:  identity.Attributes,
+			Title:       "",
+			Reporter: registry.Reporter{
+				Sequence:     nil,
+				Integration:  "",
+				Version:      0,
+				MultiSession: false,
+			},
+		}
+		entries = append(entries, entry)
+		catalogByPID[process.PID] = entry
 	}
 
 	return entries, catalogByPID
