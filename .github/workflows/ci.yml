@@ -88,6 +88,11 @@ jobs:
       - name: Lint
         run: just lint
 
+      - name: Lint (darwin)
+        env:
+          GOOS: darwin
+        run: just lint
+
       - name: Compatibility helper tests
         run: just compatibility-tests
 
@@ -150,8 +155,10 @@ jobs:
         run: just integration
 
   verify-darwin:
+    needs:
+      - build-snapshot
     runs-on: macos-15
-    # Cold SDK builds plus race/integration tests need more than ten minutes.
+    # Cold SDK builds plus tests and native artifact validation need more than ten minutes.
     timeout-minutes: 20
     steps:
       - name: Checkout
@@ -170,25 +177,44 @@ jobs:
       - name: Set up Just
         uses: extractions/setup-just@v4
 
-      - name: Set up pinned linter
-        uses: ./.github/actions/setup-lint
-
       - name: Install shell and system tools
         run: |
           brew install tmux bash coreutils util-linux
           printf '%s\n' "$(brew --prefix bash)/bin" "$(brew --prefix coreutils)/libexec/gnubin" "$(brew --prefix util-linux)/bin" >> "$GITHUB_PATH"
 
-      - name: Lint
-        run: just lint
+      - name: Unit tests
+        run: go test -shuffle=on ./...
 
-      - name: Race tests
-        run: just race
+      # Linux runs full race tests; macOS focuses the race detector on darwin/OS packages.
+      - name: Darwin race tests
+        run: go test -race -shuffle=on ./internal/processinfo ./internal/service ./internal/observer ./internal/cli ./internal/harness/claude ./pkg/tmux ./pkg/fakeprovider/launch
 
       - name: Integration tests
         run: just integration
 
-      - name: Source consistency
-        run: just source-checks
+      - name: Download snapshot
+        uses: actions/download-artifact@v8
+        with:
+          name: snapshot-${{ github.sha }}
+          path: dist
+
+      - name: Validate native artifact
+        id: validate-artifact
+        uses: ./.github/actions/validate-artifact
+        with:
+          target: darwin-arm64
+
+      - name: Upload failed validation evidence
+        if: failure() && steps.validate-artifact.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: snapshot-validation-darwin-arm64-${{ github.sha }}
+          path: |
+            dist/artifacts.json
+            dist/metadata.json
+            dist/checksums.txt
+            artifact-validation.log
+          retention-days: 14
 
   build-snapshot:
     runs-on: ubuntu-24.04
@@ -226,18 +252,10 @@ jobs:
           retention-days: 14
 
   native-artifact-validation:
-    name: native-artifact-validation (${{ matrix.target }})
+    name: native-artifact-validation (linux-amd64)
     needs:
       - build-snapshot
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: linux-amd64
-            runner: ubuntu-24.04
-          - target: darwin-arm64
-            runner: macos-15
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -258,19 +276,18 @@ jobs:
           path: dist
 
       - name: Install package inspectors
-        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install --yes dpkg rpm
 
       - name: Validate native artifact
         uses: ./.github/actions/validate-artifact
         with:
-          target: ${{ matrix.target }}
+          target: linux-amd64
 
       - name: Upload failed validation evidence
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: snapshot-validation-${{ matrix.target }}-${{ github.sha }}
+          name: snapshot-validation-linux-amd64-${{ github.sha }}
           path: |
             dist/artifacts.json
             dist/metadata.json
