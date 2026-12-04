@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -20,7 +21,10 @@ const (
 	procRoot  = "/proc"
 	maxUint32 = int(^uint32(0))
 
-	processFileBufferSize = 4096
+	processFileBufferSize      = 4096
+	maxPooledProcessBufBytes   = 64 << 10
+	decimalBase                = 10
+	initialProcessSliceDivisor = 2
 )
 
 var (
@@ -34,11 +38,33 @@ var (
 	errInvalidProcessGroupID   = errors.New("invalid process group id")
 	errInvalidForegroundGroup  = errors.New("invalid foreground process group id")
 	errInvalidProcessStartTime = errors.New("invalid process start time")
+
+	devTTYPrefix = []byte("/dev/tty")
+	devPTSPrefix = []byte("/dev/pts/")
+
+	bootIdentityMu    sync.Mutex
+	cachedBootID      string
+	processReaderPool = sync.Pool{
+		New: func() any {
+			return &linuxProcessReader{
+				file: make([]byte, 0, processFileBufferSize),
+				link: make([]byte, processFileBufferSize),
+			}
+		},
+	}
 )
 
 type linuxProcessReader struct {
 	file []byte
 	link []byte
+}
+
+type linuxStatFields struct {
+	state  []byte
+	ppid   []byte
+	pgrp   []byte
+	ttpgid []byte
+	start  []byte
 }
 
 // List returns a complete best-effort snapshot of processes owned by the
@@ -62,7 +88,13 @@ func ListWithEnv(
 		return nil, err
 	}
 
-	entries, err := os.ReadDir(procRoot)
+	procDir, err := os.Open(procRoot)
+	if err != nil {
+		return nil, classifyProcessError(procRoot, err)
+	}
+	defer func() { _ = procDir.Close() }()
+
+	names, err := procDir.Readdirnames(-1)
 	if err != nil {
 		return nil, classifyProcessError(procRoot, err)
 	}
@@ -74,7 +106,7 @@ func ListWithEnv(
 
 	uid := uint32(euid)
 
-	return listLinuxProcessEntries(ctx, entries, boot, uid, envKeys, includeEnv)
+	return listLinuxProcessNames(ctx, int(procDir.Fd()), names, boot, uid, envKeys, includeEnv)
 }
 
 // Lookup returns the current-user process identified by pid. A false found
@@ -110,7 +142,8 @@ func Lookup(ctx context.Context, pid int) (Process, bool, error) {
 		return zero, false, nil
 	}
 
-	var reader linuxProcessReader
+	reader := borrowLinuxProcessReader()
+	defer releaseLinuxProcessReader(reader)
 
 	process, err := reader.read(dir, pid, boot, nil, nil)
 	if err != nil {
@@ -156,6 +189,15 @@ func CommandName(ctx context.Context, pid int) (string, error) {
 }
 
 func linuxBootIdentity() (string, error) {
+	bootIdentityMu.Lock()
+	if cachedBootID != "" {
+		boot := cachedBootID
+		bootIdentityMu.Unlock()
+
+		return boot, nil
+	}
+	bootIdentityMu.Unlock()
+
 	path := filepath.Join(procRoot, "sys", "kernel", "random", "boot_id")
 
 	bootID, err := os.ReadFile(path)
@@ -167,6 +209,10 @@ func linuxBootIdentity() (string, error) {
 	if boot == "" {
 		return "", &TableError{Path: path, Err: errEmptyBootIdentity}
 	}
+
+	bootIdentityMu.Lock()
+	cachedBootID = boot
+	bootIdentityMu.Unlock()
 
 	return boot, nil
 }
@@ -188,11 +234,29 @@ func (r *linuxProcessReader) read(
 		return Process{}, fmt.Errorf("%d: %w", euid, errInvalidEffectiveUserID)
 	}
 
-	return r.readEntry(dir, pid, boot, &before, uint32(euid), envKeys, includeEnv)
+	dirFD, err := openLinuxProcessDir(unix.AT_FDCWD, dir)
+	if err != nil {
+		return Process{}, classifyProcessError(dir, err)
+	}
+	defer func() { _ = unix.Close(dirFD) }()
+
+	return r.readEntryAt(
+		unix.AT_FDCWD,
+		dir,
+		dirFD,
+		pid,
+		boot,
+		&before,
+		uint32(euid),
+		envKeys,
+		includeEnv,
+	)
 }
 
-func (r *linuxProcessReader) readEntry(
-	dir string,
+func (r *linuxProcessReader) readEntryAt(
+	parentFD int,
+	entryName string,
+	dirFD int,
 	pid int,
 	boot string,
 	before *unix.Stat_t,
@@ -200,46 +264,51 @@ func (r *linuxProcessReader) readEntry(
 	envKeys []string,
 	includeEnv func(Process) bool,
 ) (Process, error) {
-	statPath := dir + "/stat"
-
-	data, err := r.readFile(statPath)
+	data, err := r.readFileAt(dirFD, "stat")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Process{}, fmt.Errorf("read process stat: %w", err)
 		}
 
-		return Process{}, classifyProcessError(statPath, err)
+		return Process{}, classifyProcessError(entryName+"/stat", err)
 	}
 
-	info, err := parseLinuxStat(string(data))
+	info, err := parseLinuxStatBytes(data)
 	if err != nil {
-		return Process{}, &TableError{Path: statPath, Err: err}
+		return Process{}, &TableError{Path: entryName + "/stat", Err: err}
 	}
 
 	info.PID = pid
 	info.StartIdentity = boot + ":" + info.StartIdentity
-	info.Executable = r.readLink(dir + "/exe")
+	info.Executable = r.readLinkAt(dirFD, "exe")
 
-	info.CWD = r.readLink(dir + "/cwd")
-	if tty := r.readLink(dir + "/fd/0"); isLinuxTTY(tty) {
-		info.TTY = tty
+	if tty := r.readLinkAtBytes(dirFD, "fd/0"); isLinuxTTYBytes(tty) {
+		info.TTY = string(tty)
 	}
 
-	if args, err := r.readFile(dir + "/cmdline"); err == nil {
+	if args, err := r.readFileAt(dirFD, "cmdline"); err == nil {
 		info.Args = splitLinuxArgs(args)
 	}
 
-	if len(envKeys) > 0 && (includeEnv == nil || includeEnv(info)) {
-		info.Env = r.readEnvironment(dir+"/environ", envKeys)
+	wantDetail := includeEnv == nil || includeEnv(info)
+	if wantDetail {
+		info.CWD = r.readLinkAt(dirFD, "cwd")
+		if len(envKeys) > 0 {
+			info.Env = r.readEnvironmentAt(dirFD, "environ", envKeys)
+		}
 	}
 
 	var after unix.Stat_t
-	if err := statLinuxProcess(dir, &after); err != nil {
-		return Process{}, classifyProcessError(dir, err)
+	if err := fstatatLinuxProcess(parentFD, entryName, &after); err != nil {
+		return Process{}, classifyProcessError(entryName, err)
 	}
 
 	if !sameOwnedLinuxProcess(before, &after, uid) {
-		return Process{}, fmt.Errorf("process identity changed at %s: %w", dir, os.ErrNotExist)
+		return Process{}, fmt.Errorf(
+			"process identity changed at %s: %w",
+			entryName,
+			os.ErrNotExist,
+		)
 	}
 
 	return info, nil
@@ -250,20 +319,45 @@ func sameOwnedLinuxProcess(before *unix.Stat_t, after *unix.Stat_t, uid uint32) 
 }
 
 func statLinuxProcess(dir string, stat *unix.Stat_t) error {
+	return fstatatLinuxProcess(unix.AT_FDCWD, dir, stat)
+}
+
+func fstatatLinuxProcess(dirFD int, name string, stat *unix.Stat_t) error {
 	for {
-		err := unix.Stat(dir, stat)
+		err := unix.Fstatat(dirFD, name, stat, 0)
 		if err == nil {
 			return nil
 		}
 
 		if !errors.Is(err, unix.EINTR) {
-			return &os.PathError{Op: "stat", Path: dir, Err: err}
+			return &os.PathError{Op: "stat", Path: name, Err: err}
+		}
+	}
+}
+
+func openLinuxProcessDir(dirFD int, name string) (int, error) {
+	for {
+		fd, err := unix.Openat(dirFD, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+		if err == nil {
+			return fd, nil
+		}
+
+		if !errors.Is(err, unix.EINTR) {
+			return -1, &os.PathError{Op: "open", Path: name, Err: err}
 		}
 	}
 }
 
 func (r *linuxProcessReader) readEnvironment(path string, keys []string) map[string]string {
-	data, err := r.readFile(path)
+	return r.readEnvironmentAt(unix.AT_FDCWD, path, keys)
+}
+
+func (r *linuxProcessReader) readEnvironmentAt(
+	dirFD int,
+	name string,
+	keys []string,
+) map[string]string {
+	data, err := r.readFileAt(dirFD, name)
 	if err != nil {
 		return nil
 	}
@@ -271,8 +365,8 @@ func (r *linuxProcessReader) readEnvironment(path string, keys []string) map[str
 	return parseEnvironment(data, keys)
 }
 
-func (r *linuxProcessReader) readFile(path string) ([]byte, error) {
-	fd, err := openLinuxProcessFile(path)
+func (r *linuxProcessReader) readFileAt(dirFD int, name string) ([]byte, error) {
+	fd, err := openLinuxProcessFileAt(dirFD, name)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +391,7 @@ func (r *linuxProcessReader) readFile(path string) ([]byte, error) {
 		}
 
 		if readErr != nil {
-			return nil, &os.PathError{Op: "read", Path: path, Err: readErr}
+			return nil, &os.PathError{Op: "read", Path: name, Err: readErr}
 		}
 
 		if n <= 0 {
@@ -313,45 +407,79 @@ func (r *linuxProcessReader) readFile(path string) ([]byte, error) {
 	return data, nil
 }
 
-func openLinuxProcessFile(path string) (int, error) {
+func openLinuxProcessFileAt(dirFD int, name string) (int, error) {
 	for {
-		fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
+		fd, err := unix.Openat(dirFD, name, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 		if err == nil {
 			return fd, nil
 		}
 
 		if !errors.Is(err, unix.EINTR) {
-			return -1, &os.PathError{Op: "open", Path: path, Err: err}
+			return -1, &os.PathError{Op: "open", Path: name, Err: err}
 		}
 	}
 }
 
-func (r *linuxProcessReader) readLink(path string) string {
+func (r *linuxProcessReader) readLinkAtBytes(dirFD int, name string) []byte {
 	if r.link == nil {
 		r.link = make([]byte, processFileBufferSize)
 	}
 
 	for {
-		n, err := unix.Readlink(path, r.link)
+		n, err := unix.Readlinkat(dirFD, name, r.link)
 		if errors.Is(err, unix.EINTR) {
 			continue
 		}
 
 		if err != nil || n < 0 {
-			return ""
+			return nil
 		}
 
 		if n < len(r.link) {
-			return string(r.link[:n])
+			return r.link[:n]
 		}
 
 		r.link = make([]byte, len(r.link)+processFileBufferSize)
 	}
 }
 
-func isLinuxTTY(path string) bool {
-	return path == "/dev/tty" || strings.HasPrefix(path, "/dev/pts/") ||
-		strings.HasPrefix(path, "/dev/tty")
+func (r *linuxProcessReader) readLinkAt(dirFD int, name string) string {
+	data := r.readLinkAtBytes(dirFD, name)
+	if len(data) == 0 {
+		return ""
+	}
+
+	return string(data)
+}
+
+func borrowLinuxProcessReader() *linuxProcessReader {
+	reader, ok := processReaderPool.Get().(*linuxProcessReader)
+	if !ok {
+		return &linuxProcessReader{
+			file: make([]byte, 0, processFileBufferSize),
+			link: make([]byte, processFileBufferSize),
+		}
+	}
+
+	return reader
+}
+
+func releaseLinuxProcessReader(reader *linuxProcessReader) {
+	if cap(reader.file) > maxPooledProcessBufBytes {
+		reader.file = nil
+	} else {
+		reader.file = reader.file[:0]
+	}
+
+	if cap(reader.link) > maxPooledProcessBufBytes {
+		reader.link = nil
+	}
+
+	processReaderPool.Put(reader)
+}
+
+func isLinuxTTYBytes(path []byte) bool {
+	return bytes.HasPrefix(path, devPTSPrefix) || bytes.HasPrefix(path, devTTYPrefix)
 }
 
 func splitLinuxArgs(data []byte) []string {
@@ -361,69 +489,154 @@ func splitLinuxArgs(data []byte) []string {
 		return nil
 	}
 
+	if bytes.IndexByte(trimmed, 0) < 0 {
+		return []string{string(trimmed)}
+	}
+
 	return strings.Split(string(trimmed), "\x00")
 }
 
-func listLinuxProcessEntries(
+func parsePositivePID(name string) (int, bool) {
+	if len(name) == 0 {
+		return 0, false
+	}
+
+	pid := 0
+
+	for i := range len(name) {
+		c := name[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+
+		pid = pid*decimalBase + int(c-'0')
+	}
+
+	return pid, pid > 0
+}
+
+func listLinuxProcessNames(
 	ctx context.Context,
-	entries []os.DirEntry,
+	procFD int,
+	names []string,
 	boot string,
 	uid uint32,
 	envKeys []string,
 	includeEnv func(Process) bool,
 ) ([]Process, error) {
-	processes := make([]Process, 0, len(entries))
+	processes := make([]Process, 0, len(names)/initialProcessSliceDivisor)
 
-	var reader linuxProcessReader
+	reader := borrowLinuxProcessReader()
+	defer releaseLinuxProcessReader(reader)
 
-	for _, entry := range entries {
+	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("process listing context: %w", err)
 		}
 
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid <= 0 || !entry.IsDir() {
-			continue
-		}
-
-		dir := procRoot + "/" + entry.Name()
-
-		var before unix.Stat_t
-		if err := statLinuxProcess(dir, &before); err != nil {
-			if isLinuxNotExist(err) {
-				continue
-			}
-
-			return nil, classifyProcessError(dir, err)
-		}
-
-		if before.Uid != uid {
-			continue
-		}
-
-		process, err := reader.readEntry(dir, pid, boot, &before, uid, envKeys, includeEnv)
+		process, ok, err := readLinuxProcessByName(
+			reader,
+			procFD,
+			name,
+			boot,
+			uid,
+			envKeys,
+			includeEnv,
+		)
 		if err != nil {
-			if isLinuxProcessExited(dir, pid, err) {
-				continue
-			}
-
 			return nil, err
 		}
 
-		processes = append(processes, process)
+		if ok {
+			processes = append(processes, process)
+		}
 	}
 
 	return processes, nil
 }
 
-func parseLinuxStat(stat string) (Process, error) {
-	pid, name, tail, err := parseLinuxStatHeader(stat)
-	if err != nil {
-		return Process{}, err
+func readLinuxProcessByName(
+	reader *linuxProcessReader,
+	procFD int,
+	name string,
+	boot string,
+	uid uint32,
+	envKeys []string,
+	includeEnv func(Process) bool,
+) (Process, bool, error) {
+	pid, ok := parsePositivePID(name)
+	if !ok {
+		return Process{}, false, nil
 	}
 
-	fields := strings.Fields(tail)
+	var before unix.Stat_t
+	if err := fstatatLinuxProcess(procFD, name, &before); err != nil {
+		if isLinuxNotExist(err) {
+			return Process{}, false, nil
+		}
 
+		return Process{}, false, classifyProcessError(procRoot+"/"+name, err)
+	}
+
+	if before.Uid != uid || before.Mode&unix.S_IFMT != unix.S_IFDIR {
+		return Process{}, false, nil
+	}
+
+	dirFD, err := openLinuxProcessDir(procFD, name)
+	if err != nil {
+		if isLinuxNotExist(err) {
+			return Process{}, false, nil
+		}
+
+		return Process{}, false, classifyProcessError(procRoot+"/"+name, err)
+	}
+
+	process, err := reader.readEntryAt(
+		procFD,
+		name,
+		dirFD,
+		pid,
+		boot,
+		&before,
+		uid,
+		envKeys,
+		includeEnv,
+	)
+	_ = unix.Close(dirFD)
+
+	if err != nil {
+		if isLinuxProcessExited(procRoot+"/"+name, pid, err) {
+			return Process{}, false, nil
+		}
+
+		return Process{}, false, err
+	}
+
+	return process, true, nil
+}
+
+func parseLinuxStat(stat string) (Process, error) {
+	return parseLinuxStatBytes([]byte(stat))
+}
+
+func nextASCIIField(data []byte, pos int) ([]byte, int, bool) {
+	for pos < len(data) && isASCIIWhitespace(data[pos]) {
+		pos++
+	}
+
+	if pos >= len(data) {
+		return nil, pos, false
+	}
+
+	start := pos
+	for pos < len(data) && !isASCIIWhitespace(data[pos]) {
+		pos++
+	}
+
+	return data[start:pos], pos, true
+}
+
+func scanLinuxStatFields(tail []byte) (linuxStatFields, bool) {
 	const (
 		stateIndex  = 0
 		ppidIndex   = 1
@@ -431,40 +644,76 @@ func parseLinuxStat(stat string) (Process, error) {
 		ttpgidIndex = 5
 		startIndex  = 19
 	)
-	if len(fields) <= startIndex {
+
+	var fields linuxStatFields
+
+	fieldIdx := 0
+	for pos := 0; fieldIdx <= startIndex; fieldIdx++ {
+		field, next, ok := nextASCIIField(tail, pos)
+		if !ok {
+			return fields, false
+		}
+
+		pos = next
+
+		switch fieldIdx {
+		case stateIndex:
+			fields.state = field
+		case ppidIndex:
+			fields.ppid = field
+		case pgrpIndex:
+			fields.pgrp = field
+		case ttpgidIndex:
+			fields.ttpgid = field
+		case startIndex:
+			fields.start = field
+		}
+	}
+
+	return fields, true
+}
+
+func parseLinuxStatBytes(stat []byte) (Process, error) {
+	pid, name, tail, err := parseLinuxStatHeaderBytes(stat)
+	if err != nil {
+		return Process{}, err
+	}
+
+	fields, ok := scanLinuxStatFields(tail)
+	if !ok {
 		return Process{}, errTruncatedStatRecord
 	}
 
-	if len(fields[stateIndex]) != 1 {
+	if len(fields.state) != 1 {
 		return Process{}, errInvalidProcessState
 	}
 
-	ppid, err := strconv.Atoi(fields[ppidIndex])
-	if err != nil || ppid < 0 {
+	ppid, err := parseNonNegativeIntBytes(fields.ppid)
+	if err != nil {
 		return Process{}, errInvalidParentProcessID
 	}
 
-	pgrp, err := strconv.Atoi(fields[pgrpIndex])
-	if err != nil || pgrp < 0 {
+	pgrp, err := parseNonNegativeIntBytes(fields.pgrp)
+	if err != nil {
 		return Process{}, errInvalidProcessGroupID
 	}
 
-	ttpgid, err := strconv.Atoi(fields[ttpgidIndex])
+	ttpgid, err := parseSignedIntBytes(fields.ttpgid)
 	if err != nil || ttpgid < -1 {
 		return Process{}, errInvalidForegroundGroup
 	}
 
-	if _, err := strconv.ParseUint(fields[startIndex], 10, 64); err != nil {
+	if _, err := parseUint64Bytes(fields.start); err != nil {
 		return Process{}, errInvalidProcessStartTime
 	}
 
 	return Process{
 		PID:            pid,
-		Name:           name,
+		Name:           string(name),
 		PPID:           ppid,
 		ProcessGroupID: pgrp,
 		Foreground:     ttpgid > 0 && pgrp == ttpgid,
-		StartIdentity:  fields[startIndex],
+		StartIdentity:  string(fields.start),
 		Executable:     "",
 		CWD:            "",
 		TTY:            "",
@@ -473,20 +722,75 @@ func parseLinuxStat(stat string) (Process, error) {
 	}, nil
 }
 
-func parseLinuxStatHeader(stat string) (int, string, string, error) {
-	openParen := strings.IndexByte(stat, '(')
-	closeParen := strings.LastIndexByte(stat, ')')
+func parseLinuxStatHeaderBytes(stat []byte) (int, []byte, []byte, error) {
+	openParen := bytes.IndexByte(stat, '(')
+	closeParen := bytes.LastIndexByte(stat, ')')
 
 	if openParen <= 0 || closeParen < openParen || closeParen+2 >= len(stat) {
-		return 0, "", "", errMissingCommandDelimiter
+		return 0, nil, nil, errMissingCommandDelimiter
 	}
 
-	pid, err := strconv.Atoi(strings.TrimSpace(stat[:openParen]))
+	pidField := bytes.TrimSpace(stat[:openParen])
+
+	pid, err := parseNonNegativeIntBytes(pidField)
 	if err != nil || pid <= 0 {
-		return 0, "", "", errInvalidProcessID
+		return 0, nil, nil, errInvalidProcessID
 	}
 
 	return pid, stat[openParen+1 : closeParen], stat[closeParen+2:], nil
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\v' || b == '\f'
+}
+
+func parseNonNegativeIntBytes(b []byte) (int, error) {
+	v, err := parseUint64Bytes(b)
+	if err != nil || v > uint64(^uint(0)>>1) {
+		return 0, errInvalidProcessID
+	}
+
+	return int(v), nil
+}
+
+func parseSignedIntBytes(b []byte) (int, error) {
+	if len(b) == 0 {
+		return 0, errInvalidForegroundGroup
+	}
+
+	if b[0] == '-' {
+		v, err := parseUint64Bytes(b[1:])
+		if err != nil || v > uint64(^uint(0)>>1) {
+			return 0, errInvalidForegroundGroup
+		}
+
+		return -int(v), nil
+	}
+
+	return parseNonNegativeIntBytes(b)
+}
+
+func parseUint64Bytes(b []byte) (uint64, error) {
+	if len(b) == 0 {
+		return 0, errInvalidProcessStartTime
+	}
+
+	var value uint64
+
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, errInvalidProcessStartTime
+		}
+
+		digit := uint64(c - '0')
+		if value > (^uint64(0)-digit)/decimalBase {
+			return 0, errInvalidProcessStartTime
+		}
+
+		value = value*decimalBase + digit
+	}
+
+	return value, nil
 }
 
 func classifyProcessError(path string, err error) error {
