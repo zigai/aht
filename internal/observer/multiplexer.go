@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
@@ -211,21 +212,27 @@ func normalizeHarnessForeground(
 	processes []processinfo.Process,
 	tree *processTree,
 	harnessByPID map[int]registry.Harness,
-) {
+) []processinfo.Process {
+	cloned := false
+
 	for index, process := range processes {
 		if !process.Foreground || harnessByPID[process.PID] == "" {
 			continue
 		}
 
 		if nestedHarnessProcess(process, tree, harnessByPID) {
+			if !cloned {
+				processes = slices.Clone(processes)
+				cloned = true
+			}
+
 			// The kernel foreground flag covers a process group, including nested noninteractive agents.
 			processes[index].Foreground = false
+			tree.byPID[process.PID] = processes[index]
 		}
 	}
 
-	for _, process := range processes {
-		tree.byPID[process.PID] = process
-	}
+	return processes
 }
 
 func nestedHarnessProcess(
@@ -242,25 +249,10 @@ func nestedHarnessProcess(
 	return false
 }
 
-func paneForegroundKnown(pane mux.Pane, processes []processinfo.Process) bool {
-	tty := paneLocation(pane).PaneTTY
-	if tty == "" {
-		return false
-	}
-
-	for _, process := range processes {
-		if process.TTY == tty && (process.Foreground || process.ProcessGroupID > 0) {
-			return true
-		}
-	}
-
-	return false
-}
-
 func (o *Observer) foregroundCandidate(
 	pane mux.Pane,
 	process processinfo.Process,
-	processes []processinfo.Process,
+	foregroundTTY map[string]bool,
 ) bool {
 	if o.disableScreenInspection && pane.Activity == nil && pane.Program == nil {
 		return false
@@ -274,7 +266,9 @@ func (o *Observer) foregroundCandidate(
 		return false
 	}
 
-	return !paneForegroundKnown(pane, processes)
+	tty := paneLocation(pane).PaneTTY
+
+	return tty == "" || !foregroundTTY[tty]
 }
 
 func processMatchingMultiplexerIdentity(

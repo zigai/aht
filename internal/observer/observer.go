@@ -172,11 +172,14 @@ type pendingScreenDecision struct {
 }
 
 type cycleInventory struct {
-	processes     []processinfo.Process
-	processByPID  map[int]processinfo.Process
-	tree          *processTree
-	harnessByPID  map[int]registry.Harness
-	knownSessions []registry.Session
+	processes         []processinfo.Process
+	harnessProcesses  []processinfo.Process
+	processByPID      map[int]processinfo.Process
+	tree              *processTree
+	harnessByPID      map[int]registry.Harness
+	foregroundTTY     map[string]bool
+	knownSessions     []registry.Session
+	sessionsByProcess map[processKey]registry.Session
 	// panesAt is when the panes were listed. Listing processes can take long,
 	// so a program status reading carries this time instead of the cycle start.
 	panesAt time.Time
@@ -485,7 +488,6 @@ func (o *Observer) runCycle(ctx context.Context) (Result, error) {
 		return o.failCycle(at, "process-enumeration", err, "listing processes", result)
 	}
 
-	processes = slices.Clone(processes)
 	result.Processes = len(processes)
 
 	o.statusMu.Lock()
@@ -519,35 +521,46 @@ func (o *Observer) runCycle(ctx context.Context) (Result, error) {
 		)
 	}
 
-	observations := make([]registry.Observation, 0, len(processes)+len(panes)+len(catalogEntries))
 	processByPID := processesByPID(processes)
 	tree := newProcessTree(processByPID)
+	sessionsByProcess := indexSessionsByProcess(knownSessions)
 	catalogEntries, catalogByPID := claimCurrentCatalogEntries(catalogEntries, processByPID)
 	harnessByPID := resolveHarnesses(processes)
-	pruneNestedHarnesses(processes, tree, harnessByPID, knownSessions)
-	normalizeHarnessForeground(processes, tree, harnessByPID)
+	pruneNestedHarnesses(processes, tree, harnessByPID, sessionsByProcess)
+	processes = normalizeHarnessForeground(processes, tree, harnessByPID)
 	catalogEntries, catalogByPID = augmentProcessCatalogEntries(
 		processes,
 		harnessByPID,
-		knownSessions,
+		sessionsByProcess,
 		catalogEntries,
 		catalogByPID,
 	)
 
 	candidates := o.holdUnconfirmedProcesses(
-		knownSessions,
+		sessionsByProcess,
 		catalogByPID,
 		processByPID,
 		harnessByPID,
 		at,
 	)
 
+	harnessProcesses := filterHarnessProcesses(processes, harnessByPID)
+	observations := make(
+		[]registry.Observation,
+		0,
+		len(harnessProcesses)*2+len(catalogEntries),
+	)
+
 	inventory := cycleInventory{
-		processes:    processes,
-		processByPID: processByPID, tree: tree,
-		harnessByPID:  harnessByPID,
-		knownSessions: knownSessions,
-		panesAt:       panesAt,
+		processes:         processes,
+		harnessProcesses:  harnessProcesses,
+		processByPID:      processByPID,
+		tree:              tree,
+		harnessByPID:      harnessByPID,
+		foregroundTTY:     indexForegroundTTYs(processes),
+		knownSessions:     knownSessions,
+		sessionsByProcess: sessionsByProcess,
+		panesAt:           panesAt,
 	}
 
 	sightings, current := processSightings(inventory, catalogByPID, at)
@@ -603,7 +616,7 @@ func (o *Observer) paneObservations(
 	panes []mux.Pane,
 	at time.Time,
 ) ([]registry.Observation, map[int]bool, error) {
-	locationPIDs := make(map[int]bool)
+	locationPIDs := make(map[int]bool, len(inventory.harnessProcesses))
 	screens := o.paneScreens(inventory, panes, locationPIDs, at)
 
 	var probed []mux.Pane
@@ -634,7 +647,7 @@ func (o *Observer) paneObservations(
 		}
 
 		if screen.detected && o.screenDecisionReady(
-			inventory.knownSessions,
+			inventory.sessionsByProcess,
 			screen.harnessID,
 			screen.process,
 			screen.observation,
@@ -662,7 +675,7 @@ func (o *Observer) paneScreens(
 	for i, pane := range panes {
 		process, harnessID, ok := multiplexerPaneProcess(
 			pane,
-			inventory.processes,
+			inventory.harnessProcesses,
 			inventory.tree,
 			inventory.harnessByPID,
 			paneCommandCounts,
@@ -688,7 +701,7 @@ func (o *Observer) paneScreens(
 		}
 
 		// Only infer a foreground owner when controlling-TTY job-control metadata is unavailable.
-		if !o.foregroundCandidate(pane, process, inventory.processes) {
+		if !o.foregroundCandidate(pane, process, inventory.foregroundTTY) {
 			continue
 		}
 
@@ -709,18 +722,29 @@ func (o *Observer) retireMissingProcesses(
 	current map[processKey]trackedProcess,
 	at time.Time,
 ) ([]registry.Observation, trackedUpdate) {
-	observations := make([]registry.Observation, 0)
-	update := trackedUpdate{
-		next:       make(map[processKey]trackedProcess, len(current)+len(o.tracked)),
-		retired:    make([]processKey, 0),
-		retiredAt:  0,
-		candidates: nil,
+	if len(o.tracked) == 0 {
+		return nil, trackedUpdate{
+			next:       current,
+			retired:    nil,
+			retiredAt:  0,
+			candidates: nil,
+		}
 	}
-	maps.Copy(update.next, current)
+
+	var (
+		observations []registry.Observation
+		next         map[processKey]trackedProcess
+		retired      []processKey
+	)
 
 	for key, old := range o.tracked {
 		if _, ok := current[key]; ok {
 			continue
+		}
+
+		if next == nil {
+			next = make(map[processKey]trackedProcess, len(current)+len(o.tracked))
+			maps.Copy(next, current)
 		}
 
 		old.missingCount++
@@ -728,7 +752,7 @@ func (o *Observer) retireMissingProcesses(
 			old.missingSince = at
 		}
 
-		update.next[key] = old
+		next[key] = old
 
 		if !o.missingProcessRetired(old, at) {
 			continue
@@ -741,10 +765,19 @@ func (o *Observer) retireMissingProcesses(
 				Present: false,
 			}),
 		)
-		update.retired = append(update.retired, key)
+		retired = append(retired, key)
 	}
 
-	return observations, update
+	if next == nil {
+		next = current
+	}
+
+	return observations, trackedUpdate{
+		next:       next,
+		retired:    retired,
+		retiredAt:  0,
+		candidates: nil,
+	}
 }
 
 func (o *Observer) missingProcessRetired(process trackedProcess, at time.Time) bool {
@@ -931,10 +964,64 @@ func claimCurrentCatalogEntries(
 	return entries, catalogByPID
 }
 
+func filterHarnessProcesses(
+	processes []processinfo.Process,
+	harnessByPID map[int]registry.Harness,
+) []processinfo.Process {
+	if len(harnessByPID) == 0 {
+		return nil
+	}
+
+	filtered := make([]processinfo.Process, 0, len(harnessByPID))
+	for _, process := range processes {
+		if _, ok := harnessByPID[process.PID]; ok {
+			filtered = append(filtered, process)
+		}
+	}
+
+	return filtered
+}
+
+func indexForegroundTTYs(processes []processinfo.Process) map[string]bool {
+	known := make(map[string]bool)
+
+	for _, process := range processes {
+		if process.TTY != "" && (process.Foreground || process.ProcessGroupID > 0) {
+			known[process.TTY] = true
+		}
+	}
+
+	return known
+}
+
+func indexSessionsByProcess(sessions []registry.Session) map[processKey]registry.Session {
+	if len(sessions) == 0 {
+		return nil
+	}
+
+	byProcess := make(map[processKey]registry.Session, len(sessions))
+	for _, session := range sessions {
+		if session.Process == nil {
+			continue
+		}
+
+		key := processKey{
+			harness: session.Harness,
+			pid:     session.Process.PID,
+			start:   session.Process.StartIdentity,
+		}
+		if _, exists := byProcess[key]; !exists {
+			byProcess[key] = session
+		}
+	}
+
+	return byProcess
+}
+
 func augmentProcessCatalogEntries(
 	processes []processinfo.Process,
 	harnessByPID map[int]registry.Harness,
-	knownSessions []registry.Session,
+	sessionsByProcess map[processKey]registry.Session,
 	entries []CatalogEntry,
 	catalogByPID map[int]CatalogEntry,
 ) ([]CatalogEntry, map[int]CatalogEntry) {
@@ -948,7 +1035,7 @@ func augmentProcessCatalogEntries(
 			continue
 		}
 
-		if reportedSessionOwns(knownSessions, harnessID, process) {
+		if reportedSessionOwns(sessionsByProcess, harnessID, process) {
 			continue
 		}
 
@@ -988,7 +1075,7 @@ func augmentProcessCatalogEntries(
 }
 
 func resolveHarnesses(processes []processinfo.Process) map[int]registry.Harness {
-	harnessByPID := make(map[int]registry.Harness, len(processes))
+	harnessByPID := make(map[int]registry.Harness)
 
 	for _, process := range processes {
 		if process.PID <= 0 || process.StartIdentity == "" {
@@ -1010,9 +1097,14 @@ func pruneNestedHarnesses(
 	processes []processinfo.Process,
 	tree *processTree,
 	harnessByPID map[int]registry.Harness,
-	sessions []registry.Session,
+	sessionsByProcess map[processKey]registry.Session,
 ) {
-	for _, process := range processes {
+	if len(harnessByPID) <= 1 {
+		return
+	}
+
+	candidates := filterHarnessProcesses(processes, harnessByPID)
+	for _, process := range candidates {
 		harnessID, ok := harnessByPID[process.PID]
 		if !ok || !adapters.IsWrapper(process) {
 			continue
@@ -1021,7 +1113,7 @@ func pruneNestedHarnesses(
 		if launchesHarnessThroughWrappers(
 			process.PID,
 			harnessID,
-			processes,
+			candidates,
 			tree,
 			harnessByPID,
 		) {
@@ -1029,7 +1121,7 @@ func pruneNestedHarnesses(
 		}
 	}
 
-	for _, process := range processes {
+	for _, process := range candidates {
 		harnessID, ok := harnessByPID[process.PID]
 		if !ok {
 			continue
@@ -1038,29 +1130,26 @@ func pruneNestedHarnesses(
 		// A native report attaches to the innermost agent of a nested chain,
 		// so the inner process stays tracked once a reported session owns it.
 		if hasAncestorHarness(process.PID, harnessID, tree, harnessByPID) &&
-			!reportedSessionOwns(sessions, harnessID, process) {
+			!reportedSessionOwns(sessionsByProcess, harnessID, process) {
 			delete(harnessByPID, process.PID)
 		}
 	}
 }
 
 func reportedSessionOwns(
-	sessions []registry.Session,
+	sessionsByProcess map[processKey]registry.Session,
 	harnessID registry.Harness,
 	process processinfo.Process,
 ) bool {
-	for _, session := range sessions {
-		if session.Harness == harnessID &&
-			session.Presence() == registry.PresenceLive &&
-			(session.SessionID != "" || session.SessionPath != "") &&
-			session.Process != nil &&
-			session.Process.PID == process.PID &&
-			session.Process.StartIdentity == process.StartIdentity {
-			return true
-		}
-	}
+	session, ok := sessionsByProcess[processKey{
+		harness: harnessID,
+		pid:     process.PID,
+		start:   process.StartIdentity,
+	}]
 
-	return false
+	return ok &&
+		session.Presence() == registry.PresenceLive &&
+		(session.SessionID != "" || session.SessionPath != "")
 }
 
 func processSightings(
@@ -1068,14 +1157,11 @@ func processSightings(
 	catalogByPID map[int]CatalogEntry,
 	at time.Time,
 ) ([]registry.Observation, map[processKey]trackedProcess) {
-	observations := make([]registry.Observation, 0, len(inventory.harnessByPID))
-	current := make(map[processKey]trackedProcess)
+	observations := make([]registry.Observation, 0, len(inventory.harnessProcesses))
+	current := make(map[processKey]trackedProcess, len(inventory.harnessProcesses))
 
-	for _, process := range inventory.processes {
-		harnessID, ok := inventory.harnessByPID[process.PID]
-		if !ok {
-			continue
-		}
+	for _, process := range inventory.harnessProcesses {
+		harnessID := inventory.harnessByPID[process.PID]
 
 		key := processKey{harness: harnessID, pid: process.PID, start: process.StartIdentity}
 		current[key] = trackedProcess{process: process, missingSince: time.Time{}, missingCount: 0}
@@ -1184,23 +1270,27 @@ func goneVerificationCount(observations []registry.Observation) int {
 // this cycle until they are confirmed, so short-lived commands that share a
 // harness executable name never become registry sessions.
 func (o *Observer) holdUnconfirmedProcesses(
-	sessions []registry.Session,
+	sessionsByProcess map[processKey]registry.Session,
 	catalogByPID map[int]CatalogEntry,
 	processByPID map[int]processinfo.Process,
 	harnessByPID map[int]registry.Harness,
 	at time.Time,
 ) map[processKey]time.Time {
-	pending := make(map[processKey]time.Time)
+	var pending map[processKey]time.Time
 
 	for pid, harnessID := range harnessByPID {
 		key := processKey{harness: harnessID, pid: pid, start: processByPID[pid].StartIdentity}
-		if o.processConfirmed(key, sessions, catalogByPID, at) {
+		if o.processConfirmed(key, sessionsByProcess, catalogByPID, at) {
 			continue
 		}
 
 		firstSeen, ok := o.candidates[key]
 		if !ok {
 			firstSeen = at
+		}
+
+		if pending == nil {
+			pending = make(map[processKey]time.Time)
 		}
 
 		pending[key] = firstSeen
@@ -1217,7 +1307,7 @@ func (o *Observer) holdUnconfirmedProcesses(
 // tracking, or by running for the confirmation period.
 func (o *Observer) processConfirmed(
 	key processKey,
-	sessions []registry.Session,
+	sessionsByProcess map[processKey]registry.Session,
 	catalogByPID map[int]CatalogEntry,
 	at time.Time,
 ) bool {
@@ -1233,12 +1323,8 @@ func (o *Observer) processConfirmed(
 		return true
 	}
 
-	for _, session := range sessions {
-		if session.Harness == key.harness && session.Process != nil &&
-			session.Process.PID == key.pid &&
-			session.Process.StartIdentity == key.start {
-			return true
-		}
+	if _, ok := sessionsByProcess[key]; ok {
+		return true
 	}
 
 	firstSeen, ok := o.candidates[key]
@@ -1324,7 +1410,7 @@ func observationsForUnlocatedProcesses(
 			}),
 		)
 
-		session := sessionForProcess(inventory.knownSessions, harnessID, identity)
+		session := sessionForProcessMap(inventory.sessionsByProcess, harnessID, identity)
 		if cleared, ok := clearedProgramStatusReading(session, identity, inventory.panesAt); ok {
 			observations = append(observations, cleared)
 
@@ -1337,7 +1423,7 @@ func observationsForUnlocatedProcesses(
 
 		if screenObservation, detected := unavailableScreenState(
 			manifestLoader,
-			inventory.knownSessions,
+			inventory.sessionsByProcess,
 			harnessID,
 			process,
 			at,
@@ -1415,22 +1501,23 @@ func unobservedSessionAbsence(
 	return empty, false
 }
 
-func sessionForProcess(
-	sessions []registry.Session,
+func sessionForProcessMap(
+	sessions map[processKey]registry.Session,
 	harnessID registry.Harness,
 	identity *registry.ProcessIdentity,
 ) registry.Session {
+	if found, ok := sessions[processKey{
+		harness: harnessID,
+		pid:     identity.PID,
+		start:   identity.StartIdentity,
+	}]; ok {
+		return found
+	}
+
 	var session registry.Session
 
 	session.Harness = harnessID
 	session.Process = identity
-
-	for _, candidate := range sessions {
-		if candidate.Harness == harnessID && candidate.Process != nil &&
-			candidate.Process.Equal(*identity) {
-			return candidate
-		}
-	}
 
 	return session
 }
@@ -1450,7 +1537,7 @@ func screenFallbackMetadata(
 
 func unavailableScreenState(
 	manifestLoader agentstate.Loader,
-	sessions []registry.Session,
+	sessions map[processKey]registry.Session,
 	harnessID registry.Harness,
 	process processinfo.Process,
 	at time.Time,
@@ -1463,7 +1550,7 @@ func unavailableScreenState(
 
 	identity := processIdentity(process)
 
-	session := sessionForProcess(sessions, harnessID, identity)
+	session := sessionForProcessMap(sessions, harnessID, identity)
 	if !shouldDetectScreen(session, at) {
 		var empty registry.Observation
 		return empty, false
@@ -1493,7 +1580,7 @@ func (o *Observer) detectScreenState(
 	var detection screenDetection
 
 	identity := processIdentity(process)
-	session := sessionForProcess(inventory.knownSessions, harnessID, identity)
+	session := sessionForProcessMap(inventory.sessionsByProcess, harnessID, identity)
 
 	observation, changed, tracked := programStatusReading(
 		session,
@@ -1563,7 +1650,7 @@ func (o *Observer) detectScreenState(
 }
 
 func (o *Observer) screenDecisionReady(
-	sessions []registry.Session,
+	sessions map[processKey]registry.Session,
 	harnessID registry.Harness,
 	process processinfo.Process,
 	observation registry.Observation,
@@ -1577,7 +1664,7 @@ func (o *Observer) screenDecisionReady(
 
 	identity := processIdentity(process)
 
-	session := sessionForProcess(sessions, harnessID, identity)
+	session := sessionForProcessMap(sessions, harnessID, identity)
 	if screenObservationMatches(session, identity, observation) {
 		delete(o.screenPending, processKey{
 			harness: harnessID,
@@ -1936,6 +2023,16 @@ func (o *Observer) isProcessTracked(session registry.Session) bool {
 		return false
 	}
 
+	if session.Process.StartIdentity != "" {
+		if _, ok := o.tracked[processKey{
+			harness: session.Harness,
+			pid:     session.Process.PID,
+			start:   session.Process.StartIdentity,
+		}]; ok {
+			return true
+		}
+	}
+
 	for key := range o.tracked {
 		if key.harness == session.Harness && key.pid == session.Process.PID {
 			if key.start == "" || session.Process.StartIdentity == "" ||
@@ -2146,7 +2243,7 @@ func panePlacementObservations(
 ) []registry.Observation {
 	var observations []registry.Observation
 
-	for _, candidate := range inventory.processes {
+	for _, candidate := range inventory.harnessProcesses {
 		candidateHarness := inventory.harnessByPID[candidate.PID]
 		if candidateHarness == "" || locationPIDs[candidate.PID] ||
 			((!selected || candidate.PID != process.PID) &&
