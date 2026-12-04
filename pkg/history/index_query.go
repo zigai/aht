@@ -29,7 +29,11 @@ const (
 
 // termProbeRows bounds the full-text rows counted to order terms by
 // selectivity; beyond it a term only needs to rank as common.
-const termProbeRows = 1 << 12
+const (
+	termProbeRows         = 1 << 12
+	familyPreloadLimit    = 4096
+	maxDetailNoneTrigrams = 32
+)
 
 var (
 	messageTable = partTable{
@@ -38,6 +42,7 @@ var (
 		search:       "parts_search",
 		conversation: "parts_conversation",
 		toolCalls:    false,
+		detailNone:   false,
 	}
 	toolCallTable = partTable{
 		name:         "tool_calls",
@@ -45,6 +50,7 @@ var (
 		search:       "",
 		conversation: "tool_calls_conversation",
 		toolCalls:    true,
+		detailNone:   true,
 	}
 )
 
@@ -91,6 +97,7 @@ type foundTitle struct {
 type historyFamilies struct {
 	family  map[int64]int64
 	members map[int64][]int64
+	all     bool
 }
 
 // partTable is a stored table of searchable parts and its full-text index.
@@ -102,6 +109,7 @@ type partTable struct {
 	search       string
 	conversation string
 	toolCalls    bool
+	detailNone   bool
 }
 
 // prepareQuery computes the candidate conversations once per search. It reads the
@@ -120,6 +128,7 @@ func (index *historyIndex) prepareQuery(ctx context.Context, s *queryPlan) (err 
 	index.plans = map[int64]*indexedMatches{}
 	index.excluded = map[int64]bool{}
 	index.titles = map[int64]titleHits{}
+	index.initSnapshotMaps(s)
 
 	index.toolHits = map[int64]toolHits{}
 	if err := index.findToolHits(ctx, s, nil); err != nil {
@@ -214,19 +223,50 @@ func (index *historyIndex) findParts(ctx context.Context, s *queryPlan, files []
 		}
 	}
 
+	index.recordPlannedMatches(s, titles, found)
+
+	return nil
+}
+
+func (index *historyIndex) initSnapshotMaps(s *queryPlan) {
+	index.convFile = nil
+	index.convSortKey = nil
+
+	if !index.snapshot || s.mode != scanModeSearch {
+		return
+	}
+
+	index.convFile = map[int64]int64{}
+	if newSnapshotTopTracker(s) != nil {
+		index.convSortKey = map[int64]int64{}
+	}
+}
+
+func (index *historyIndex) recordPlannedMatches(
+	s *queryPlan,
+	titles map[int64]foundTitle,
+	found map[int64]*foundConversation,
+) {
 	for conversation, title := range titles {
 		index.titles[conversation] = title.titles
-		if title.titles.any() {
-			index.candidates[title.file] = true
+		if !title.titles.any() {
+			continue
+		}
+
+		index.candidates[title.file] = true
+		if index.convFile != nil {
+			index.convFile[conversation] = title.file
 		}
 	}
 
 	for conversation, matched := range found {
 		index.candidates[matched.file] = true
 		index.plans[conversation] = newIndexedMatches(matched, len(s.terms), s.query.Excerpts)
-	}
 
-	return nil
+		if index.convFile != nil {
+			index.convFile[conversation] = matched.file
+		}
+	}
 }
 
 func addFound(
@@ -444,6 +484,41 @@ func (index *historyIndex) findTitles(
 		return titles, nil
 	}
 
+	trackSort := index.convSortKey != nil
+	query, args := index.titleQuery(s, files, trackSort)
+
+	rows, err := index.conn.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, index.failure(fmt.Errorf("find indexed titles: %w", err))
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+
+	for rows.Next() {
+		conversation, file, title, sortKey, scanErr := scanTitleRow(rows.Scan, trackSort)
+		if scanErr != nil {
+			return nil, fmt.Errorf("read indexed title: %w", scanErr)
+		}
+
+		if matched := s.matchTitle(title); matched.any() || matched.excluded {
+			titles[conversation] = foundTitle{file: file, titles: matched}
+			if trackSort {
+				index.convSortKey[conversation] = sortKey
+			}
+		}
+	}
+
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("scan indexed titles: %w", err)
+	}
+
+	return titles, nil
+}
+
+func (index *historyIndex) titleQuery(
+	s *queryPlan,
+	files []int64,
+	trackSort bool,
+) (string, []any) {
 	predicate, args := index.selectionSQL(s.query.Filter)
 	predicate, args = scopeSQL(predicate, args, files)
 
@@ -455,41 +530,26 @@ func (index *historyIndex) findTitles(
 		args = append([]any{expression}, args...)
 	}
 
-	query := "SELECT c.id,c.file_id,c.title FROM " + from + " JOIN files f ON f.id=c.file_id " +
+	columns := "c.id,c.file_id,c.title"
+	if trackSort {
+		columns += "," + snapshotOrderExpr(s.query.Sort)
+	}
+
+	query := "SELECT " + columns + " FROM " + from + " JOIN files f ON f.id=c.file_id " +
 		"WHERE (" + predicate + ") AND c.title<>''"
 
-	rows, err := index.conn.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, index.failure(fmt.Errorf("find indexed titles: %w", err))
-	}
-	defer func() { err = errors.Join(err, rows.Close()) }()
-
-	for rows.Next() {
-		var (
-			conversation, file int64
-			title              string
-		)
-		if err := rows.Scan(&conversation, &file, &title); err != nil {
-			return nil, fmt.Errorf("read indexed title: %w", err)
-		}
-
-		if matched := s.matchTitle(title); matched.any() || matched.excluded {
-			titles[conversation] = foundTitle{file: file, titles: matched}
-		}
-	}
-
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("scan indexed titles: %w", err)
-	}
-
-	return titles, nil
+	return query, args
 }
 
 // planFamilies returns the families of the index-wide plan, resolved as the
 // plan reaches their histories.
 func (index *historyIndex) planFamilies() *historyFamilies {
 	if index.families == nil {
-		index.families = &historyFamilies{family: map[int64]int64{}, members: map[int64][]int64{}}
+		index.families = &historyFamilies{
+			family:  map[int64]int64{},
+			members: map[int64][]int64{},
+			all:     false,
+		}
 	}
 
 	return index.families
@@ -503,6 +563,21 @@ func (index *historyIndex) resolveFamilies(
 	families *historyFamilies,
 	files []int64,
 ) error {
+	if families.all || len(files) == 0 {
+		return nil
+	}
+
+	if len(families.family) == 0 && len(families.members) == 0 {
+		loaded, err := index.preloadFamilies(ctx, families)
+		if err != nil {
+			return err
+		}
+
+		if loaded {
+			return nil
+		}
+	}
+
 	unknown := families.unknown(files)
 	if len(unknown) == 0 {
 		return nil
@@ -525,14 +600,133 @@ func (index *historyIndex) resolveFamilies(
 	return nil
 }
 
+func scanTitleRow(
+	scan func(...any) error,
+	trackSort bool,
+) (int64, int64, string, int64, error) {
+	var (
+		conversation, file, sortKey int64
+		title                       string
+	)
+	if trackSort {
+		err := scan(&conversation, &file, &title, &sortKey)
+		return conversation, file, title, sortKey, err
+	}
+
+	err := scan(&conversation, &file, &title)
+
+	return conversation, file, title, 0, err
+}
+
+func (index *historyIndex) preloadFamilies(
+	ctx context.Context,
+	families *historyFamilies,
+) (_ bool, err error) {
+	rows, err := index.conn.QueryContext(
+		ctx,
+		"SELECT c.id,c.harness,c.path,p.id,p.path FROM files c INDEXED BY files_parent "+
+			"JOIN files p ON p.harness=c.harness AND p.path=c.parent_path "+
+			"WHERE c.parent_path<>'' LIMIT ?",
+		familyPreloadLimit+1,
+	)
+	if err != nil {
+		return false, index.failure(fmt.Errorf("group indexed histories: %w", err))
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+
+	var (
+		edges [][2]int64
+		count int
+	)
+
+	for rows.Next() {
+		count++
+		if count > familyPreloadLimit {
+			return false, nil
+		}
+
+		var (
+			childID, parentID         int64
+			harness, childPath, pPath string
+		)
+		if err := rows.Scan(&childID, &harness, &childPath, &parentID, &pPath); err != nil {
+			return false, fmt.Errorf("read indexed history group: %w", err)
+		}
+
+		if childID == parentID ||
+			!inSources(index.sources, harness, childPath) ||
+			!inSources(index.sources, harness, pPath) {
+			continue
+		}
+
+		edges = append(edges, [2]int64{childID, parentID})
+	}
+
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("scan indexed history groups: %w", err)
+	}
+
+	applyFamilyEdges(families, edges)
+
+	return true, nil
+}
+
+func applyFamilyEdges(families *historyFamilies, edges [][2]int64) {
+	for _, edge := range edges {
+		child, parent := edge[0], edge[1]
+
+		families.family[child] = parent
+		if _, exists := families.members[parent]; !exists {
+			families.family[parent] = parent
+			families.members[parent] = []int64{parent}
+		}
+
+		families.members[parent] = append(families.members[parent], child)
+	}
+
+	families.all = true
+}
+
+func inSources(sources []Source, harness string, path string) bool {
+	if sources == nil {
+		return true
+	}
+
+	for _, source := range sources {
+		if string(source.Harness) != harness {
+			continue
+		}
+
+		if path == source.Path {
+			return true
+		}
+
+		prefix, upper := subtreeBounds(source.Path)
+		if path >= prefix && path < upper {
+			return true
+		}
+	}
+
+	return false
+}
+
 // unknown lists the histories whose family is not resolved yet.
 func (families *historyFamilies) unknown(files []int64) []int64 {
 	var unknown []int64
 
+	seen := make(map[int64]struct{}, len(files))
+
 	for _, file := range files {
-		if _, ok := families.family[file]; !ok && !slices.Contains(unknown, file) {
-			unknown = append(unknown, file)
+		if _, ok := families.family[file]; ok {
+			continue
 		}
+
+		if _, dup := seen[file]; dup {
+			continue
+		}
+
+		seen[file] = struct{}{}
+		unknown = append(unknown, file)
 	}
 
 	return unknown
@@ -543,10 +737,19 @@ func (families *historyFamilies) unknown(files []int64) []int64 {
 func (families *historyFamilies) newOwners(owners [][2]int64) []int64 {
 	var found []int64
 
+	seen := make(map[int64]struct{}, len(owners))
+
 	for _, pair := range owners {
-		if _, ok := families.members[pair[1]]; !ok && !slices.Contains(found, pair[1]) {
-			found = append(found, pair[1])
+		if _, ok := families.members[pair[1]]; ok {
+			continue
 		}
+
+		if _, dup := seen[pair[1]]; dup {
+			continue
+		}
+
+		seen[pair[1]] = struct{}{}
+		found = append(found, pair[1])
 	}
 
 	return found
@@ -760,6 +963,16 @@ func (index *historyIndex) eachTablePart(
 		return err
 	}
 
+	trackSort := index.convSortKey != nil
+	if trackSort {
+		query = strings.Replace(
+			query,
+			"SELECT c.file_id,c.id,p.id",
+			"SELECT c.file_id,c.id,p.id,"+snapshotOrderExpr(s.query.Sort),
+			1,
+		)
+	}
+
 	rows, err := index.conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return index.failure(fmt.Errorf("find indexed candidates: %w", err))
@@ -768,11 +981,15 @@ func (index *historyIndex) eachTablePart(
 
 	for rows.Next() {
 		var (
-			file, conversation, part int64
-			body                     string
+			file, conversation, part, sortKey int64
+			body                              string
 		)
 
 		targets := []any{&file, &conversation, &part}
+		if trackSort {
+			targets = append(targets, &sortKey)
+		}
+
 		if verify {
 			targets = append(targets, &body)
 		}
@@ -783,6 +1000,10 @@ func (index *historyIndex) eachTablePart(
 
 		if verify && !matchesEvery(terms, body, s.query.CaseSensitive) {
 			continue
+		}
+
+		if trackSort {
+			index.convSortKey[conversation] = sortKey
 		}
 
 		visit(file, conversation, part)
@@ -796,11 +1017,40 @@ func (index *historyIndex) eachTablePart(
 }
 
 func matchesEvery(terms []matcher, body string, caseSensitive bool) bool {
-	normalized := body
-	if !caseSensitive {
-		normalized = fold(body)
+	if caseSensitive {
+		return matchesAllNormalized(terms, body, body)
 	}
 
+	var (
+		normalized   string
+		hasFolded    bool
+		checkedASCII bool
+		bodyIsASCII  bool
+	)
+
+	for _, m := range terms {
+		if fastHit, decided := matchPlainASCII(m, body, &checkedASCII, &bodyIsASCII); decided {
+			if !fastHit {
+				return false
+			}
+
+			continue
+		}
+
+		if !hasFolded {
+			normalized = fold(body)
+			hasFolded = true
+		}
+
+		if !m.matches(body, normalized) {
+			return false
+		}
+	}
+
+	return true
+}
+
+func matchesAllNormalized(terms []matcher, body string, normalized string) bool {
 	for _, m := range terms {
 		if !m.matches(body, normalized) {
 			return false
@@ -808,6 +1058,28 @@ func matchesEvery(terms []matcher, body string, caseSensitive bool) bool {
 	}
 
 	return true
+}
+
+func matchPlainASCII(m matcher, body string, checked *bool, ascii *bool) (bool, bool) {
+	if m.pattern != nil || m.word || m.anyOf != nil || m.literal == "" ||
+		!isASCIIString(m.literal) {
+		return false, false
+	}
+
+	if containsASCIIFold(body, m.literal) {
+		return true, true
+	}
+
+	if !*checked {
+		*ascii = isASCIIString(body)
+		*checked = true
+	}
+
+	if *ascii {
+		return false, true
+	}
+
+	return false, false
 }
 
 // partQuery selects the parts matching every term. Terms the full-text index
@@ -876,8 +1148,6 @@ func (index *historyIndex) partQuery(
 		args = append(args, literals...)
 	}
 
-	query += " ORDER BY c.id,p.id"
-
 	return query, args, verify, nil
 }
 
@@ -931,7 +1201,7 @@ func (s *queryPlan) ftsExpression(table partTable, m matcher) string {
 		return ""
 	}
 
-	return literalFTS(m)
+	return literalFTS(m, table.detailNone)
 }
 
 // titleFTS is the full-text query every title matching a term or an
@@ -941,7 +1211,7 @@ func (s *queryPlan) titleFTS() string {
 	expressions := make([]string, 0, len(matchers))
 
 	for _, m := range matchers {
-		expression := literalFTS(m)
+		expression := literalFTS(m, false)
 		if expression == "" {
 			return ""
 		}
@@ -954,7 +1224,7 @@ func (s *queryPlan) titleFTS() string {
 
 // literalFTS is the full-text query of folded text that every text matching
 // m satisfies, or empty when a required literal is shorter than a trigram.
-func literalFTS(m matcher) string {
+func literalFTS(m matcher, detailNone bool) string {
 	literals := m.requiredLiterals()
 	if len(literals) == 0 {
 		return ""
@@ -962,9 +1232,21 @@ func literalFTS(m matcher) string {
 
 	phrases := make([]string, 0, len(literals))
 	for _, literal := range literals {
-		phrase := trigramPhrase(fold(literal))
+		folded := fold(literal)
+
+		var phrase string
+		if detailNone {
+			phrase = trigramConjunction(folded)
+		} else {
+			phrase = trigramPhrase(folded)
+		}
+
 		if phrase == "" {
 			return ""
+		}
+
+		if len(literals) > 1 && strings.Contains(phrase, " AND ") {
+			phrase = "(" + phrase + ")"
 		}
 
 		phrases = append(phrases, phrase)
@@ -988,7 +1270,9 @@ func joinFTS(expressions []string) string {
 
 // exactInSQL reports whether the query's SQL alone decides m: a quoted trigram
 // phrase matches the exact folded substring, and instr the exact case-sensitive
-// literal. Regular expressions and word boundaries are checked in Go.
+// literal. Regular expressions and word boundaries are checked in Go. A
+// detail=none full-text index cannot check trigram order, so only single-trigram
+// literals are exact without verifying body text in Go.
 func (s *queryPlan) exactInSQL(table partTable, m matcher, trigrams bool) bool {
 	if m.verifies() {
 		return false
@@ -998,7 +1282,19 @@ func (s *queryPlan) exactInSQL(table partTable, m matcher, trigrams bool) bool {
 		return m.exactLiteral()
 	}
 
-	return trigrams && s.ftsExpression(table, m) != ""
+	if !trigrams || s.ftsExpression(table, m) == "" {
+		return false
+	}
+
+	if table.detailNone {
+		for _, literal := range m.requiredLiterals() {
+			if utf8.RuneCountInString(fold(literal)) != trigramRunes {
+				return false
+			}
+		}
+	}
+
+	return true
 }
 
 // candidatePredicate selects the conversations a part query may read.
@@ -1102,6 +1398,48 @@ func trigramPhrase(text string) string {
 	}
 
 	return `"` + strings.ReplaceAll(text, `"`, `""`) + `"`
+}
+
+func trigramConjunction(text string) string {
+	if strings.ContainsRune(text, 0) || !utf8.ValidString(text) {
+		return ""
+	}
+
+	runes := []rune(text)
+
+	total := len(runes) - trigramRunes + 1
+	if total <= 0 {
+		return ""
+	}
+
+	if total == 1 {
+		return `"` + strings.ReplaceAll(text, `"`, `""`) + `"`
+	}
+
+	seen := make(map[string]struct{}, min(total, maxDetailNoneTrigrams))
+	parts := make([]string, 0, min(total, maxDetailNoneTrigrams))
+	add := func(start int) {
+		tri := string(runes[start : start+trigramRunes])
+		if _, dup := seen[tri]; dup {
+			return
+		}
+
+		seen[tri] = struct{}{}
+		parts = append(parts, `"`+strings.ReplaceAll(tri, `"`, `""`)+`"`)
+	}
+
+	if total <= maxDetailNoneTrigrams {
+		for i := range total {
+			add(i)
+		}
+	} else {
+		for k := range maxDetailNoneTrigrams {
+			i := k * (total - 1) / (maxDetailNoneTrigrams - 1)
+			add(i)
+		}
+	}
+
+	return strings.Join(parts, " AND ")
 }
 
 func (index *historyIndex) smallSelection(

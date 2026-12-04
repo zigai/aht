@@ -12,7 +12,12 @@ import (
 	"slices"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/zigai/aht/v2/internal/harness/adapters"
+	"github.com/zigai/aht/v2/internal/harness/transcript"
 )
+
+const maxOpenRootDepth = 32
 
 type indexedDirectory struct {
 	stamp    string
@@ -88,16 +93,19 @@ func (index *historyIndex) loadDirectories(
 		return nil, fmt.Errorf("read indexed directories: %w", err)
 	}
 
-	for _, file := range index.files {
-		if file.harness != string(source.Harness) {
+	prefix, upper := subtreeBounds(source.Path)
+	for _, file := range index.filesByHarness[string(source.Harness)] {
+		if file.path < prefix || file.path >= upper {
 			continue
 		}
 
-		relative, err := filepath.Rel(source.Path, file.path)
-		if err == nil && filepath.IsLocal(relative) && relative != "." {
-			parent := filepath.Dir(relative)
-			cache.files[parent] = append(cache.files[parent], filepath.Base(relative))
+		relative := file.path[len(prefix):]
+		if relative == "" {
+			continue
 		}
+
+		parent := filepath.Dir(relative)
+		cache.files[parent] = append(cache.files[parent], filepath.Base(relative))
 	}
 
 	return cache, nil
@@ -125,11 +133,53 @@ func (cache *directoryCache) walk(
 	path string,
 	files *[]historyFile,
 ) {
+	cache.walkIn(ctx, scan, root, root, path, path, 0, files)
+}
+
+func (cache *directoryCache) openWalkRoot(
+	root *os.Root,
+	parent *os.Root,
+	path string,
+	name string,
+	depth int,
+	needOpen bool,
+) (*os.Root, string, func()) {
+	noop := func() {}
+	if !needOpen {
+		return root, path, noop
+	}
+
+	if name == "." {
+		return parent, ".", noop
+	}
+
+	if depth >= maxOpenRootDepth {
+		return root, path, noop
+	}
+
+	sub, err := parent.OpenRoot(name)
+	if err != nil {
+		return root, path, noop
+	}
+
+	return sub, ".", func() { _ = sub.Close() }
+}
+
+func (cache *directoryCache) walkIn(
+	ctx context.Context,
+	scan directoryScan,
+	root *os.Root,
+	parent *os.Root,
+	path string,
+	name string,
+	depth int,
+	files *[]historyFile,
+) {
 	if scan.check(ctx) != nil {
 		return
 	}
 
-	info, err := root.Lstat(path)
+	info, err := parent.Lstat(name)
 	if err != nil {
 		scan.issue(cache.source, filepath.Join(cache.source.Path, path), err)
 		return
@@ -139,21 +189,55 @@ func (cache *directoryCache) walk(
 		return
 	}
 
-	directory, err := cache.read(scan, root, path, info)
-	if err != nil {
-		scan.issue(cache.source, filepath.Join(cache.source.Path, path), err)
-		return
+	directory, cached := cache.cached(path, info)
+	needOpen := !cached || len(directory.children) > 0 ||
+		(cache.previous != nil && len(directory.files) > 1)
+
+	dirRoot, readTarget, closeRoot := cache.openWalkRoot(root, parent, path, name, depth, needOpen)
+	defer closeRoot()
+
+	if !cached {
+		directory, err = cache.readDir(scan, dirRoot, readTarget, path, info)
+		if err != nil {
+			scan.issue(cache.source, filepath.Join(cache.source.Path, path), err)
+			return
+		}
 	}
 
 	cache.current[path] = directory
+	entries := sortedDirectoryEntries(directory)
+	formatOf := adapters.TranscriptFor(cache.source.Harness).Format
 
+	for _, entry := range entries {
+		if scan.check(ctx) != nil {
+			return
+		}
+
+		cache.walkEntry(
+			ctx,
+			scan,
+			root,
+			parent,
+			dirRoot,
+			readTarget,
+			path,
+			name,
+			depth,
+			entry,
+			formatOf,
+			files,
+		)
+	}
+}
+
+func sortedDirectoryEntries(directory indexedDirectory) []directoryEntry {
 	entries := make([]directoryEntry, 0, len(directory.children)+len(directory.files))
-	for _, name := range directory.children {
-		entries = append(entries, directoryEntry{name: name, isDir: true})
+	for _, entryName := range directory.children {
+		entries = append(entries, directoryEntry{name: entryName, isDir: true})
 	}
 
-	for _, name := range directory.files {
-		entries = append(entries, directoryEntry{name: name, isDir: false})
+	for _, entryName := range directory.files {
+		entries = append(entries, directoryEntry{name: entryName, isDir: false})
 	}
 
 	slices.SortFunc(
@@ -161,26 +245,84 @@ func (cache *directoryCache) walk(
 		func(left, right directoryEntry) int { return cmp.Compare(left.name, right.name) },
 	)
 
-	for _, entry := range entries {
-		if scan.check(ctx) != nil {
-			return
-		}
-
-		child := filepath.Join(path, entry.name)
-		if entry.isDir {
-			cache.walk(ctx, scan, root, child, files)
-		} else {
-			*files = append(*files, rootFile(cache.source.Harness, root, cache.source.Path, child))
-		}
-	}
+	return entries
 }
 
-func (cache *directoryCache) read(
+func (cache *directoryCache) walkEntry(
+	ctx context.Context,
 	scan directoryScan,
 	root *os.Root,
+	parent *os.Root,
+	dirRoot *os.Root,
+	readTarget string,
 	path string,
-	info os.FileInfo,
-) (indexedDirectory, error) {
+	name string,
+	depth int,
+	entry directoryEntry,
+	formatOf func(string) transcript.Format,
+	files *[]historyFile,
+) {
+	child := filepath.Join(path, entry.name)
+	if entry.isDir {
+		nextParent, nextName := dirRoot, entry.name
+		if dirRoot == root && readTarget != "." {
+			nextParent, nextName = root, child
+		}
+
+		cache.walkIn(ctx, scan, root, nextParent, child, nextName, depth+1, files)
+
+		return
+	}
+
+	fileInfo := cache.statWalkFile(
+		root,
+		parent,
+		dirRoot,
+		readTarget,
+		name,
+		entry.name,
+		child,
+		formatOf,
+	)
+	*files = append(
+		*files,
+		rootFileWithInfo(cache.source.Harness, root, cache.source.Path, child, fileInfo),
+	)
+}
+
+func (cache *directoryCache) statWalkFile(
+	root *os.Root,
+	parent *os.Root,
+	dirRoot *os.Root,
+	readTarget string,
+	dirName string,
+	entryName string,
+	child string,
+	formatOf func(string) transcript.Format,
+) os.FileInfo {
+	if cache.previous == nil || formatOf(child) == transcript.FormatDatabase {
+		return nil
+	}
+
+	statRoot, statTarget := dirRoot, entryName
+	if dirRoot == root && readTarget != "." {
+		statTarget = child
+
+		if dirName != "." && parent != root {
+			statRoot = parent
+			statTarget = filepath.Join(dirName, entryName)
+		}
+	}
+
+	info, err := statRoot.Stat(statTarget)
+	if err != nil {
+		return nil
+	}
+
+	return info
+}
+
+func (cache *directoryCache) cached(path string, info os.FileInfo) (indexedDirectory, bool) {
 	stamp := stampFile(info)
 	if info.ModTime().Nanosecond() == 0 {
 		stamp = ""
@@ -189,11 +331,26 @@ func (cache *directoryCache) read(
 	if previous, ok := cache.previous[path]; ok && stamp != "" && previous.stamp == stamp {
 		if readable(filepath.Join(cache.source.Path, path)) {
 			previous.files = cache.files[path]
-			return previous, nil
+			return previous, true
 		}
 	}
 
-	entries, err := fs.ReadDir(root.FS(), path)
+	return indexedDirectory{}, false
+}
+
+func (cache *directoryCache) readDir(
+	scan directoryScan,
+	dirRoot *os.Root,
+	readTarget string,
+	path string,
+	info os.FileInfo,
+) (indexedDirectory, error) {
+	stamp := stampFile(info)
+	if info.ModTime().Nanosecond() == 0 {
+		stamp = ""
+	}
+
+	entries, err := fs.ReadDir(dirRoot.FS(), readTarget)
 	if err != nil {
 		return indexedDirectory{}, fmt.Errorf("read history directory: %w", err)
 	}

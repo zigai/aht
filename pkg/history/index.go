@@ -21,7 +21,7 @@ import (
 
 const (
 	// indexVersion is the schema version written by indexSchema.
-	indexVersion = 10
+	indexVersion = 11
 	// oldestIndexVersion is the oldest schema this build recognizes as its own;
 	// older own versions are rebuilt from native history.
 	oldestIndexVersion = 2
@@ -32,6 +32,10 @@ const (
 	indexApplicationID   = 0x41485431 // ASCII "AHT1".
 	// sqlitePrimaryCodeMask isolates a primary SQLite result code from extended codes.
 	sqlitePrimaryCodeMask = 0xff
+	minMergePages         = 16
+	partsMergeFactor      = 4
+	toolCallsMergeFactor  = 2
+	titlesMergeFactor     = 4
 )
 
 const partIndexes = `
@@ -104,7 +108,7 @@ CREATE TABLE tool_calls (
  body TEXT NOT NULL, message_id TEXT NOT NULL, line INTEGER NOT NULL, timestamp TEXT NOT NULL);
 CREATE INDEX tool_calls_conversation ON tool_calls(conversation_id,length(CAST(body AS BLOB)));
 CREATE VIRTUAL TABLE tool_calls_fts USING fts5(folded, content='', contentless_delete=1,
- tokenize='trigram case_sensitive 1');
+ detail=none, tokenize='trigram case_sensitive 1');
 CREATE TRIGGER tool_calls_delete AFTER DELETE ON tool_calls BEGIN
  DELETE FROM tool_calls_fts WHERE rowid=old.id; END;
 CREATE TABLE conversation_files (
@@ -155,30 +159,38 @@ type indexedFile struct {
 	omitted    int
 }
 type historyIndex struct {
-	db                 *sql.DB
-	conn               *indexConnection
-	tx                 *indexTransaction
-	unavailable        error
-	files              map[string]indexedFile
-	candidates         map[int64]bool
-	plans              map[int64]*indexedMatches
-	excluded           map[int64]bool
-	titles             map[int64]titleHits
-	toolHits           map[int64]toolHits
-	families           *historyFamilies
-	queries            *indexQueries
-	seen               map[string]bool
-	sources            []Source
-	sourceFilter       string
-	sourceArgs         []any
-	rebuilt            bool
-	snapshot           bool
-	wrote              bool
-	writtenBytes       int
-	pendingBytes       int
-	listed             map[int64][]indexedConversation
-	directories        []*directoryCache
-	directorySnapshots map[Source]*directoryCache
+	db                    *sql.DB
+	conn                  *indexConnection
+	tx                    *indexTransaction
+	unavailable           error
+	files                 map[string]indexedFile
+	filesByHarness        map[string][]indexedFile
+	candidates            map[int64]bool
+	plans                 map[int64]*indexedMatches
+	excluded              map[int64]bool
+	titles                map[int64]titleHits
+	toolHits              map[int64]toolHits
+	families              *historyFamilies
+	queries               *indexQueries
+	seen                  map[string]bool
+	sources               []Source
+	sourceFilter          string
+	sourceArgs            []any
+	rebuilt               bool
+	snapshot              bool
+	wrote                 bool
+	partsWrittenBytes     int
+	toolCallsWrittenBytes int
+	titlesWrittenBytes    int
+	pendingPartsBytes     int
+	pendingToolCallsBytes int
+	pendingTitlesBytes    int
+	listed                map[int64][]indexedConversation
+	listedPruned          bool
+	convFile              map[int64]int64
+	convSortKey           map[int64]int64
+	directories           []*directoryCache
+	directorySnapshots    map[Source]*directoryCache
 }
 
 // openHistoryIndex prepares the disposable search index. An empty path uses the
@@ -506,24 +518,39 @@ func (index *historyIndex) compactRebuilt(ctx context.Context) {
 }
 
 // maintain runs after a refresh that wrote: it merges full-text segments with
-// work in proportion to the text stored and returns free pages to the file
-// system.
+// work in proportion to the text stored in each full-text table and returns
+// free pages to the file system.
 func (index *historyIndex) maintain(ctx context.Context) error {
 	if !index.wrote {
 		return nil
 	}
 
-	if index.writtenBytes > 0 {
+	if index.partsWrittenBytes > 0 || index.toolCallsWrittenBytes > 0 ||
+		index.titlesWrittenBytes > 0 {
 		var pageSize int
 		if err := index.conn.queryRow("PRAGMA page_size").Scan(ctx, &pageSize); err != nil {
 			return index.failure(fmt.Errorf("read history index page size: %w", err))
 		}
 
-		pages := max(1, index.writtenBytes/max(pageSize, 1))
-		for _, table := range []string{"parts_fts", "tool_calls_fts", "titles_fts"} {
+		pageSize = max(pageSize, 1)
+
+		for _, target := range []struct {
+			table  string
+			bytes  int
+			factor int
+		}{
+			{"parts_fts", index.partsWrittenBytes, partsMergeFactor},
+			{"tool_calls_fts", index.toolCallsWrittenBytes, toolCallsMergeFactor},
+			{"titles_fts", index.titlesWrittenBytes, titlesMergeFactor},
+		} {
+			if target.bytes <= 0 {
+				continue
+			}
+
+			pages := max(minMergePages, (target.bytes*target.factor)/pageSize)
 			if _, err := index.conn.ExecContext(
 				ctx,
-				"INSERT INTO "+table+"("+table+", rank) VALUES('merge', ?)",
+				"INSERT INTO "+target.table+"("+target.table+", rank) VALUES('merge', ?)",
 				-pages,
 			); err != nil {
 				return index.failure(fmt.Errorf("merge history index: %w", err))
@@ -689,22 +716,45 @@ func (index *historyIndex) loadFiles(
 	ctx context.Context,
 	from historyScope,
 	predicate string,
-) (err error) {
+) error {
+	return index.loadFilesFiltered(ctx, from, predicate, true)
+}
+
+func (index *historyIndex) buildLoadFilesQuery(
+	from historyScope,
+	predicate string,
+	applySourceFilter bool,
+) (string, []any) {
 	if from.clause == "" {
 		from.clause = "files f"
 	}
 
-	query := "SELECT f.id,f.harness,f.path,f.stamp,f.issues,f.omitted FROM " + from.clause + " WHERE " +
-		index.sourceFilter
-	if predicate != "" {
-		query += " AND (" + predicate + ")"
+	base := "SELECT f.id,f.harness,f.path,f.stamp,f.issues,f.omitted FROM " + from.clause
+	if applySourceFilter {
+		query := base + " WHERE " + index.sourceFilter
+		if predicate != "" {
+			query += " AND (" + predicate + ")"
+		}
+
+		return query, slices.Concat(from.args, index.sourceArgs)
 	}
 
-	rows, err := index.conn.QueryContext(
-		ctx,
-		query,
-		slices.Concat(from.args, index.sourceArgs)...,
-	)
+	if predicate != "" {
+		base += " WHERE " + predicate
+	}
+
+	return base, from.args
+}
+
+func (index *historyIndex) loadFilesFiltered(
+	ctx context.Context,
+	from historyScope,
+	predicate string,
+	applySourceFilter bool,
+) (err error) {
+	query, args := index.buildLoadFilesQuery(from, predicate, applySourceFilter)
+
+	rows, err := index.conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		if isIndexContentFailure(err) || indexSQLiteCode(err) == sqlite3.SQLITE_ERROR {
 			return schemaFailure(err)
@@ -727,8 +777,7 @@ func (index *historyIndex) loadFiles(
 			return fmt.Errorf("read indexed file: %w", err)
 		}
 
-		key := file.harness + "\x00" + file.path
-		index.files[key] = file
+		index.recordLoadedFile(file)
 	}
 
 	if err = rows.Err(); err != nil {
@@ -736,6 +785,19 @@ func (index *historyIndex) loadFiles(
 	}
 
 	return nil
+}
+
+func (index *historyIndex) recordLoadedFile(file indexedFile) {
+	key := file.harness + "\x00" + file.path
+	if _, existed := index.files[key]; !existed {
+		if index.filesByHarness == nil {
+			index.filesByHarness = map[string][]indexedFile{}
+		}
+
+		index.filesByHarness[file.harness] = append(index.filesByHarness[file.harness], file)
+	}
+
+	index.files[key] = file
 }
 
 // loadCheckpoint reads the append checkpoint and first conversation row of a
@@ -779,8 +841,12 @@ func (index *historyIndex) endWrite(ctx context.Context) error {
 	}
 
 	index.wrote = true
-	index.writtenBytes += index.pendingBytes
-	index.pendingBytes = 0
+	index.partsWrittenBytes += index.pendingPartsBytes
+	index.toolCallsWrittenBytes += index.pendingToolCallsBytes
+	index.titlesWrittenBytes += index.pendingTitlesBytes
+	index.pendingPartsBytes = 0
+	index.pendingToolCallsBytes = 0
+	index.pendingTitlesBytes = 0
 
 	return nil
 }
@@ -790,7 +856,11 @@ func (index *historyIndex) endWrite(ctx context.Context) error {
 func (index *historyIndex) rollbackWrite(ctx context.Context) error {
 	tx := index.tx
 
-	index.tx, index.pendingBytes = nil, 0
+	index.tx = nil
+	index.pendingPartsBytes = 0
+	index.pendingToolCallsBytes = 0
+	index.pendingTitlesBytes = 0
+
 	if tx == nil {
 		return nil
 	}

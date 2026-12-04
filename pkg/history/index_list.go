@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -20,25 +21,9 @@ import (
 // histories, whose tool calls count for the conversations they fold into.
 func (index *historyIndex) prefetchConversations(ctx context.Context, s *queryPlan) error {
 	index.listed = map[int64][]indexedConversation{}
+	index.listedPruned = false
 	seen := map[int64]bool{}
-
-	predicate, args := index.listSelectionSQL(s.query.Filter)
-	if s.query.filtersTools() {
-		if len(index.toolHits) == 0 {
-			predicate += " AND (f.issues<>'[]' AND f.issues<>'')"
-		} else {
-			predicate += " AND (c.id IN (SELECT value FROM json_each(?)) OR (f.issues<>'[]' AND f.issues<>''))"
-
-			args = append(args, idList(slices.Collect(maps.Keys(index.toolHits))))
-		}
-	}
-
-	if s.sessionPrefix != "" {
-		session, values := sessionPrefixSQL(s.sessionPrefix)
-		predicate += " AND " + session
-
-		args = append(args, values...)
-	}
+	predicate, args := index.listSelectionPredicate(s)
 
 	from := historyScope{clause: "conversations c JOIN files f ON f.id=c.file_id", args: nil}
 	// Selective conversation columns lead; otherwise the planner walks every
@@ -47,7 +32,8 @@ func (index *historyIndex) prefetchConversations(ctx context.Context, s *queryPl
 		from.clause = "conversations c CROSS JOIN files f ON f.id=c.file_id"
 	}
 
-	if err := index.listConversations(ctx, from, predicate, args, seen); err != nil {
+	hasChild, err := index.prefetchListedPrimary(ctx, s, from, predicate, args, seen)
+	if err != nil {
 		return err
 	}
 
@@ -58,16 +44,18 @@ func (index *historyIndex) prefetchConversations(ctx context.Context, s *queryPl
 		args:   nil,
 	}
 
-	if err := index.listConversations(
-		ctx,
-		conversationsByFile,
-		index.sourceFilter+" AND f.id IN (SELECT p.id FROM files ch JOIN files p ON "+
-			"p.harness=ch.harness AND p.path=ch.parent_path WHERE ch.parent_path<>'' AND "+
-			"ch.id IN (SELECT value FROM json_each(?)))",
-		append(slices.Clone(index.sourceArgs), selected),
-		seen,
-	); err != nil {
-		return err
+	if hasChild && len(index.listed) > 0 {
+		if err := index.listConversations(
+			ctx,
+			conversationsByFile,
+			index.sourceFilter+" AND f.id IN (SELECT p.id FROM files ch JOIN files p ON "+
+				"p.harness=ch.harness AND p.path=ch.parent_path WHERE ch.parent_path<>'' AND "+
+				"ch.id IN (SELECT value FROM json_each(?)))",
+			append(slices.Clone(index.sourceArgs), selected),
+			seen,
+		); err != nil {
+			return err
+		}
 	}
 
 	if s.query.filtersTools() {
@@ -93,6 +81,139 @@ func (index *historyIndex) prefetchConversations(ctx context.Context, s *queryPl
 	}
 
 	return nil
+}
+
+func (index *historyIndex) listSelectionPredicate(s *queryPlan) (string, []any) {
+	predicate, args := index.listSelectionSQL(s.query.Filter)
+	if s.query.filtersTools() {
+		if len(index.toolHits) == 0 {
+			predicate += " AND (f.issues<>'[]' AND f.issues<>'')"
+		} else {
+			predicate += " AND (c.id IN (SELECT value FROM json_each(?)) OR (f.issues<>'[]' AND f.issues<>''))"
+
+			args = append(args, idList(slices.Collect(maps.Keys(index.toolHits))))
+		}
+	}
+
+	if s.sessionPrefix != "" {
+		session, values := sessionPrefixSQL(s.sessionPrefix)
+		predicate += " AND " + session
+
+		args = append(args, values...)
+	}
+
+	return predicate, args
+}
+
+func (index *historyIndex) prefetchListedPrimary(
+	ctx context.Context,
+	s *queryPlan,
+	from historyScope,
+	predicate string,
+	args []any,
+	seen map[int64]bool,
+) (bool, error) {
+	tracker := newSnapshotTopTracker(s)
+	if !index.snapshot || s.query.filtersTools() || tracker == nil {
+		return true, index.listConversations(ctx, from, predicate, args, seen)
+	}
+
+	pruned, hasChild, err := index.listTopConversations(
+		ctx,
+		s,
+		tracker,
+		from,
+		predicate,
+		args,
+		seen,
+	)
+	if err != nil {
+		return false, err
+	}
+
+	index.listedPruned = pruned
+
+	return hasChild, nil
+}
+
+func topListFromClause(s *queryPlan, tracker *snapshotTopTracker, from historyScope) string {
+	if (tracker.sort == "" || tracker.sort == SortUpdated) &&
+		len(s.query.Dirs) == 0 && len(s.query.Harnesses) == 0 &&
+		s.query.GitBranch == "" && s.sessionPrefix == "" {
+		return "conversations c INDEXED BY conversations_active CROSS JOIN files f ON f.id=c.file_id"
+	}
+
+	return from.clause
+}
+
+func (index *historyIndex) listTopConversations(
+	ctx context.Context,
+	s *queryPlan,
+	tracker *snapshotTopTracker,
+	from historyScope,
+	predicate string,
+	args []any,
+	seen map[int64]bool,
+) (_ bool, _ bool, err error) {
+	clause := topListFromClause(s, tracker, from)
+	expr := tracker.orderExpr()
+	query := "SELECT c.id,c.file_id," + expr + ",c.metadata,f.parent_path FROM " + clause +
+		" WHERE " + predicate + " ORDER BY " + expr + " DESC"
+
+	rows, err := index.conn.QueryContext(ctx, query, slices.Concat(from.args, args)...)
+	if err != nil {
+		return false, false, index.failure(fmt.Errorf("prefetch indexed conversations: %w", err))
+	}
+	defer func() { err = errors.Join(err, rows.Close()) }()
+
+	var (
+		pruned   bool
+		hasChild bool
+	)
+
+	for rows.Next() {
+		var (
+			conversation indexedConversation
+			fileID       int64
+			sortKey      int64
+			metadata     string
+			parentPath   string
+		)
+		if err := rows.Scan(
+			&conversation.id,
+			&fileID,
+			&sortKey,
+			&metadata,
+			&parentPath,
+		); err != nil {
+			return false, false, fmt.Errorf("read listed conversation: %w", err)
+		}
+
+		if seen[conversation.id] {
+			continue
+		}
+
+		if tracker.done(sortKey) {
+			pruned = true
+			break
+		}
+
+		if err := json.Unmarshal([]byte(metadata), &conversation.conversation); err != nil {
+			return false, false, fmt.Errorf("decode listed conversation: %w", err)
+		}
+
+		seen[conversation.id] = true
+		index.listed[fileID] = append(index.listed[fileID], conversation)
+		hasChild = hasChild || parentPath != ""
+
+		tracker.record(conversation.conversation, parentPath == "")
+	}
+
+	if err := rows.Err(); err != nil {
+		return false, false, fmt.Errorf("scan listed conversations: %w", err)
+	}
+
+	return pruned, hasChild, nil
 }
 
 func (index *historyIndex) listConversations(
@@ -147,16 +268,28 @@ func (index *historyIndex) snapshotFiles(source Source, directory bool) []histor
 		}
 	}
 
-	var files []historyFile
+	var (
+		files         []historyFile
+		prefix, upper string
+	)
+	if directory {
+		prefix, upper = subtreeBounds(root)
+	}
 
-	for _, file := range index.files {
-		if file.harness != string(source.Harness) ||
-			(directory && !within(file.path, root)) || (!directory && file.path != root) {
+	candidates := index.filesByHarness[string(source.Harness)]
+	formatOf := adapters.TranscriptFor(source.Harness).Format
+
+	for _, file := range candidates {
+		if directory {
+			if file.path != root && (file.path < prefix || file.path >= upper) {
+				continue
+			}
+		} else if file.path != root {
 			continue
 		}
 
 		path := file.path
-		format := adapters.TranscriptFor(source.Harness).Format(path)
+		format := formatOf(path)
 		files = append(files, historyFile{
 			path:       path,
 			database:   format == transcript.FormatDatabase,

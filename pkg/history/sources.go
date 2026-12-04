@@ -288,9 +288,17 @@ func groupChildren(h registry.Harness, files []historyFile) []historyFile {
 	return grouped
 }
 
-func rootFile(h registry.Harness, root *os.Root, base string, relative string) historyFile {
+func rootFileWithInfo(
+	h registry.Harness,
+	root *os.Root,
+	base string,
+	relative string,
+	cached os.FileInfo,
+) historyFile {
 	absolute := filepath.Join(base, relative)
-	if adapters.TranscriptFor(h).Format(relative) == transcript.FormatDatabase {
+
+	format := adapters.TranscriptFor(h).Format(relative)
+	if format == transcript.FormatDatabase {
 		return historyFile{
 			path:       absolute,
 			database:   true,
@@ -301,12 +309,17 @@ func rootFile(h registry.Harness, root *os.Root, base string, relative string) h
 		}
 	}
 
+	statFn := func() (os.FileInfo, error) { return root.Stat(relative) }
+	if cached != nil {
+		statFn = func() (os.FileInfo, error) { return cached, nil }
+	}
+
 	return historyFile{
 		path:       absolute,
 		database:   false,
-		compressed: adapters.TranscriptFor(h).Format(relative) == transcript.FormatCompressed,
+		compressed: format == transcript.FormatCompressed,
 		open:       func() (*os.File, error) { return root.Open(relative) },
-		stat:       func() (os.FileInfo, error) { return root.Stat(relative) },
+		stat:       statFn,
 		children:   nil,
 	}
 }

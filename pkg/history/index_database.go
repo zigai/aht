@@ -753,8 +753,6 @@ func (index *historyIndex) storeDatabaseByFingerprints(
 		}
 	}
 
-	index.pendingBytes += sink.textBytes
-
 	return databaseModeResult{
 		resumed:     true,
 		bytesParsed: int64(sink.textBytes),
@@ -813,8 +811,6 @@ func (index *historyIndex) storeDatabaseByDigests(
 		}
 	}
 
-	index.pendingBytes += sink.textBytes
-
 	return databaseModeResult{
 		resumed:     true,
 		bytesParsed: dbState.fileSize,
@@ -863,8 +859,6 @@ func (index *historyIndex) storeDatabaseFull(
 	if sink.err != nil {
 		return databaseModeResult{}, sink.err
 	}
-
-	index.pendingBytes += sink.textBytes
 
 	return databaseModeResult{
 		resumed:     false,

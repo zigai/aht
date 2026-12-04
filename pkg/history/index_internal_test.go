@@ -5268,7 +5268,13 @@ func TestAnyOfGroupsAndToolCallsUseFullText(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		if !strings.Contains(statement, table.fullText+" MATCH ?") || verify ||
+		if table.detailNone {
+			wantExpr := `("ice" AND "cea" AND "eax" AND "axe") OR ("pgc" AND "gcr" AND "cru" AND "rud")`
+			if !strings.Contains(statement, table.fullText+" MATCH ?") || !verify ||
+				!slices.Contains(args, any(wantExpr)) {
+				t.Fatalf("%s plan = %s %#v verify=%t", table.name, statement, args, verify)
+			}
+		} else if !strings.Contains(statement, table.fullText+" MATCH ?") || verify ||
 			!slices.Contains(args, any(`"iceaxe" OR "pgcrud"`)) {
 			t.Fatalf("%s plan = %s %#v verify=%t", table.name, statement, args, verify)
 		}

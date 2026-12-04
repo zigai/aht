@@ -25,12 +25,85 @@ var foldCaser = cases.Fold()
 // ligatures such as ﬃ with ffi. Folding can lengthen its input, so callers must
 // translate offsets with foldRuneIndex instead of comparing rune counts.
 func fold(text string) string {
-	text = strings.ToLower(text)
-	if isASCII([]byte(text)) {
-		return text
+	if isASCIIString(text) {
+		return strings.ToLower(text)
 	}
 
-	return foldCaser.String(text)
+	return foldCaser.String(strings.ToLower(text))
+}
+
+func isASCIIString(text string) bool {
+	for i := range len(text) {
+		if text[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+
+	return true
+}
+
+func containsASCIIFold(haystack string, needle string) bool {
+	n := len(needle)
+	if n == 0 {
+		return true
+	}
+
+	if n > len(haystack) {
+		return false
+	}
+
+	first := needle[0]
+	hasUpper := first >= 'a' && first <= 'z'
+	upper := first - ('a' - 'A')
+
+	for start := 0; start+n <= len(haystack); {
+		offset := findASCIIFoldByte(haystack[start:], first, upper, hasUpper)
+		if offset < 0 {
+			return false
+		}
+
+		start += offset
+		if start+n > len(haystack) {
+			return false
+		}
+
+		if equalASCIIFold(haystack[start+1:start+n], needle[1:]) {
+			return true
+		}
+
+		start++
+	}
+
+	return false
+}
+
+func findASCIIFoldByte(haystack string, lower byte, upper byte, hasUpper bool) int {
+	offset := strings.IndexByte(haystack, lower)
+	if !hasUpper {
+		return offset
+	}
+
+	upperOffset := strings.IndexByte(haystack, upper)
+	if offset < 0 || (upperOffset >= 0 && upperOffset < offset) {
+		return upperOffset
+	}
+
+	return offset
+}
+
+func equalASCIIFold(haystack string, needle string) bool {
+	for i := range len(needle) {
+		b := haystack[i]
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+
+		if b != needle[i] {
+			return false
+		}
+	}
+
+	return true
 }
 
 // foldRuneIndex maps a rune offset in fold(text) to the smallest rune index i

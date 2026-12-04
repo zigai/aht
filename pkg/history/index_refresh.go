@@ -24,7 +24,7 @@ import (
 
 const (
 	hashChunkBytes    = 64 << 10
-	refreshBatchBytes = 256 << 10
+	refreshBatchBytes = 2 << 20
 )
 
 // errStaleResume reports that another process rewrote a history's index entry
@@ -1266,8 +1266,6 @@ func (index *historyIndex) writeRefreshWithStatements(
 		return indexedFile{}, err
 	}
 
-	index.pendingBytes += writer.textBytes()
-
 	current.resumeID = first
 
 	return index.saveRefresh(ctx, source, path, result, current)
@@ -1435,6 +1433,8 @@ func (index *historyIndex) upsertConversation(
 		if _, err := statements.insertTitle.ExecContext(ctx, id, fold(title)); err != nil {
 			return 0, index.failure(fmt.Errorf("index conversation title: %w", err))
 		}
+
+		index.pendingTitlesBytes += len(title)
 	}
 
 	return id, nil
@@ -1558,6 +1558,12 @@ func (index *historyIndex) insertParts(
 
 		if _, err := fullText.ExecContext(ctx, id, fold(part.Text)); err != nil {
 			return index.failure(fmt.Errorf("index full-text message: %w", err))
+		}
+
+		if part.Role == RoleToolCall {
+			index.pendingToolCallsBytes += len(part.Text)
+		} else {
+			index.pendingPartsBytes += len(part.Text)
 		}
 	}
 
