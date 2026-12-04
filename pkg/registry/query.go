@@ -166,9 +166,11 @@ func matchesFilterState(session Session, filter Filter) bool {
 		return false
 	}
 
-	if filter.Activity != "" &&
-		(session.Activity() == nil || *session.Activity() != filter.Activity) {
-		return false
+	if filter.Activity != "" {
+		activity, ok := session.activityValue()
+		if !ok || activity != filter.Activity {
+			return false
+		}
 	}
 
 	return true

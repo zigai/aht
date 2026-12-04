@@ -491,7 +491,9 @@ func (s *MemoryStore) reduceCommandLocked(ctx context.Context, pending *pendingC
 	candidate := cloneRegistrySnapshotForMutation(s.snapshot)
 	pending.entry.Sequence = candidate.JournalSequence + 1
 
-	result, err := s.reducer.applyJournalEntry(ctx, &candidate, pending.entry)
+	before := State{Sessions: s.snapshot.Sessions, UpdatedAt: s.snapshot.UpdatedAt}
+
+	result, err := s.reducer.applyJournalEntryAgainst(ctx, &candidate, before, pending.entry)
 	if err != nil {
 		return err
 	}

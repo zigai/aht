@@ -1,7 +1,6 @@
 package registry
 
 import (
-	"reflect"
 	"time"
 )
 
@@ -65,15 +64,15 @@ func (support DetailSupport) Supports(activity Activity) bool {
 		activity == ActivityWaiting && (support.Permission || support.Question)
 }
 
-func hasDetailActivity(activity *Activity) bool {
-	return activity != nil && (*activity == ActivityWaiting || *activity == ActivityFailed)
+func hasDetailActivityValue(activity Activity, ok bool) bool {
+	return ok && (activity == ActivityWaiting || activity == ActivityFailed)
 }
 
 func (s *Session) resolveDetail(policy Policy, now time.Time) {
 	s.Detail = nil
 
-	activity := s.Activity()
-	if s.Presence() != PresenceLive || !hasDetailActivity(activity) {
+	activity, ok := s.activityValue()
+	if s.Presence() != PresenceLive || !hasDetailActivityValue(activity, ok) {
 		return
 	}
 
@@ -89,7 +88,7 @@ func (s *Session) resolveDetail(policy Policy, now time.Time) {
 		return
 	}
 
-	evidence, support, detailAuthority := s.selectedDetail(policy, *activity, decision.Authority)
+	evidence, support, detailAuthority := s.selectedDetail(policy, activity, decision.Authority)
 
 	detail := StateDetail{
 		Value:      "",
@@ -97,15 +96,15 @@ func (s *Session) resolveDetail(policy Policy, now time.Time) {
 		Authority:  detailAuthority,
 		ObservedAt: time.Time{},
 	}
-	if !support.Supports(*activity) {
+	if !support.Supports(activity) {
 		detail.Quality = DetailQualityUnsupported
 	}
 
-	if *activity == ActivityFailed {
+	if activity == ActivityFailed {
 		detail.Value = ActivityDetailGeneral
 	}
 
-	if evidence != nil && evidence.Value.ValidFor(*activity) {
+	if evidence != nil && evidence.Value.ValidFor(activity) {
 		detail.Value, detail.ObservedAt, detail.Quality = evidence.Value, evidence.ObservedAt, DetailQualityCurrent
 		// A terminal record is the program's standing state, so it does not age.
 		if detailAuthority != AuthorityTerminal &&
@@ -245,16 +244,16 @@ func validDetailEvidence(detail *DetailEvidence, activity *Activity) bool {
 		activity != nil && detail.Value.ValidFor(*activity) && !detail.ObservedAt.IsZero()
 }
 
-func validStateDetail(detail *StateDetail, activity *Activity) bool {
+func validStateDetailValue(detail *StateDetail, activity Activity, ok bool) bool {
 	if detail == nil {
 		return true
 	}
 
-	if !hasDetailActivity(activity) || !optionalAuthorityValid(detail.Authority) {
+	if !hasDetailActivityValue(activity, ok) || !optionalAuthorityValid(detail.Authority) {
 		return false
 	}
 
-	if detail.Value != "" && !detail.Value.ValidFor(*activity) {
+	if detail.Value != "" && !detail.Value.ValidFor(activity) {
 		return false
 	}
 
@@ -270,12 +269,26 @@ func validStateDetail(detail *StateDetail, activity *Activity) bool {
 }
 
 func (s *MemoryStore) detailsCurrentLocked() bool {
-	now := s.now().UTC()
+	var now time.Time
+
 	for _, stored := range s.snapshot.Sessions {
+		activity, ok := stored.activityValue()
+		if stored.Presence() != PresenceLive || !hasDetailActivityValue(activity, ok) {
+			if stored.Detail != nil {
+				return false
+			}
+
+			continue
+		}
+
+		if now.IsZero() {
+			now = s.now().UTC()
+		}
+
 		session := stored
 		session.resolveDetail(s.reducer.rules.Policy(session.Harness), now)
 
-		if !reflect.DeepEqual(stored.Detail, session.Detail) {
+		if !stateDetailEqual(stored.Detail, session.Detail) {
 			return false
 		}
 	}
@@ -283,18 +296,44 @@ func (s *MemoryStore) detailsCurrentLocked() bool {
 	return true
 }
 
+func (s *MemoryStore) hasAgingDetailLocked() bool {
+	for _, stored := range s.snapshot.Sessions {
+		if stored.Presence() != PresenceLive || stored.Detail == nil {
+			continue
+		}
+
+		if stored.Detail.Quality == DetailQualityCurrent &&
+			stored.Detail.Authority != AuthorityTerminal {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (s *MemoryStore) refreshDetailsLocked() {
 	var (
 		candidate snapshot
 		changes   []Change
+		now       time.Time
 	)
 
-	now := s.now().UTC()
 	for id, stored := range s.snapshot.Sessions {
+		activity, ok := stored.activityValue()
+		if stored.Presence() != PresenceLive || !hasDetailActivityValue(activity, ok) {
+			if stored.Detail == nil {
+				continue
+			}
+		}
+
+		if now.IsZero() {
+			now = s.now().UTC()
+		}
+
 		session := stored
 		session.resolveDetail(s.reducer.rules.Policy(session.Harness), now)
 
-		if reflect.DeepEqual(stored.Detail, session.Detail) {
+		if stateDetailEqual(stored.Detail, session.Detail) {
 			continue
 		}
 

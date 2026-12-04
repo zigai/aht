@@ -224,9 +224,17 @@ func (r Reducer) applyJournalEntry(
 	snap *snapshot,
 	entry journalEntry,
 ) (journalResult, error) {
-	var result journalResult
-
 	before := State{Sessions: maps.Clone(snap.Sessions), UpdatedAt: snap.UpdatedAt}
+	return r.applyJournalEntryAgainst(ctx, snap, before, entry)
+}
+
+func (r Reducer) applyJournalEntryAgainst(
+	ctx context.Context,
+	snap *snapshot,
+	before State,
+	entry journalEntry,
+) (journalResult, error) {
+	var result journalResult
 
 	switch {
 	case entry.Reset:

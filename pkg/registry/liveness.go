@@ -65,19 +65,28 @@ func (s Session) Presence() Presence {
 	return PresenceUnknown
 }
 
-func (s Session) Activity() *Activity {
+func (s Session) activityValue() (Activity, bool) {
 	switch state := s.Liveness.(type) {
 	case Live:
-		return new(state.Activity)
+		return state.Activity, true
 	case Unknown:
-		return new(state.Activity)
+		return state.Activity, true
 	case Gone:
-		return nil
+		return "", false
 	case nil:
-		return new(ActivityUnknown)
+		return ActivityUnknown, true
 	}
 
-	return nil
+	return "", false
+}
+
+func (s Session) Activity() *Activity {
+	activity, ok := s.activityValue()
+	if !ok {
+		return nil
+	}
+
+	return new(activity)
 }
 
 func (s Session) Decision() *ActivityDecision {

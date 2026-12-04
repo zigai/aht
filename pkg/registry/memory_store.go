@@ -21,6 +21,12 @@ const (
 	// defaultBackgroundPersistInterval bounds how long state that consumers
 	// cannot see, such as refreshed evidence timestamps, stays memory-only.
 	defaultBackgroundPersistInterval = time.Minute
+	// defaultIdlePersistenceCheck bounds how often a completely clean store
+	// checks for external fallback journal writes without taking a file lock.
+	defaultIdlePersistenceCheck = 10 * time.Second
+	// defaultRevisionWatchInterval bounds how often WaitForRevision rechecks
+	// external fallback writes when no session has an aging activity detail.
+	defaultRevisionWatchInterval = 5 * time.Second
 
 	// DefaultTombstoneTTL is how long a MemoryStore keeps an identified gone
 	// session so late native reports from the ended incarnation are rejected.
@@ -376,33 +382,25 @@ func (s *MemoryStore) WaitForRevision(
 	after uint64,
 	filter Filter,
 ) (StateSnapshot, error) {
+	var timer *time.Timer
+	defer stopTimer(&timer)
+
 	for {
 		if err := ctx.Err(); err != nil {
 			return StateSnapshot{}, fmt.Errorf("waiting for registry revision: %w", err)
 		}
 
-		unlock, err := s.lockCurrent(ctx)
+		state, changed, delay, ready, err := s.pollRevision(ctx, after, filter)
 		if err != nil {
 			return StateSnapshot{}, err
 		}
 
-		if s.revision > after {
-			state := s.stateLocked(filter)
-
-			unlock()
-
+		if ready {
 			return state, nil
 		}
 
-		changed := s.stateChanged
-
-		unlock()
-
-		select {
-		case <-ctx.Done():
-			return StateSnapshot{}, fmt.Errorf("waiting for registry revision: %w", ctx.Err())
-		case <-changed:
-		case <-time.After(defaultPersistenceSettle):
+		if err := waitRevisionSignal(ctx, changed, &timer, delay); err != nil {
+			return StateSnapshot{}, err
 		}
 	}
 }
@@ -438,49 +436,206 @@ func (s *MemoryStore) Reset(ctx context.Context) (ResetResult, error) {
 // interval, or on shutdown. The caller owns this loop and must cancel ctx
 // before discarding the store.
 func (s *MemoryStore) RunPersistence(ctx context.Context) error {
+	var timer *time.Timer
+	defer stopTimer(&timer)
+
 	for {
-		select {
-		case <-ctx.Done():
-			return s.flushOnShutdown(ctx)
-		case <-s.dirty:
-		case <-time.After(defaultPersistenceMaxDelay):
-			if err := s.persist(ctx, false); err != nil {
-				if ctx.Err() != nil {
-					return s.flushOnShutdown(ctx)
-				}
-
-				return fmt.Errorf("persisting registry snapshot: %w", err)
-			}
-
-			continue
-		}
-
-		if err := s.coalescePersistence(ctx); err != nil {
+		wokeDirty, done := s.waitPersistenceEvent(ctx, &timer)
+		if done {
 			return s.flushOnShutdown(ctx)
 		}
 
-		if err := s.persist(ctx, false); err != nil {
-			if ctx.Err() != nil {
+		if wokeDirty {
+			if err := s.coalescePersistence(ctx); err != nil {
 				return s.flushOnShutdown(ctx)
 			}
+		}
 
-			return fmt.Errorf("persisting registry snapshot: %w", err)
+		if err := s.persistIfNeeded(ctx); err != nil {
+			return err
 		}
 	}
+}
+
+func (s *MemoryStore) pollRevision(
+	ctx context.Context,
+	after uint64,
+	filter Filter,
+) (StateSnapshot, <-chan struct{}, time.Duration, bool, error) {
+	unlock, err := s.lockCurrent(ctx)
+	if err != nil {
+		return StateSnapshot{}, nil, 0, false, err
+	}
+	defer unlock()
+
+	if s.revision > after {
+		return s.stateLocked(filter), nil, 0, true, nil
+	}
+
+	delay := defaultRevisionWatchInterval
+	if s.hasAgingDetailLocked() {
+		delay = defaultPersistenceSettle
+	}
+
+	return StateSnapshot{}, s.stateChanged, delay, false, nil
+}
+
+func waitRevisionSignal(
+	ctx context.Context,
+	changed <-chan struct{},
+	timer **time.Timer,
+	delay time.Duration,
+) error {
+	resetTimer(timer, delay)
+
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("waiting for registry revision: %w", ctx.Err())
+	case <-changed:
+		drainTimer(*timer)
+		return nil
+	case <-(*timer).C:
+		return nil
+	}
+}
+
+func stopTimer(timer **time.Timer) {
+	if *timer != nil {
+		(*timer).Stop()
+	}
+}
+
+func resetTimer(timer **time.Timer, delay time.Duration) {
+	if *timer == nil {
+		*timer = time.NewTimer(delay)
+		return
+	}
+
+	(*timer).Reset(delay)
+}
+
+func drainTimer(timer *time.Timer) {
+	if !timer.Stop() {
+		select {
+		case <-timer.C:
+		default:
+		}
+	}
+}
+
+func (s *MemoryStore) waitPersistenceEvent(
+	ctx context.Context,
+	timer **time.Timer,
+) (bool, bool) {
+	resetTimer(timer, s.nextPersistenceWait())
+
+	select {
+	case <-ctx.Done():
+		return false, true
+	case <-s.dirty:
+		drainTimer(*timer)
+		return true, false
+	case <-(*timer).C:
+		return false, false
+	}
+}
+
+func (s *MemoryStore) persistIfNeeded(ctx context.Context) error {
+	if !s.persistNeeded() {
+		return nil
+	}
+
+	if err := s.persist(ctx, false); err != nil {
+		if ctx.Err() != nil {
+			return s.flushOnShutdown(ctx)
+		}
+
+		return fmt.Errorf("persisting registry snapshot: %w", err)
+	}
+
+	return nil
+}
+
+func (s *MemoryStore) nextPersistenceWait() time.Duration {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.hasAnyTombstonesLocked() {
+		return defaultPersistenceMaxDelay
+	}
+
+	if s.storageRevision > s.persistedRevision {
+		if s.unjournaledRevision > s.persistedRevision {
+			return defaultPersistenceSettle
+		}
+
+		interval := s.backgroundPersistInterval
+		if s.visibleRevision > s.persistedRevision {
+			interval = s.visiblePersistInterval
+		}
+
+		remaining := interval - time.Since(s.persistedAt)
+		if remaining <= 0 {
+			return defaultPersistenceSettle
+		}
+
+		return remaining
+	}
+
+	return defaultIdlePersistenceCheck
+}
+
+func (s *MemoryStore) hasAnyTombstonesLocked() bool {
+	if len(s.snapshot.EndedProcesses) > 0 {
+		return true
+	}
+
+	for _, session := range s.snapshot.Sessions {
+		if session.Presence() == PresenceGone {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (s *MemoryStore) persistNeeded() bool {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.owner == nil {
+		return false
+	}
+
+	if !s.filesUnchangedLocked() {
+		return true
+	}
+
+	if hasExpiredTombstones(s.snapshot, s.now().UTC(), s.tombstoneTTL) {
+		return true
+	}
+
+	return s.persistDueLocked(false)
 }
 
 func (s *MemoryStore) stateLocked(filter Filter) StateSnapshot {
 	sessions := make([]Session, 0, len(s.snapshot.Sessions))
 	for _, stored := range s.snapshot.Sessions {
+		if !matchesFilterState(stored, filter) || !matchesFilterScope(stored, filter) {
+			continue
+		}
+
 		session := cloneSessionValue(stored)
 		session.SchemaVersion = storeSchemaVersion
 		sessions = append(sessions, session)
 	}
 
+	sortSessions(sessions)
+
 	return StateSnapshot{
 		Revision:  s.revision,
 		UpdatedAt: s.snapshot.UpdatedAt,
-		Sessions:  FilterSessions(sessions, filter),
+		Sessions:  sessions,
 	}
 }
 

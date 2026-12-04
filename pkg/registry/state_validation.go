@@ -23,7 +23,11 @@ func storedSessionCorruption(id string, session Session) string {
 		return reason
 	}
 
-	if !validStateDetail(session.Detail, session.Activity()) {
+	if activity, ok := session.activityValue(); !validStateDetailValue(
+		session.Detail,
+		activity,
+		ok,
+	) {
 		return "invalid activity detail"
 	}
 
@@ -54,7 +58,7 @@ func storedSessionStateCorruption(session Session) string {
 		return "missing liveness"
 	}
 
-	if activity := session.Activity(); activity != nil && !activity.Valid() {
+	if activity, ok := session.activityValue(); ok && !activity.Valid() {
 		return "invalid activity"
 	}
 

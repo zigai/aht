@@ -61,6 +61,23 @@ func isMatchingProvisionalProcess(
 		provisional.Process.Equal(process)
 }
 
+func (r Reducer) hasConflictingProcessSession(
+	sessions map[string]Session,
+	observation Observation,
+) bool {
+	if observation.ProcessIdentity() == nil || !observation.ProcessIdentity().Complete() {
+		return false
+	}
+
+	for id := range sessions {
+		if replace, _ := r.conflictingSessionReplacement(sessions[id], observation); replace {
+			return true
+		}
+	}
+
+	return false
+}
+
 func (r Reducer) retireConflictingProcessSessions(
 	sessions map[string]Session,
 	observation Observation,

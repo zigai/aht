@@ -40,9 +40,7 @@ func (r Reducer) applyObservationBatch(
 			continue
 		}
 
-		candidate := maps.Clone(snap.Sessions)
-
-		session, keep, err := r.reduceOne(candidate, observation, receivedAt)
+		candidate, session, keep, err := r.reduceOne(snap.Sessions, observation, receivedAt)
 		if errors.Is(err, errObservationDropped) {
 			snap.dropped = append(snap.dropped, err)
 
@@ -71,24 +69,66 @@ func (r Reducer) reduceOne(
 	sessions map[string]Session,
 	observation Observation,
 	receivedAt time.Time,
-) (Session, bool, error) {
+) (map[string]Session, Session, bool, error) {
 	var empty Session
 
 	match := matchSession(sessions, observation)
-
 	at := observationTime(observation.At, receivedAt)
-	if err := r.retireConflictingProcessSessions(
-		sessions,
-		observation,
-		at,
-		receivedAt,
-	); err != nil {
-		return sessions[match.droppedID], false, err
+
+	work, err := r.prepareReductionSessions(sessions, match, observation, at, receivedAt)
+	if err != nil {
+		return sessions, sessions[match.droppedID], false, err
 	}
 
-	if match.id == match.processID {
+	id := match.id
+	if id == "" && !r.observationCreatesSession(observation) {
+		return work, empty, false, nil
+	}
+
+	session := targetReductionSession(work, id, observation, receivedAt)
+
+	session, err = r.reduceSession(work, session, observation, at, receivedAt)
+	if err != nil {
+		return sessions, sessions[match.droppedID], false, err
+	}
+
+	work[session.ID] = session
+
+	return work, session, true, nil
+}
+
+func (r Reducer) prepareReductionSessions(
+	sessions map[string]Session,
+	match sessionMatch,
+	observation Observation,
+	at time.Time,
+	receivedAt time.Time,
+) (map[string]Session, error) {
+	work := sessions
+	cloned := false
+
+	if r.hasConflictingProcessSession(work, observation) {
+		work = maps.Clone(sessions)
+		cloned = true
+
+		if err := r.retireConflictingProcessSessions(
+			work,
+			observation,
+			at,
+			receivedAt,
+		); err != nil {
+			return nil, err
+		}
+	}
+
+	if match.id == match.processID && match.identityID != "" && match.processID != "" &&
+		match.identityID != match.processID {
+		if !cloned {
+			work = maps.Clone(sessions)
+		}
+
 		reconcileIdentityProcessSessions(
-			sessions,
+			work,
 			observation,
 			at,
 			match.identityID,
@@ -96,33 +136,29 @@ func (r Reducer) reduceOne(
 		)
 	}
 
-	id := match.id
-	if id == "" && !r.observationCreatesSession(observation) {
-		return empty, false, nil
-	}
+	return work, nil
+}
 
+func targetReductionSession(
+	work map[string]Session,
+	id string,
+	observation Observation,
+	receivedAt time.Time,
+) Session {
 	if id == "" {
 		id = sessionIDForObservation(observation)
 	}
 
-	session := sessions[id]
+	session := work[id]
 	if session.ID != "" && session.Harness != observation.Harness {
-		id = sessionIDForObservation(observation)
-		session = empty
+		return newSession(sessionIDForObservation(observation), observation.Harness, receivedAt)
 	}
 
 	if session.ID == "" {
-		session = newSession(id, observation.Harness, receivedAt)
+		return newSession(id, observation.Harness, receivedAt)
 	}
 
-	session, err := r.reduceSession(sessions, session, observation, at, receivedAt)
-	if err != nil {
-		return sessions[match.droppedID], false, err
-	}
-
-	sessions[session.ID] = session
-
-	return session, true, nil
+	return session
 }
 
 func (r Reducer) reduceSession(
