@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"runtime/debug"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 const (
 	realtimeComponentCount = 4
 	trackerGCPercent       = 400
+	trackerMemoryLimit     = 32 << 20
 )
 
 var errObserverRunDegraded = errors.New("observer reconciliation degraded")
@@ -189,8 +191,12 @@ func (app *application) runRealtimeObserver(
 	defer cancel()
 
 	// The tracker's heap is small, so collecting less often trades a few
-	// megabytes for a quarter of its CPU.
+	// megabytes for a quarter of its CPU, while a soft limit caps RSS spikes.
 	defer debug.SetGCPercent(debug.SetGCPercent(trackerGCPercent))
+
+	if debug.SetMemoryLimit(-1) == math.MaxInt64 {
+		defer debug.SetMemoryLimit(debug.SetMemoryLimit(trackerMemoryLimit))
+	}
 
 	results := make(chan trackerComponentResult, realtimeComponentCount)
 	run := func(name string, operation func() error) {
