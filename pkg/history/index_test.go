@@ -1450,6 +1450,130 @@ INSERT INTO sessions VALUES('s','title',1,2); INSERT INTO messages VALUES(1,'s',
 	requireIndexedMatches(t, c, history.Query{Terms: []string{"after"}}, 0)
 }
 
+func TestIndexIncrementalPartDatabaseRefresh(t *testing.T) {
+	t.Parallel()
+
+	t.Run("v1", func(t *testing.T) {
+		t.Parallel()
+
+		db := databaseFixture(
+			t,
+			"opencode-v1.db",
+			"CREATE TABLE session("+
+				"id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER);\n"+
+				"CREATE TABLE message(id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);\n"+
+				"CREATE TABLE part("+
+				"id TEXT PRIMARY KEY, message_id TEXT, session_id TEXT, time_created INTEGER, data TEXT);\n"+
+				"INSERT INTO session VALUES('s1','/repo/one','First',1000,1000),"+
+				"('s2','/repo/two','Second',2000,2000);\n"+
+				"INSERT INTO message VALUES('m1','s1',1000,'{\"role\":\"user\"}'),"+
+				"('m2','s2',2000,'{\"role\":\"user\"}');\n"+
+				"INSERT INTO part VALUES('p1','m1','s1',1000,'{\"type\":\"text\",\"text\":\"alpha token\"}'),"+
+				"('p2','m2','s2',2000,'{\"type\":\"text\",\"text\":\"beta token\"}');",
+		)
+		c := history.Catalog{
+			Sources: []history.Source{
+				{Harness: registry.Harness("opencode"), Path: databasePath(t, db)},
+			},
+			IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+		}
+
+		initial, err := c.Refresh(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(initial.Refresh) != 1 || initial.Refresh[0].Reparsed != 1 ||
+			initial.Refresh[0].Resumed != 0 {
+			t.Fatalf("initial refresh = %+v, want Reparsed=1 Resumed=0", initial.Refresh)
+		}
+
+		requireIndexedMatches(t, c, history.Query{Terms: []string{"alpha"}}, 1)
+		requireIndexedMatches(t, c, history.Query{Terms: []string{"beta"}}, 1)
+
+		for _, stmt := range []string{
+			`DELETE FROM part WHERE session_id = 's1'`,
+			`DELETE FROM message WHERE session_id = 's1'`,
+			`DELETE FROM session WHERE id = 's1'`,
+			`UPDATE session SET title = 'Second updated', time_updated = 3000 WHERE id = 's2'`,
+			`INSERT INTO part VALUES('p3','m2','s2',3000,'{"type":"text","text":"gamma token"}')`,
+			`INSERT INTO session VALUES('s3','/repo/three','Third',4000,4000)`,
+			`INSERT INTO message VALUES('m3','s3',4000,'{"role":"user"}')`,
+			`INSERT INTO part VALUES('p4','m3','s3',4000,'{"type":"text","text":"delta token"}')`,
+		} {
+			if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		inc, err := c.Refresh(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(inc.Refresh) != 1 || inc.Refresh[0].Resumed != 1 || inc.Refresh[0].Reparsed != 0 {
+			t.Fatalf("incremental refresh = %+v, want Resumed=1 Reparsed=0", inc.Refresh)
+		}
+
+		requireIndexedMatches(t, c, history.Query{Terms: []string{"alpha"}}, 0)
+		requireIndexedMatches(t, c, history.Query{Terms: []string{"beta"}}, 1)
+		requireIndexedMatches(t, c, history.Query{Terms: []string{"gamma"}}, 1)
+		requireIndexedMatches(t, c, history.Query{Terms: []string{"delta"}}, 1)
+	})
+
+	t.Run("v2", func(t *testing.T) {
+		t.Parallel()
+
+		db := databaseFixture(
+			t,
+			"opencode-v2.db",
+			"CREATE TABLE session("+
+				"id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER);\n"+
+				"CREATE TABLE session_message("+
+				"id TEXT PRIMARY KEY, session_id TEXT, type TEXT, data TEXT, time_created INTEGER);\n"+
+				"INSERT INTO session VALUES('s1','/repo/one','First',1000,1000),"+
+				"('s2','/repo/two','Second',2000,2000);\n"+
+				"INSERT INTO session_message VALUES"+
+				"('m1','s1','user','{\"text\":\"v2alpha token\"}',1000),"+
+				"('m2','s2','user','{\"text\":\"v2beta token\"}',2000);",
+		)
+		c := history.Catalog{
+			Sources: []history.Source{
+				{Harness: registry.Harness("opencode"), Path: databasePath(t, db)},
+			},
+			IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+		}
+
+		if _, err := c.Refresh(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, stmt := range []string{
+			`DELETE FROM session_message WHERE session_id = 's1'`,
+			`DELETE FROM session WHERE id = 's1'`,
+			`UPDATE session SET time_updated = 3000 WHERE id = 's2'`,
+			`INSERT INTO session_message VALUES('m3','s2','user','{"text":"v2gamma token"}',3000)`,
+		} {
+			if _, err := db.ExecContext(t.Context(), stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		inc, err := c.Refresh(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if len(inc.Refresh) != 1 || inc.Refresh[0].Resumed != 1 || inc.Refresh[0].Reparsed != 0 {
+			t.Fatalf("incremental v2 refresh = %+v, want Resumed=1 Reparsed=0", inc.Refresh)
+		}
+
+		requireIndexedMatches(t, c, history.Query{Terms: []string{"v2alpha"}}, 0)
+		requireIndexedMatches(t, c, history.Query{Terms: []string{"v2beta"}}, 1)
+		requireIndexedMatches(t, c, history.Query{Terms: []string{"v2gamma"}}, 1)
+	})
+}
+
 func TestIndexConcurrentSearchAndCancellation(t *testing.T) {
 	t.Parallel()
 	c, _ := indexedFixture(t)

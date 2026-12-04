@@ -32,16 +32,18 @@ const (
 var errStaleResume = errors.New("history index changed while refreshing")
 
 type indexCheckpoint struct {
-	Conversation Conversation `json:"conversation"`
-	Identity     string       `json:"identity"`
-	Extra        string       `json:"extra"`
-	Projection   string       `json:"projection"`
-	Digest       string       `json:"digest"`
-	HeaderSizes  []int64      `json:"header_sizes,omitempty"`
-	Size         int64        `json:"size"`
-	Lines        int          `json:"lines"`
-	Recognized   bool         `json:"recognized"`
-	Complete     bool         `json:"complete"`
+	Conversation     Conversation      `json:"conversation"`
+	Identity         string            `json:"identity"`
+	Extra            string            `json:"extra"`
+	Projection       string            `json:"projection"`
+	Digest           string            `json:"digest"`
+	HeaderSizes      []int64           `json:"header_sizes,omitempty"`
+	Size             int64             `json:"size"`
+	Lines            int               `json:"lines"`
+	Recognized       bool              `json:"recognized"`
+	Complete         bool              `json:"complete"`
+	DatabaseSessions map[string]string `json:"database_sessions,omitempty"`
+	DatabaseDigests  map[string]string `json:"database_digests,omitempty"`
 }
 
 // bufferedConversation is one parsed conversation waiting to be written.
@@ -60,13 +62,17 @@ type bufferedConversation struct {
 // partStatements inserts parsed parts and tool calls with their full-text
 // rows and the tools and files a conversation's tool calls name.
 type partStatements struct {
-	parts     *indexStatement
-	partsFTS  *indexStatement
-	toolCalls *indexStatement
-	toolsFTS  *indexStatement
-	tools     *indexStatement
-	files     *indexStatement
-	next      int64
+	insertConv    *indexStatement
+	updateConv    *indexStatement
+	insertTitle   *indexStatement
+	deleteSession *indexStatement
+	parts         *indexStatement
+	partsFTS      *indexStatement
+	toolCalls     *indexStatement
+	toolsFTS      *indexStatement
+	tools         *indexStatement
+	files         *indexStatement
+	next          int64
 }
 
 // indexWriter collects one history's parsed content off the database
@@ -124,6 +130,7 @@ type pendingFile struct {
 	file     historyFile
 	filter   Filter
 	job      *refreshJob
+	database bool
 	err      error
 	children []pendingFile
 }
@@ -266,11 +273,25 @@ func (index *historyIndex) pendFamily(
 ) pendingFile {
 	filter := s.query.Filter
 	if index.snapshot {
-		pending := pendingFile{file: file, filter: filter, job: nil, err: nil, children: nil}
+		pending := pendingFile{
+			file:     file,
+			filter:   filter,
+			job:      nil,
+			err:      nil,
+			children: nil,
+			database: false,
+		}
 		for _, child := range file.children {
 			pending.children = append(
 				pending.children,
-				pendingFile{file: child, filter: filter, job: nil, err: nil, children: nil},
+				pendingFile{
+					file:     child,
+					filter:   filter,
+					job:      nil,
+					err:      nil,
+					children: nil,
+					database: false,
+				},
 			)
 		}
 
@@ -436,8 +457,20 @@ func (index *historyIndex) pend(
 	filter Filter,
 	unchanged bool,
 ) pendingFile {
-	pending := pendingFile{file: file, filter: filter, job: nil, err: nil, children: nil}
+	pending := pendingFile{
+		file:     file,
+		filter:   filter,
+		job:      nil,
+		database: false,
+		err:      nil,
+		children: nil,
+	}
 	if unchanged {
+		return pending
+	}
+
+	if file.database {
+		pending.database = true
 		return pending
 	}
 
@@ -510,6 +543,11 @@ func (index *historyIndex) settle(
 ) (settledFile, bool) {
 	path := pending.file.path
 	settled := settledFile{path: path, changed: false}
+
+	if pending.database {
+		index.flushRefresh(ctx, s, batch, progress)
+		return index.settleDatabase(ctx, s, source, pending, status, progress)
+	}
 
 	if pending.job == nil {
 		return settled, index.settleUnchanged(ctx, s, source, pending, status, progress)
@@ -660,14 +698,23 @@ func (index *historyIndex) storeBatch(
 		return nil, err
 	}
 
+	statements, err := index.preparePartStatements(ctx)
+	if err != nil {
+		return nil, errors.Join(err, index.rollbackWrite(ctx))
+	}
+
 	files := make([]indexedFile, 0, len(entries))
 	for _, entry := range entries {
-		file, err := index.writeRefresh(ctx, entry.job, entry.result)
+		file, err := index.writeRefreshWithStatements(ctx, statements, entry.job, entry.result)
 		if err != nil {
-			return nil, errors.Join(err, index.rollbackWrite(ctx))
+			return nil, errors.Join(err, statements.close(), index.rollbackWrite(ctx))
 		}
 
 		files = append(files, file)
+	}
+
+	if err := statements.close(); err != nil {
+		return nil, errors.Join(err, index.rollbackWrite(ctx))
 	}
 
 	if err := index.endWrite(ctx); err != nil {
@@ -899,15 +946,7 @@ func parseRefresh(ctx context.Context, job *refreshJob) refreshResult {
 
 	buffer := newFileIssueBuffer()
 
-	var (
-		result refreshResult
-		parsed bool
-	)
-	if job.file.database {
-		result, parsed = parseDatabaseRefresh(ctx, job, reader, buffer)
-	} else {
-		result, parsed = parseTranscriptRefresh(ctx, job, reader, writer, buffer)
-	}
+	result, parsed := parseTranscriptRefresh(ctx, job, reader, writer, buffer)
 
 	if !parsed && !result.skipped {
 		return result
@@ -959,29 +998,6 @@ func (job *refreshJob) reparseReason() string {
 
 func (job *refreshJob) isCurrent(stamp string) bool {
 	return job.exists && stamp == job.previous.stamp
-}
-
-func parseDatabaseRefresh(
-	ctx context.Context,
-	job *refreshJob,
-	reader *parser,
-	buffer *fileIssueBuffer,
-) (refreshResult, bool) {
-	var result refreshResult
-
-	result.stamp = databaseStamp(job.file.path)
-	if job.isCurrent(result.stamp) {
-		result.unchanged = true
-		return result, false
-	}
-
-	if info, err := os.Stat(job.file.path); err == nil {
-		result.bytes = info.Size()
-	}
-
-	reader.scanDatabase(ctx, job.source, job.file.path, buffer)
-
-	return result, true
 }
 
 func parseTranscriptRefresh(
@@ -1205,6 +1221,15 @@ func (index *historyIndex) writeRefresh(
 	job *refreshJob,
 	result refreshResult,
 ) (indexedFile, error) {
+	return index.writeRefreshWithStatements(ctx, nil, job, result)
+}
+
+func (index *historyIndex) writeRefreshWithStatements(
+	ctx context.Context,
+	statements *partStatements,
+	job *refreshJob,
+	result refreshResult,
+) (indexedFile, error) {
 	source, path, writer := job.source, job.file.path, result.writer
 
 	current, exists, err := index.storedFile(ctx, source, path)
@@ -1236,7 +1261,7 @@ func (index *historyIndex) writeRefresh(
 		}
 	}
 
-	first, err := index.writeConversations(ctx, current.id, job.resumeID, writer)
+	first, err := index.writeConversations(ctx, statements, current.id, job.resumeID, writer)
 	if err != nil {
 		return indexedFile{}, err
 	}
@@ -1313,14 +1338,17 @@ func (index *historyIndex) storedFile(
 // conversation row of the history afterwards, or zero.
 func (index *historyIndex) writeConversations(
 	ctx context.Context,
+	statements *partStatements,
 	fileID int64, resumeID int64,
 	writer *indexWriter,
 ) (_ int64, err error) {
-	statements, err := index.preparePartStatements(ctx)
-	if err != nil {
-		return 0, err
+	if statements == nil {
+		statements, err = index.preparePartStatements(ctx)
+		if err != nil {
+			return 0, err
+		}
+		defer func() { err = errors.Join(err, statements.close()) }()
 	}
-	defer func() { err = errors.Join(err, statements.close()) }()
 
 	var first int64
 	if writer.resume != nil {
@@ -1344,7 +1372,7 @@ func (index *historyIndex) writeConversations(
 			continue
 		}
 
-		id, err := index.upsertConversation(ctx, fileID, resumeID, buffered)
+		id, err := index.upsertConversation(ctx, statements, fileID, resumeID, buffered)
 		if err != nil {
 			return 0, err
 		}
@@ -1363,6 +1391,7 @@ func (index *historyIndex) writeConversations(
 
 func (index *historyIndex) upsertConversation(
 	ctx context.Context,
+	statements *partStatements,
 	fileID int64, resumeID int64,
 	buffered bufferedConversation,
 ) (int64, error) {
@@ -1388,21 +1417,11 @@ func (index *historyIndex) upsertConversation(
 
 	id := resumeID
 	if buffered.resumed {
-		_, err = index.tx.ExecContext(
-			ctx,
-			"UPDATE conversations SET metadata=?,session=?,cwd=?,root=?,started=?,active=?,"+
-				"messages=?,branch=?,title=?,parent_session=? WHERE id=?",
-			append(columns, id)...,
-		)
+		_, err = statements.updateConv.ExecContext(ctx, append(columns, id)...)
 	} else {
 		var inserted sql.Result
 
-		inserted, err = index.tx.ExecContext(
-			ctx,
-			"INSERT INTO conversations(file_id,metadata,session,cwd,root,started,"+
-				"active,messages,branch,title,parent_session) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-			append([]any{fileID}, columns...)...,
-		)
+		inserted, err = statements.insertConv.ExecContext(ctx, append([]any{fileID}, columns...)...)
 		if err == nil {
 			id, err = inserted.LastInsertId()
 		}
@@ -1413,12 +1432,7 @@ func (index *historyIndex) upsertConversation(
 	}
 
 	if title := conversationTitle(c); title != "" {
-		if _, err := index.tx.ExecContext(
-			ctx,
-			"INSERT INTO titles_fts(rowid,folded) VALUES(?,?)",
-			id,
-			fold(title),
-		); err != nil {
+		if _, err := statements.insertTitle.ExecContext(ctx, id, fold(title)); err != nil {
 			return 0, index.failure(fmt.Errorf("index conversation title: %w", err))
 		}
 	}
@@ -1443,6 +1457,18 @@ func (index *historyIndex) preparePartStatements(
 		target **indexStatement
 		query  string
 	}{
+		{
+			&statements.insertConv,
+			"INSERT INTO conversations(file_id,metadata,session,cwd,root,started," +
+				"active,messages,branch,title,parent_session) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+		},
+		{
+			&statements.updateConv,
+			"UPDATE conversations SET metadata=?,session=?,cwd=?,root=?,started=?,active=?," +
+				"messages=?,branch=?,title=?,parent_session=? WHERE id=?",
+		},
+		{&statements.insertTitle, "INSERT INTO titles_fts(rowid,folded) VALUES(?,?)"},
+		{&statements.deleteSession, "DELETE FROM conversations WHERE file_id=? AND session=?"},
 		{
 			&statements.parts,
 			"INSERT INTO parts(id,conversation_id,role,body,message_id,line,timestamp) VALUES(?,?,?,?,?,?,?)",
@@ -1474,6 +1500,10 @@ func (statements *partStatements) close() error {
 	var err error
 
 	for _, stmt := range []*indexStatement{
+		statements.insertConv,
+		statements.updateConv,
+		statements.insertTitle,
+		statements.deleteSession,
 		statements.parts,
 		statements.partsFTS,
 		statements.toolCalls,
@@ -1633,16 +1663,18 @@ func newIndexWriter() *indexWriter {
 	var conversation Conversation
 
 	checkpoint := indexCheckpoint{
-		Conversation: conversation,
-		Identity:     "",
-		Extra:        "",
-		Projection:   "",
-		Digest:       "",
-		HeaderSizes:  nil,
-		Size:         0,
-		Lines:        0,
-		Recognized:   false,
-		Complete:     false,
+		Conversation:     conversation,
+		Identity:         "",
+		Extra:            "",
+		Projection:       "",
+		Digest:           "",
+		HeaderSizes:      nil,
+		Size:             0,
+		Lines:            0,
+		Recognized:       false,
+		Complete:         false,
+		DatabaseSessions: nil,
+		DatabaseDigests:  nil,
 	}
 
 	return &indexWriter{

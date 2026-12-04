@@ -16,6 +16,20 @@ const partV2Query = `SELECT s.id AS session_id, s.title AS title, s.directory AS
  m.type AS role, m.data AS body, m.time_created AS timestamp
  FROM session s JOIN session_message m ON m.session_id=s.id`
 
+const partV1FingerprintsQuery = `SELECT s.id,
+ COALESCE(s.title,'') || char(31) || COALESCE(s.directory,'') || char(31) ||
+ COALESCE(CAST(s.time_created AS TEXT),'') || char(31) || COALESCE(CAST(s.time_updated AS TEXT),'') || char(31) ||
+ (SELECT count(*) || ':' || COALESCE(max(m.id),'') FROM message m WHERE m.session_id=s.id) || char(31) ||
+ (SELECT count(*) || ':' || COALESCE(max(p.rowid),0) FROM part p WHERE p.session_id=s.id)
+ FROM session s`
+
+const partV2FingerprintsQuery = `SELECT s.id,
+ COALESCE(s.title,'') || char(31) || COALESCE(s.directory,'') || char(31) ||
+ COALESCE(CAST(s.time_created AS TEXT),'') || char(31) || COALESCE(CAST(s.time_updated AS TEXT),'') || char(31) ||
+ (SELECT count(*) || ':' || COALESCE(max(m.id),'') || ':' || COALESCE(max(CAST(m.time_created AS TEXT)),'')
+  FROM session_message m WHERE m.session_id=s.id)
+ FROM session s`
+
 func PartDatabaseQuery(ctx context.Context, db *sql.DB) (string, RowReader, error) {
 	var current bool
 	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE "+
@@ -29,6 +43,32 @@ func PartDatabaseQuery(ctx context.Context, db *sql.DB) (string, RowReader, erro
 	}
 
 	return partV1Query, partV1Row, nil
+}
+
+func PartDatabaseFingerprints(ctx context.Context, db *sql.DB) (string, error) {
+	var current bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE "+
+		"type='table' AND name='session_message')").
+		Scan(&current); err != nil {
+		return "", fmt.Errorf("inspect history schema: %w", err)
+	}
+
+	if current {
+		return partV2FingerprintsQuery, nil
+	}
+
+	var hasPartSessionID bool
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_table_info('part') WHERE "+
+		"name='session_id')").
+		Scan(&hasPartSessionID); err != nil {
+		return "", fmt.Errorf("inspect history part columns: %w", err)
+	}
+
+	if !hasPartSessionID {
+		return "", nil
+	}
+
+	return partV1FingerprintsQuery, nil
 }
 
 func partV1Row(ctx context.Context, t *Decoder, row Row) error {

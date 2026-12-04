@@ -12,9 +12,10 @@ func (opencodeHarness) Transcript() transcript.Reader {
 		Patterns: []string{
 			"opencode*.db",
 		},
-		Sources:       transcriptSources,
-		SkipDirectory: skipTranscriptDirectory,
-		Query:         transcriptQuery,
+		Sources:             transcriptSources,
+		SkipDirectory:       skipTranscriptDirectory,
+		Query:               transcriptQuery,
+		SessionFingerprints: transcript.PartDatabaseFingerprints,
 	}
 }
 

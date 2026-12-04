@@ -91,17 +91,18 @@ type (
 		SkipFile      func(string) bool
 		// SelectFiles filters matched transcript filenames within one directory,
 		// for harnesses that write sibling full and compact variants of a log.
-		SelectFiles    func([]string) []string
-		SourceMetadata func(string, bool, func(string, error)) map[string]string
-		Initialize     func(*Decoder)
-		Projection     func(context.Context, *os.File, int64) (string, error)
-		UserParts      func(string) []TextPart
-		Extra          func(string, map[string]string, func(string) string) string
-		Record         func(context.Context, *Decoder, Record, int)
-		FastRecord     func(context.Context, *Decoder, []byte, int) bool
-		Document       func(context.Context, *Decoder, []byte) error
-		Query          func(context.Context, *sql.DB) (string, RowReader, error)
-		LocalTitles    bool
+		SelectFiles         func([]string) []string
+		SourceMetadata      func(string, bool, func(string, error)) map[string]string
+		Initialize          func(*Decoder)
+		Projection          func(context.Context, *os.File, int64) (string, error)
+		UserParts           func(string) []TextPart
+		Extra               func(string, map[string]string, func(string) string) string
+		Record              func(context.Context, *Decoder, Record, int)
+		FastRecord          func(context.Context, *Decoder, []byte, int) bool
+		Document            func(context.Context, *Decoder, []byte) error
+		Query               func(context.Context, *sql.DB) (string, RowReader, error)
+		SessionFingerprints func(context.Context, *sql.DB) (string, error)
+		LocalTitles         bool
 		// RewritableHeaders names, in order, leading metadata records whose
 		// byte lengths are fixed. They are replayed after the body so their
 		// current values override older metadata stored in later records.

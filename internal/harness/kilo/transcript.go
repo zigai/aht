@@ -11,9 +11,10 @@ func (kiloHarness) Transcript() transcript.Reader {
 			"kilo*.db",
 			"opencode*.db",
 		},
-		Sources:       transcriptSources,
-		SkipDirectory: skipTranscriptDirectory,
-		Query:         transcriptQuery,
+		Sources:             transcriptSources,
+		SkipDirectory:       skipTranscriptDirectory,
+		Query:               transcriptQuery,
+		SessionFingerprints: transcript.PartDatabaseFingerprints,
 	}
 }
 

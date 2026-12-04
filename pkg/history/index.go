@@ -160,7 +160,6 @@ type historyIndex struct {
 	tx                 *indexTransaction
 	unavailable        error
 	files              map[string]indexedFile
-	paths              map[string]Source
 	candidates         map[int64]bool
 	plans              map[int64]*indexedMatches
 	excluded           map[int64]bool
@@ -360,7 +359,7 @@ func newHistoryIndex(
 	index.db = db
 	index.sources = sources
 	index.sourceFilter, index.sourceArgs = sourceSQL(sources, "f")
-	index.files, index.paths, index.seen = map[string]indexedFile{}, map[string]Source{}, map[string]bool{}
+	index.files, index.seen = map[string]indexedFile{}, map[string]bool{}
 
 	index.candidates, index.plans, index.excluded = map[int64]bool{}, map[int64]*indexedMatches{}, map[int64]bool{}
 	index.titles, index.toolHits = map[int64]titleHits{}, map[int64]toolHits{}
@@ -532,8 +531,15 @@ func (index *historyIndex) maintain(ctx context.Context) error {
 		}
 	}
 
-	if _, err := index.conn.ExecContext(ctx, "PRAGMA incremental_vacuum"); err != nil {
-		return index.failure(fmt.Errorf("vacuum history index: %w", err))
+	var freelist int
+	if err := index.conn.queryRow("PRAGMA freelist_count").Scan(ctx, &freelist); err != nil {
+		return index.failure(fmt.Errorf("read history index freelist: %w", err))
+	}
+
+	if freelist > 0 {
+		if _, err := index.conn.ExecContext(ctx, "PRAGMA incremental_vacuum"); err != nil {
+			return index.failure(fmt.Errorf("vacuum history index: %w", err))
+		}
 	}
 
 	return nil
@@ -722,7 +728,6 @@ func (index *historyIndex) loadFiles(
 		}
 
 		key := file.harness + "\x00" + file.path
-		index.paths[key] = Source{Harness: registry.Harness(file.harness), Path: file.path}
 		index.files[key] = file
 	}
 
@@ -817,13 +822,16 @@ func (index *historyIndex) commit(ctx context.Context) error {
 
 	var vanished []Source
 
-	for key, source := range index.paths {
+	for key, file := range index.files {
 		if index.seen[key] {
 			continue
 		}
 
-		if _, err := os.Stat(source.Path); errors.Is(err, os.ErrNotExist) {
-			vanished = append(vanished, source)
+		if _, err := os.Stat(file.path); errors.Is(err, os.ErrNotExist) {
+			vanished = append(
+				vanished,
+				Source{Harness: registry.Harness(file.harness), Path: file.path},
+			)
 		}
 	}
 
