@@ -270,22 +270,34 @@ func TestHistoryRefreshCoalescesTransitionsWithoutBlockingObserver(t *testing.T)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 
-		started := make(chan struct{})
+		started := make(chan []registry.Harness, 4)
 		release := make(chan struct{})
 
 		done := make(chan error, 1)
 		go func() {
-			done <- watchHistoryRefresh(ctx, store, func(ctx context.Context) {
-				started <- struct{}{}
+			done <- watchHistoryRefresh(
+				ctx,
+				store,
+				historyRefreshDebounce,
+				func(ctx context.Context, harnesses []registry.Harness) {
+					started <- harnesses
 
-				select {
-				case <-release:
-				case <-ctx.Done():
-				}
-			})
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				},
+			)
 		}()
 
-		requireHistoryRefresh(t, started, "tracker startup did not start a refresh")
+		initial := requireHistoryRefreshHarnesses(
+			t,
+			started,
+			"tracker startup did not start a refresh",
+		)
+		if len(initial) != 0 {
+			t.Fatalf("startup refresh harnesses = %v, want full refresh", initial)
+		}
 
 		for index, activity := range []registry.Activity{
 			registry.ActivityIdle,
@@ -329,11 +341,24 @@ func TestHistoryRefreshCoalescesTransitionsWithoutBlockingObserver(t *testing.T)
 
 		release <- struct{}{}
 
-		requireHistoryRefresh(
+		synctest.Wait()
+
+		select {
+		case got := <-started:
+			t.Fatalf("follow-up refresh started before debounce elapsed: %v", got)
+		default:
+		}
+
+		time.Sleep(historyRefreshDebounce)
+
+		followUp := requireHistoryRefreshHarnesses(
 			t,
 			started,
 			"idle transition during refresh did not start a follow-up",
 		)
+		if len(followUp) != 1 || followUp[0] != registry.Harness("pi") {
+			t.Fatalf("follow-up refresh harnesses = %v, want [pi]", followUp)
+		}
 
 		release <- struct{}{}
 
@@ -366,13 +391,18 @@ func TestHistoryRefreshCancellationJoinsActiveWork(t *testing.T) {
 
 		done := make(chan error, 1)
 		go func() {
-			done <- watchHistoryRefresh(ctx, store, func(ctx context.Context) {
-				close(started)
-				<-ctx.Done()
-				close(stopping)
-				<-release
-				close(stopped)
-			})
+			done <- watchHistoryRefresh(
+				ctx,
+				store,
+				historyRefreshDebounce,
+				func(ctx context.Context, _ []registry.Harness) {
+					close(started)
+					<-ctx.Done()
+					close(stopping)
+					<-release
+					close(stopped)
+				},
+			)
 		}()
 
 		requireHistoryRefresh(t, started, "tracker startup did not start a refresh")
@@ -432,6 +462,23 @@ func requireHistoryRefresh(t *testing.T, started <-chan struct{}, failure string
 	}
 }
 
+func requireHistoryRefreshHarnesses(
+	t *testing.T,
+	started <-chan []registry.Harness,
+	failure string,
+) []registry.Harness {
+	t.Helper()
+	synctest.Wait()
+
+	select {
+	case harnesses := <-started:
+		return harnesses
+	default:
+		t.Fatal(failure)
+		return nil
+	}
+}
+
 func TestHistoryRefreshSignalsOnlyIdleAndGoneTransitions(t *testing.T) {
 	t.Parallel()
 
@@ -459,7 +506,7 @@ func TestHistoryRefreshSignalsOnlyIdleAndGoneTransitions(t *testing.T) {
 			},
 		}
 
-		changed, current := historyTransitions(sessions, previous)
+		changed, _, current := historyTransitions(sessions, previous)
 		if changed != step.want {
 			t.Fatalf(
 				"%s/%s transition signaled=%t, want %t",
