@@ -381,14 +381,17 @@ func programStatus(p gotmux.PaneInfo) *mux.ProgramStatus {
 }
 
 func queryServerPanesGotmux(ctx context.Context, server serverSpec) ([]Pane, error) {
-	cfg, err := gotmuxConfigForIdentity(server.Identity)
-	if err != nil {
-		return nil, err
-	}
+	s := server.client
+	if s == nil {
+		cfg, err := gotmuxConfigForIdentity(server.Identity)
+		if err != nil {
+			return nil, err
+		}
 
-	s, err := gotmux.New(cfg)
-	if err != nil {
-		return nil, fmt.Errorf("init tmux server: %w", err)
+		s, err = gotmux.New(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("init tmux server: %w", err)
+		}
 	}
 
 	paneInfos, err := s.PanesWith(ctx, gotmux.QueryOptions{ExtraFields: programStatusFields()})

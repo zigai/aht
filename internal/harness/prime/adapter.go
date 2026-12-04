@@ -122,16 +122,16 @@ func (primeHarness) Catalog(ctx context.Context) ([]harness.CatalogSession, erro
 		return nil, fmt.Errorf("read Prime Agent session catalog: %w", err)
 	}
 
+	if !daemonSocketExists() {
+		return nil, errors.Join(harness.ErrCatalogUnavailable, errDaemonNotRunning)
+	}
+
 	binary, err := exec.LookPath(primeAgentCommand)
 	if err != nil {
 		return nil, errors.Join(
 			harness.ErrCatalogUnavailable,
 			fmt.Errorf("resolve %s: %w", primeAgentCommand, err),
 		)
-	}
-
-	if !daemonSocketExists() {
-		return nil, errors.Join(harness.ErrCatalogUnavailable, errDaemonNotRunning)
 	}
 
 	output, err := command.RunWithLimits(

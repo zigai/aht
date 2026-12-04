@@ -11,6 +11,8 @@ import (
 
 type serverSpec struct {
 	Identity string
+	//exhaustruct:optional
+	client *gotmux.Server
 }
 
 func isBinaryName(name string) bool {
@@ -44,7 +46,7 @@ func discoverServers(ctx context.Context, opts ListOptions) ([]serverSpec, error
 	add := func(server serverSpec) {
 		// Sockets are found as paths but processes as -L names; compare both as
 		// paths so one server is queried once.
-		server.Identity = canonicalServerIdentity(server.Identity)
+		server = resolveServerSpec(server.Identity)
 		if _, exists := seen[server.Identity]; exists {
 			return
 		}
@@ -82,18 +84,18 @@ func discoverServers(ctx context.Context, opts ListOptions) ([]serverSpec, error
 	return servers, nil
 }
 
-func canonicalServerIdentity(identity string) string {
+func resolveServerSpec(identity string) serverSpec {
 	cfg, err := gotmuxConfigForIdentity(identity)
 	if err != nil {
-		return identity
+		return serverSpec{Identity: identity}
 	}
 
 	server, err := gotmux.New(cfg)
 	if err != nil {
-		return identity
+		return serverSpec{Identity: identity}
 	}
 
-	return server.Endpoint().String()
+	return serverSpec{Identity: server.Endpoint().String(), client: server}
 }
 
 func serverSpecFromArgs(args []string) (serverSpec, bool) {

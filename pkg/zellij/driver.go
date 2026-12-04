@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/zigai/aht/v2/pkg/mux"
 	"github.com/zigai/aht/v2/pkg/registry"
@@ -40,10 +42,30 @@ func (d Driver) LocationFromEnv(env func(string) string) registry.Location {
 	return locationFromEnv(env)
 }
 
-// ListPanes enumerates live Zellij panes. Zellij reports panes without
-// process inspection, so processes is unused.
-func (d Driver) ListPanes(ctx context.Context, _ []mux.Process) ([]mux.Pane, error) {
+// ListPanes enumerates live Zellij panes. When a process snapshot is supplied,
+// it skips probing when no Zellij process is running.
+func (d Driver) ListPanes(ctx context.Context, processes []mux.Process) ([]mux.Pane, error) {
+	if processes != nil && d.ListOptions.Run == nil && d.ListOptions.SocketDir == "" &&
+		!hasZellijProcess(processes) {
+		return nil, nil
+	}
+
 	return ListPanesWithOptions(ctx, d.ListOptions)
+}
+
+func hasZellijProcess(processes []mux.Process) bool {
+	for _, process := range processes {
+		if strings.Contains(strings.ToLower(process.Name), "zellij") {
+			return true
+		}
+
+		if len(process.Args) > 0 &&
+			strings.Contains(strings.ToLower(filepath.Base(process.Args[0])), "zellij") {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (d Driver) CapturePane(ctx context.Context, pane mux.Pane) (mux.ScreenSnapshot, error) {

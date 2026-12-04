@@ -64,6 +64,11 @@ func (d Driver) ListPanes(
 	ctx context.Context,
 	processes []mux.Process,
 ) ([]mux.Pane, error) {
+	tmuxEnv := os.Getenv("TMUX")
+	if processes != nil && d.LookPath == nil && tmuxEnv == "" && !hasTmuxProcess(processes) {
+		return nil, nil
+	}
+
 	lookPath := d.LookPath
 	if lookPath == nil {
 		lookPath = exec.LookPath
@@ -75,7 +80,7 @@ func (d Driver) ListPanes(
 	}
 
 	panes, err := ListPanesWithOptions(ctx, ListOptions{
-		Env:       Env{TMUX: os.Getenv("TMUX"), TMUXPane: os.Getenv("TMUX_PANE")},
+		Env:       Env{TMUX: tmuxEnv, TMUXPane: os.Getenv("TMUX_PANE")},
 		Processes: processes,
 	})
 
@@ -85,6 +90,17 @@ func (d Driver) ListPanes(
 	}
 
 	return result, err
+}
+
+func hasTmuxProcess(processes []mux.Process) bool {
+	for _, process := range processes {
+		if isServerProcess(process) || isBinaryName(process.Name) ||
+			(len(process.Args) > 0 && isBinaryName(process.Args[0])) {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (d Driver) CapturePane(ctx context.Context, pane mux.Pane) (mux.ScreenSnapshot, error) {
