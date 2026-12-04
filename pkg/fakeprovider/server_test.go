@@ -261,6 +261,43 @@ func TestProbesAreAnsweredWithoutRecording(t *testing.T) {
 	}
 }
 
+func TestAbsentEngineProbesReturnNotFoundWithoutError(t *testing.T) {
+	server := startServer(t, fakeprovider.Options{})
+	base := server.URL()
+
+	for _, path := range []string{
+		"/.well-known/serviceinfo",
+		"/live",
+		"/v1/cluster/auth",
+		"/v1/system/info",
+		"/version",
+	} {
+		t.Run(path, func(t *testing.T) {
+			status, _, err := send(t.Context(), http.MethodGet, base+path, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if status != http.StatusNotFound {
+				t.Fatalf("status = %d, want 404", status)
+			}
+		})
+	}
+
+	requests := closeAndRequests(t, server)
+	if len(requests) != 0 || len(server.SideRequests()) != 0 {
+		t.Fatalf(
+			"probes were recorded: %d conversation, %d side",
+			len(requests),
+			len(server.SideRequests()),
+		)
+	}
+
+	if err := server.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestProbeBetweenTurnsDoesNotAdvanceConversation(t *testing.T) {
 	server := startServer(t, fakeprovider.Options{})
 

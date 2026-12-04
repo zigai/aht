@@ -67,6 +67,11 @@ func (s *Server) serveProbe(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 
+	if r.Method == http.MethodGet && isAbsentProbe(r.URL.Path) {
+		http.NotFound(w, r)
+		return true
+	}
+
 	response, ok := s.probeResponse(r.Method, r.URL.Path)
 	if !ok {
 		return false
@@ -75,6 +80,19 @@ func (s *Server) serveProbe(w http.ResponseWriter, r *http.Request) bool {
 	s.answerJSON(w, response)
 
 	return true
+}
+
+func isAbsentProbe(path string) bool {
+	switch path {
+	case "/.well-known/serviceinfo",
+		"/live",
+		"/v1/cluster/auth",
+		"/v1/system/info",
+		"/version":
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *Server) probeResponse(method string, path string) (any, bool) {
