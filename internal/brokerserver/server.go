@@ -2,6 +2,7 @@ package brokerserver
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -21,11 +22,26 @@ const (
 	maxBatchObservations  = 4096
 	defaultMaxConnections = 256
 	scannerInitialBytes   = 4 << 10
+	maxPooledBufferBytes  = 64 << 10
 	handshakeTimeout      = 5 * time.Second
 	writeTimeout          = 2 * time.Second
 	busyWriteTimeout      = 250 * time.Millisecond
 	maxBusyRejections     = 16
 	heartbeatInterval     = 15 * time.Second
+)
+
+var (
+	scannerBufferPool = sync.Pool{
+		New: func() any {
+			buf := make([]byte, scannerInitialBytes)
+			return &buf
+		},
+	}
+	responseBufferPool = sync.Pool{
+		New: func() any {
+			return bytes.NewBuffer(make([]byte, 0, scannerInitialBytes))
+		},
+	}
 )
 
 var (
@@ -200,10 +216,13 @@ func (s *Server) handleConnection(ctx context.Context, connection net.Conn) {
 		return
 	}
 
+	bufPtr, _ := scannerBufferPool.Get().(*[]byte)
 	scanner := bufio.NewScanner(connection)
-	scanner.Buffer(make([]byte, scannerInitialBytes), maxRequestBytes)
+	scanner.Buffer(*bufPtr, maxRequestBytes)
 
 	if !scanner.Scan() {
+		releaseScannerBuffer(bufPtr)
+
 		if errors.Is(scanner.Err(), bufio.ErrTooLong) {
 			_ = s.writeResponse(
 				connection,
@@ -219,8 +238,17 @@ func (s *Server) handleConnection(ctx context.Context, connection net.Conn) {
 	}
 
 	var request broker.Request
-	if err := json.Unmarshal(scanner.Bytes(), &request); err != nil {
-		_ = s.writeResponse(connection, errorResponse(request.ID, broker.CodeInvalidJSON, err))
+
+	unmarshalErr := json.Unmarshal(scanner.Bytes(), &request)
+
+	releaseScannerBuffer(bufPtr)
+
+	if unmarshalErr != nil {
+		_ = s.writeResponse(
+			connection,
+			errorResponse(request.ID, broker.CodeInvalidJSON, unmarshalErr),
+		)
+
 		return
 	}
 
@@ -433,21 +461,37 @@ func (s *Server) writeResponse(connection net.Conn, response broker.Response) er
 	return writeResponseWithin(connection, response, s.writeTimeout)
 }
 
+func releaseScannerBuffer(bufPtr *[]byte) {
+	if bufPtr != nil && cap(*bufPtr) <= maxPooledBufferBytes {
+		scannerBufferPool.Put(bufPtr)
+	}
+}
+
 func writeResponseWithin(
 	connection net.Conn,
 	response broker.Response,
 	timeout time.Duration,
 ) error {
-	encoded, err := json.Marshal(response)
-	if err != nil {
+	buf, _ := responseBufferPool.Get().(*bytes.Buffer)
+
+	buf.Reset()
+	defer func() {
+		if buf.Cap() <= maxPooledBufferBytes {
+			buf.Reset()
+			responseBufferPool.Put(buf)
+		}
+	}()
+
+	if err := json.NewEncoder(buf).Encode(response); err != nil {
 		return fmt.Errorf("encoding broker response: %w", err)
 	}
 
-	if len(encoded) >= broker.MaxResponseBytes {
-		encoded, err = json.Marshal(
+	if buf.Len() > broker.MaxResponseBytes {
+		buf.Reset()
+
+		if err := json.NewEncoder(buf).Encode(
 			errorResponse(response.ID, broker.CodeResponseTooLarge, errResponseTooLarge),
-		)
-		if err != nil {
+		); err != nil {
 			return fmt.Errorf("encoding oversized-response error: %w", err)
 		}
 	}
@@ -456,7 +500,7 @@ func writeResponseWithin(
 		return fmt.Errorf("setting broker write deadline: %w", err)
 	}
 
-	if _, err := connection.Write(append(encoded, '\n')); err != nil {
+	if _, err := connection.Write(buf.Bytes()); err != nil {
 		return fmt.Errorf("writing broker response: %w", err)
 	}
 
