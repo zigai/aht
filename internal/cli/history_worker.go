@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	historyRefreshDebounce = 3 * time.Second
+	historyRefreshDebounce = 15 * time.Second
 	historyWorkerMaxProcs  = "2"
 	historyWorkerMemLimit  = "128MiB"
 )
