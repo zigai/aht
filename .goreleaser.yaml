@@ -75,7 +75,8 @@ checksum:
 changelog:
   sort: desc
   abbrev: 7
-  format: '[`{{ printf "%.7s" .SHA }}`](https://github.com/zigai/aht/commit/{{ .SHA }}) {{ .Message }}'
+  # Insert a zero-width space after @ so commit subjects do not trigger GitHub @mentions.
+  format: '[`{{ printf "%.7s" .SHA }}`](https://github.com/zigai/aht/commit/{{ .SHA }}) {{ replace .Message "@" "@\u200b" }}'
   groups:
     - title: Features
       regexp: '^.*?feat(\([^)]+\))?!?:.+$'
