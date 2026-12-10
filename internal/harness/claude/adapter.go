@@ -14,7 +14,7 @@ import (
 const (
 	claudeCommand           = "claude"
 	claudeIntegrationSource = "claude-hook"
-	integrationVersion      = 17
+	integrationVersion      = 18
 )
 
 type claudeHarness struct{ harness.BaseAdapter }

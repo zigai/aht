@@ -22,6 +22,7 @@ const matcherFields: Partial<Record<ClassicHookEvent, string>> = {
 // PreToolUse hands hooks modules the tool call alone, so its report reuses the
 // session fields of the latest full hook input.
 let session: Record<string, unknown> = {};
+let cachedSessionId: string | undefined;
 
 async function payload(
   $: EngineInterface,
@@ -29,6 +30,11 @@ async function payload(
   input: Readonly<Record<string, unknown>>,
 ): Promise<Record<string, unknown>> {
   if (event !== "PreToolUse") {
+    if (typeof input.session_id === "string" && input.session_id !== "") {
+      cachedSessionId = input.session_id;
+    } else if (event === "SessionStart") {
+      cachedSessionId = undefined;
+    }
     session = {
       transcript_path: input.transcript_path,
       permission_mode: input.permission_mode,
@@ -36,10 +42,18 @@ async function payload(
     return { ...input };
   }
 
+  const [sessionId, cwd] = await Promise.all([
+    cachedSessionId !== undefined ? Promise.resolve(cachedSessionId) : $.session.id(),
+    $.session.cwd(),
+  ]);
+  if (typeof sessionId === "string" && sessionId !== "") {
+    cachedSessionId = sessionId;
+  }
+
   return {
     ...session,
-    session_id: await $.session.id(),
-    cwd: await $.session.cwd(),
+    session_id: sessionId,
+    cwd,
     hook_event_name: event,
     tool_name: input.tool,
     tool_use_id: input.tool_use_id,
@@ -66,8 +80,11 @@ async function report($: EngineInterface, event: ClassicHookEvent, e: unknown): 
   // A failed report must not block Claude Code; the debug log records it.
   try {
     const input = await payload($, event, e as Readonly<Record<string, unknown>>);
-    for (const command of commands) {
-      if (command.event === event && matches(command, input)) await run($, command, input);
+    const matching = commands.filter((command) => command.event === event && matches(command, input));
+    if (matching.length === 1) {
+      await run($, matching[0], input);
+    } else if (matching.length > 1) {
+      await Promise.all(matching.map((command) => run($, command, input)));
     }
   } catch (error) {
     $.ui.log(`aht ${event} report failed: ${String(error)}`, { to: "debug" });

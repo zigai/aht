@@ -105,7 +105,14 @@ func renderModule(binary string, definition harness.Definition) (string, error) 
 	hooks := make([]string, 0, len(commands))
 	for _, command := range commands {
 		hook := fmt.Sprintf(
-			"  on(%q, async ($, e, next) => {\n    await report($, %q, e);\n    return next(e);\n  });",
+			"  on(%q, async ($, e, next) => {\n"+
+				"    const reported = report($, %q, e);\n"+
+				"    try {\n"+
+				"      return await next(e);\n"+
+				"    } finally {\n"+
+				"      await reported;\n"+
+				"    }\n"+
+				"  });",
 			"classic."+command.Event,
 			command.Event,
 		)
