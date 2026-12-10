@@ -21,6 +21,7 @@ import (
 	"github.com/zigai/aht/v2/internal/logview"
 
 	"github.com/zigai/aht/v2/internal/processinfo"
+	"github.com/zigai/aht/v2/internal/service"
 
 	"github.com/zigai/aht/v2/pkg/client"
 
@@ -78,6 +79,8 @@ type application struct {
 	outputJSON bool
 	//exhaustruct:optional
 	journalRunner logview.Runner
+	//exhaustruct:optional
+	logLocation *service.LogLocation
 	//exhaustruct:optional
 	stdin  io.Reader
 	stdout io.Writer

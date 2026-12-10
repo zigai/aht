@@ -184,7 +184,7 @@ func (app *application) runLogs(cmd *cobra.Command, _ []string) error {
 		return exitCode(err, exitCodeUsage)
 	}
 
-	location := service.ObserverLogLocation()
+	location := app.observerLogLocation()
 	if location.Source != journaldLogSource {
 		return fmt.Errorf(
 			"%w: %s agent %s discards its output",
@@ -210,7 +210,7 @@ func (app *application) runLogs(cmd *cobra.Command, _ []string) error {
 }
 
 func (app *application) runLogsPath() error {
-	location := service.ObserverLogLocation()
+	location := app.observerLogLocation()
 	result := logsPath{LogLocation: location, Command: ""}
 
 	if location.Source == journaldLogSource {
@@ -231,6 +231,14 @@ func (app *application) runLogsPath() error {
 	}
 
 	return app.writeln(result.Command)
+}
+
+func (app *application) observerLogLocation() service.LogLocation {
+	if app.logLocation != nil {
+		return *app.logLocation
+	}
+
+	return service.ObserverLogLocation()
 }
 
 func (app *application) parseLogsOptions(cmd *cobra.Command) (logview.Options, error) {

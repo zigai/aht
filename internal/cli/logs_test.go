@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/zigai/aht/v2/internal/service"
 )
 
 type recordingJournal struct {
@@ -45,14 +47,46 @@ func logsEntry(at time.Time, priority int, identifier string, message string) st
 	)
 }
 
+var (
+	journaldLogLocation = service.LogLocation{
+		Platform: "linux",
+		Manager:  "systemd",
+		Unit:     "aht-observer.service",
+		Source:   "journald",
+	}
+	discardedLogLocation = service.LogLocation{
+		Platform: "darwin",
+		Manager:  "launchctl",
+		Unit:     "dev.example.observer",
+		Source:   "none",
+	}
+)
+
 func runLogsCLI(t *testing.T, journal *recordingJournal, args ...string) (string, string, int) {
+	t.Helper()
+
+	return runLogsCLIAt(t, &journaldLogLocation, journal, args...)
+}
+
+// runLogsCLIAt uses the host platform's log location when location is nil.
+func runLogsCLIAt(
+	t *testing.T,
+	location *service.LogLocation,
+	journal *recordingJournal,
+	args ...string,
+) (string, string, int) {
 	t.Helper()
 
 	t.Setenv("NO_COLOR", "1")
 
 	var stdout, stderr bytes.Buffer
 
-	app := &application{stdout: &stdout, stderr: &stderr, journalRunner: journal}
+	app := &application{
+		stdout:        &stdout,
+		stderr:        &stderr,
+		journalRunner: journal,
+		logLocation:   location,
+	}
 	root := app.newRootCommand()
 	root.SetArgs(args)
 	root.SetOut(&stdout)
@@ -361,6 +395,65 @@ func TestLogsPath(t *testing.T) {
 	if decoded["unit"] != "aht-observer.service" || decoded["source"] != "journald" ||
 		decoded["command"] == "" {
 		t.Fatalf("decoded = %v", decoded)
+	}
+}
+
+func TestLogsDiscardedOutput(t *testing.T) {
+	journal := logsFixture()
+
+	stdout, stderr, code := runLogsCLIAt(t, &discardedLogLocation, journal, "logs")
+	if code == 0 || stdout != "" || len(journal.calls) != 0 {
+		t.Fatalf("code %d stdout %q calls %v", code, stdout, journal.calls)
+	}
+
+	if !strings.Contains(stderr, "not recorded: launchctl agent dev.example.observer") {
+		t.Fatalf("stderr %q", stderr)
+	}
+
+	stdout, _, code = runLogsCLIAt(t, &discardedLogLocation, journal, "logs", "path")
+	if code != 0 || stdout != "none (launchctl agent dev.example.observer discards its output)\n" {
+		t.Fatalf("code %d stdout %q", code, stdout)
+	}
+
+	asJSON, _, code := runLogsCLIAt(
+		t,
+		&discardedLogLocation,
+		journal,
+		"logs",
+		"path",
+		"--json",
+	)
+	if code != 0 {
+		t.Fatalf("code %d", code)
+	}
+
+	var decoded map[string]string
+	if err := json.Unmarshal([]byte(asJSON), &decoded); err != nil {
+		t.Fatalf("not JSON: %q (%v)", asJSON, err)
+	}
+
+	if decoded["source"] != "none" || decoded["unit"] != "dev.example.observer" {
+		t.Fatalf("decoded = %v", decoded)
+	}
+
+	if _, ok := decoded["command"]; ok {
+		t.Fatalf("discarded output must not offer a command: %v", decoded)
+	}
+}
+
+func TestLogsPathReportsHostLocation(t *testing.T) {
+	asJSON, _, code := runLogsCLIAt(t, nil, logsFixture(), "logs", "path", "--json")
+	if code != 0 {
+		t.Fatalf("code %d", code)
+	}
+
+	var decoded service.LogLocation
+	if err := json.Unmarshal([]byte(asJSON), &decoded); err != nil {
+		t.Fatalf("not JSON: %q (%v)", asJSON, err)
+	}
+
+	if want := service.ObserverLogLocation(); decoded != want {
+		t.Fatalf("location = %+v, want %+v", decoded, want)
 	}
 }
 
