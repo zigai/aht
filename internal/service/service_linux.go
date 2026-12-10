@@ -52,6 +52,15 @@ func RenderSystemdUnit(opts Options) (string, error) {
 	}, "\n"), nil
 }
 
+func ObserverLogLocation() LogLocation {
+	return LogLocation{
+		Platform: platformName,
+		Manager:  managerName,
+		Unit:     linuxUnitName,
+		Source:   "journald",
+	}
+}
+
 func platformBackend(opts Options) (backend, error) {
 	rendered, err := RenderSystemdUnit(opts)
 	if err != nil {

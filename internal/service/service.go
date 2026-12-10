@@ -69,6 +69,15 @@ type Result struct {
 	Message        string `json:"message"`
 }
 
+// LogLocation says where the service manager keeps the observer's output.
+// Source is "journald" when output is readable and "none" when it is discarded.
+type LogLocation struct {
+	Platform string `json:"platform"`
+	Manager  string `json:"manager"`
+	Unit     string `json:"unit"`
+	Source   string `json:"source"`
+}
+
 // CommandExecutor runs a manager command without invoking a shell.
 type CommandExecutor interface {
 	Run(ctx context.Context, name string, args ...string) ([]byte, error)

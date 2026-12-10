@@ -18,6 +18,7 @@ import (
 
 	"github.com/zigai/aht/v2/internal/cobrausage"
 	"github.com/zigai/aht/v2/internal/config"
+	"github.com/zigai/aht/v2/internal/logview"
 
 	"github.com/zigai/aht/v2/internal/processinfo"
 
@@ -75,6 +76,8 @@ type application struct {
 	cfgErr error
 	//exhaustruct:optional
 	outputJSON bool
+	//exhaustruct:optional
+	journalRunner logview.Runner
 	//exhaustruct:optional
 	stdin  io.Reader
 	stdout io.Writer
@@ -208,6 +211,7 @@ func (app *application) newRootCommand() *cobra.Command {
 		app.newManageCommand(),
 		app.newHookCommand(),
 		app.newReportCommand(),
+		app.newLogsCommand(),
 	)
 	// Cobra appends its generated commands; doctor sits between completion and help.
 	root.InitDefaultCompletionCmd()

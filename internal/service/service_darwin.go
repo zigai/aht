@@ -72,6 +72,15 @@ func RenderLaunchAgent(opts Options) (string, error) {
 	return b.String(), nil
 }
 
+func ObserverLogLocation() LogLocation {
+	return LogLocation{
+		Platform: platformName,
+		Manager:  managerName,
+		Unit:     darwinLabel,
+		Source:   "none",
+	}
+}
+
 func platformBackend(opts Options) (backend, error) {
 	rendered, err := RenderLaunchAgent(opts)
 	if err != nil {
