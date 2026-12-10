@@ -64,8 +64,10 @@ coverage:
     coverage_package=$(awk '$1 == "module" {gsub(/"/, "", $2); print $2; exit}' go.mod)
     go test -coverpkg=./... ./... -args -test.gocoverdir="$PWD/coverage"
     go test -coverpkg=./... -count=1 -tags=integration ./internal/install ./internal/observer ./internal/service ./test/systemtest ./internal/testtmux ./pkg/tmux -args -test.gocoverdir="$PWD/coverage"
+    printf '\n'
     go tool covdata percent -i coverage -pkg "$coverage_package/..."
     go tool covdata textfmt -i coverage -o coverage/profile.txt -pkg "$coverage_package/..."
+    printf '\n'
     go tool cover -func coverage/profile.txt | awk '$1 == "total:"'
 
 # Run tests with the race detector
@@ -316,7 +318,7 @@ run-checks +steps:
         if [[ -t 1 ]]; then run=(script -qefc "${run[*]@Q}" /dev/null); fi
         if "${run[@]}" < /dev/null > "$log" 2>&1; then status=ok; else status=FAIL; failed+=("$step"); fi
         printf '%-4s  %7.1fs\n' "$status" "$(LC_NUMERIC=C awk -v a="$start" -v b="$EPOCHREALTIME" 'BEGIN { print b - a }')"
-        if [[ "$status" == FAIL ]]; then sed 's/\r$//; s/^/    /' "$log"; fi
+        if [[ "$status" == FAIL ]]; then sed 's/\r$//; s/^/    /' "$log"; printf '\n'; fi
     done
     if (( ${#failed[@]} )); then printf '%d of %d failed: %s\n' "${#failed[@]}" "$#" "${failed[*]}"; exit 1; fi
     printf 'all %d passed\n' "$#"
