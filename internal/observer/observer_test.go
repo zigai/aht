@@ -1437,6 +1437,290 @@ func TestObserverKeepsPollingWhileScreenDecidesActivity(t *testing.T) {
 	}
 }
 
+func TestObserverBacksOffSteadyScreenPollingAndSnapsBackOnChange(t *testing.T) {
+	t.Parallel()
+
+	store := registry.NewJournal(filepath.Join(t.TempDir(), "sessions.json"), adapters.Rules{})
+	process, pane := detectionProcessPane(141, "codex")
+	options := detectionObserverOptions(store, process, pane, t.TempDir())
+	options.Interval = time.Second
+
+	screenText := "› next task\nContext 63% used"
+	options.ScreenCapture = func(context.Context, mux.Pane) (mux.ScreenSnapshot, error) {
+		return mux.ScreenSnapshot{Text: screenText, Title: "codex"}, nil
+	}
+	watcher := New(options)
+	schedule := pollSchedule{source: unchangedRevision{}, revision: 0, known: false}
+
+	want := []time.Duration{
+		time.Second,
+		time.Second,
+		time.Second,
+		time.Second,
+		2 * time.Second,
+		4 * time.Second,
+		8 * time.Second,
+		10 * time.Second,
+		10 * time.Second,
+	}
+	for i, wantInterval := range want {
+		if _, err := watcher.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := watcher.nextInterval(&schedule, nil); got != wantInterval {
+			t.Fatalf("cycle %d interval = %s, want %s", i+1, got, wantInterval)
+		}
+	}
+
+	screenText = "Working on task..."
+
+	if _, err := watcher.RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := watcher.nextInterval(&schedule, nil); got != time.Second {
+		t.Fatalf("interval after screen change = %s, want 1s", got)
+	}
+
+	huge := New(Options{
+		Store:        store,
+		Interval:     time.Duration(1<<62 - 1),
+		IdleInterval: time.Duration(1<<62 - 1),
+	})
+	huge.screenPolled = true
+	huge.screenStableCycles = 10
+
+	if got := huge.screenPollInterval(); got != time.Duration(1<<62-1) {
+		t.Fatalf("huge interval overflowed: got %s", got)
+	}
+}
+
+func TestObserverBacksOffSteadyPermissionDetailWithMemoryStore(t *testing.T) {
+	t.Parallel()
+
+	store, err := registry.OpenMemoryStore(
+		filepath.Join(t.TempDir(), "sessions.json"),
+		adapters.Rules{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = store.Close() })
+
+	process, pane := detectionProcessPane(142, "codex")
+	at := time.Date(2026, 12, 7, 1, 0, 0, 0, time.UTC)
+
+	var (
+		processes = []processinfo.Process{process}
+		panes     = []mux.Pane{pane}
+		paneErr   error
+	)
+
+	options := detectionObserverOptions(store, process, pane, t.TempDir())
+	options.Interval = time.Second
+	options.ProcessConfirmation = -1
+	options.Now = func() time.Time { return at }
+	options.ProcessList = func(context.Context) ([]processinfo.Process, error) { return processes, nil }
+	options.PaneList = func(context.Context) ([]mux.Pane, error) { return panes, paneErr }
+	options.ScreenCapture = func(context.Context, mux.Pane) (mux.ScreenSnapshot, error) {
+		return mux.ScreenSnapshot{
+			Text:  "Would you like to run the following command?\n1. Yes\n2. No",
+			Title: "codex",
+		}, nil
+	}
+
+	watcher := New(options)
+	schedule := pollSchedule{source: store, revision: 0, known: false}
+
+	cycle := func() time.Duration {
+		t.Helper()
+
+		at = at.Add(time.Second)
+
+		if _, err := watcher.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		return watcher.nextInterval(&schedule, nil)
+	}
+
+	// Prime initial observation, then verify backoff even while Detail.ObservedAt bumps MemoryStore.Revision.
+	cycle()
+
+	revBeforeSteady := store.Revision()
+
+	var lastInterval time.Duration
+	for range 8 {
+		lastInterval = cycle()
+	}
+
+	if store.Revision() <= revBeforeSteady {
+		t.Fatalf(
+			"expected steady permission detail heartbeats to advance revision beyond %d",
+			revBeforeSteady,
+		)
+	}
+
+	if lastInterval != 10*time.Second {
+		t.Fatalf("steady permission detail interval = %s, want 10s", lastInterval)
+	}
+
+	// Degraded pane scan must not trigger 20s idle sleep even if no polled panes were returned.
+	panes = nil
+	paneErr = errObserverCycleDegraded
+
+	if got := cycle(); got != time.Second {
+		t.Fatalf("degraded pane scan interval = %s, want 1s", got)
+	}
+
+	// Recover to steady backoff, then verify external store report snaps back to 1s.
+	panes = []mux.Pane{pane}
+	paneErr = nil
+
+	for range 8 {
+		lastInterval = cycle()
+	}
+
+	if lastInterval != 10*time.Second {
+		t.Fatalf("recovered steady interval = %s, want 10s", lastInterval)
+	}
+
+	at = at.Add(time.Second)
+
+	running := registry.ActivityRunning
+	if _, err := store.Observe(t.Context(), registry.Observation{
+		Harness: registry.Harness("codex"),
+		At:      at,
+		Subject: registry.ObservationIdentity{SessionID: "external-session"},
+		Evidence: &registry.Report{
+			Event:    "turn_started",
+			Activity: &running,
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := cycle(); got != time.Second {
+		t.Fatalf("interval after external report = %s, want 1s", got)
+	}
+
+	// Removing the last polled pane on a clean scan eventually enters the 20s idle interval.
+	processes = nil
+	panes = nil
+
+	cycle()
+
+	if got := cycle(); got != time.Second {
+		t.Fatalf("interval during retirement = %s, want 1s", got)
+	}
+
+	if got := cycle(); got != 20*time.Second {
+		t.Fatalf("interval after last polled pane disappears = %s, want 20s", got)
+	}
+}
+
+type concurrentReportStore struct {
+	*registry.MemoryStore
+
+	onObserveBatch func()
+}
+
+func (s *concurrentReportStore) ObserveBatch(
+	ctx context.Context,
+	observations []registry.Observation,
+) ([]registry.Session, error) {
+	sessions, err := s.MemoryStore.ObserveBatch(ctx, observations)
+	if err == nil && s.onObserveBatch != nil {
+		hook := s.onObserveBatch
+		s.onObserveBatch = nil
+
+		hook()
+	}
+
+	return sessions, err
+}
+
+func TestObserverDoesNotMistakeConcurrentExternalReportForSelfHeartbeat(t *testing.T) {
+	t.Parallel()
+
+	baseStore, err := registry.OpenMemoryStore(
+		filepath.Join(t.TempDir(), "sessions.json"),
+		adapters.Rules{},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = baseStore.Close() })
+
+	store := &concurrentReportStore{MemoryStore: baseStore, onObserveBatch: nil}
+	process, pane := detectionProcessPane(143, "codex")
+	at := time.Date(2026, 12, 7, 1, 10, 0, 0, time.UTC)
+
+	options := detectionObserverOptions(store, process, pane, t.TempDir())
+	options.Interval = time.Second
+	options.ProcessConfirmation = -1
+	options.Now = func() time.Time { return at }
+	options.ScreenCapture = func(context.Context, mux.Pane) (mux.ScreenSnapshot, error) {
+		return mux.ScreenSnapshot{Text: "› next task\nContext 63% used", Title: "codex"}, nil
+	}
+
+	watcher := New(options)
+	schedule := pollSchedule{source: store, revision: 0, known: false}
+
+	cycle := func() time.Duration {
+		t.Helper()
+
+		at = at.Add(time.Second)
+
+		if _, err := watcher.RunOnce(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		return watcher.nextInterval(&schedule, nil)
+	}
+
+	cycle()
+
+	var steady time.Duration
+	for range 8 {
+		steady = cycle()
+	}
+
+	if steady != 10*time.Second {
+		t.Fatalf("steady non-detail interval = %s, want 10s", steady)
+	}
+
+	revBeforeInject := store.Revision()
+
+	// Inject an unrelated external report during ObserveBatch while the observer's own
+	// batch makes no detail heartbeat; Revision advances by +1 and must snap back to 1s.
+	store.onObserveBatch = func() {
+		running := registry.ActivityRunning
+		if _, observeErr := baseStore.Observe(t.Context(), registry.Observation{
+			Harness: registry.Harness("codex"),
+			At:      at,
+			Subject: registry.ObservationIdentity{SessionID: "concurrent-external"},
+			Evidence: &registry.Report{
+				Event:    "turn_started",
+				Activity: &running,
+			},
+		}); observeErr != nil {
+			t.Errorf("inject external report: %v", observeErr)
+		}
+	}
+
+	if got := cycle(); got != time.Second {
+		t.Fatalf("interval after concurrent external report = %s, want 1s", got)
+	}
+
+	if got := store.Revision(); got != revBeforeInject+1 {
+		t.Fatalf("revision after injected report = %d, want %d", got, revBeforeInject+1)
+	}
+}
+
 func TestObserverConflictRecoveryCommitsRecordedRetirements(t *testing.T) {
 	t.Parallel()
 

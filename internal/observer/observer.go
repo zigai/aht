@@ -3,6 +3,7 @@ package observer
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,9 +25,12 @@ import (
 )
 
 const (
-	defaultObserverInterval = time.Second
-	idleObserverInterval    = 20 * time.Second
-	defaultMissingSnapshots = 2
+	defaultObserverInterval  = time.Second
+	idleObserverInterval     = 20 * time.Second
+	screenBackoffStartCycles = 4
+	screenIdleMaxInterval    = 10 * time.Second
+	screenBackoffMaxShift    = 4
+	defaultMissingSnapshots  = 2
 	// defaultProcessConfirmation is how long a process found only by command
 	// name must keep running before it becomes a registry session.
 	defaultProcessConfirmation = 3 * time.Second
@@ -212,14 +216,22 @@ type Observer struct {
 	statusWatch             mux.ProgramStatusWatchFunc
 
 	//exhaustruct:optional
-	mu            sync.Mutex
-	startedAt     time.Time
-	initialized   bool
-	tracked       map[processKey]trackedProcess
-	candidates    map[processKey]time.Time
-	screenPending map[processKey]pendingScreenDecision
-	statusServers map[statusServer]struct{}
-	screenPolled  bool
+	mu                       sync.Mutex
+	startedAt                time.Time
+	initialized              bool
+	tracked                  map[processKey]trackedProcess
+	candidates               map[processKey]time.Time
+	screenPending            map[processKey]pendingScreenDecision
+	statusServers            map[statusServer]struct{}
+	screenPolled             bool
+	screenFingerprints       map[processKey][sha256.Size]byte
+	screenStableCycles       int
+	lastCycleDegraded        bool
+	lastBatchHadRevision     bool
+	lastBatchDetailHeartbeat bool
+	lastBatchRevisionBefore  uint64
+	lastBatchRevisionAfter   uint64
+	lastBatchScheduleChanged bool
 	// statusMu orders program status readings: a cycle holds it from listing
 	// panes to recording, and a watch holds it while recording a change.
 	//exhaustruct:optional
@@ -319,12 +331,20 @@ func New(opts Options) *Observer {
 		tracked: make(
 			map[processKey]trackedProcess,
 		),
-		candidates:    make(map[processKey]time.Time),
-		screenPending: make(map[processKey]pendingScreenDecision),
-		statusServers: make(map[statusServer]struct{}),
-		screenPolled:  false,
-		startedAt:     time.Time{},
-		initialized:   false,
+		candidates:               make(map[processKey]time.Time),
+		screenPending:            make(map[processKey]pendingScreenDecision),
+		statusServers:            make(map[statusServer]struct{}),
+		screenPolled:             false,
+		screenFingerprints:       nil,
+		screenStableCycles:       0,
+		lastCycleDegraded:        false,
+		lastBatchHadRevision:     false,
+		lastBatchDetailHeartbeat: false,
+		lastBatchRevisionBefore:  0,
+		lastBatchRevisionAfter:   0,
+		lastBatchScheduleChanged: false,
+		startedAt:                time.Time{},
+		initialized:              false,
 		health: Health{
 			PID:                          0,
 			Interval:                     0,
@@ -378,24 +398,43 @@ func (o *Observer) Health() Health {
 }
 
 func (o *Observer) nextInterval(schedule *pollSchedule, cycleErr error) time.Duration {
-	if cycleErr != nil || schedule.source == nil || o.idleInterval < 0 {
+	if schedule.source == nil || o.idleInterval < 0 {
+		o.screenStableCycles = 0
+
 		return o.interval
 	}
 
 	revision := schedule.source.Revision()
-	unchanged := schedule.known && revision == schedule.revision
+	sameOrSelfDetail := revision == schedule.revision ||
+		o.selfDetailHeartbeatOnly(schedule.revision, revision)
+	unchanged := schedule.known && sameOrSelfDetail
 	schedule.revision = revision
 	schedule.known = true
 
-	if !unchanged || o.pollingPending() {
+	if cycleErr != nil || o.lastCycleDegraded || !unchanged || o.pendingWork() {
+		o.screenStableCycles = 0
+
 		return o.interval
+	}
+
+	if o.screenPolled {
+		return o.screenPollInterval()
 	}
 
 	return max(o.interval, o.idleInterval)
 }
 
-func (o *Observer) pollingPending() bool {
-	if len(o.candidates) > 0 || len(o.screenPending) > 0 || o.screenPolled {
+func (o *Observer) selfDetailHeartbeatOnly(previousRevision uint64, currentRevision uint64) bool {
+	return o.lastBatchHadRevision &&
+		o.lastBatchDetailHeartbeat &&
+		!o.lastBatchScheduleChanged &&
+		o.lastBatchRevisionBefore == previousRevision &&
+		o.lastBatchRevisionAfter == currentRevision &&
+		currentRevision == o.lastBatchRevisionBefore+1
+}
+
+func (o *Observer) pendingWork() bool {
+	if len(o.candidates) > 0 || len(o.screenPending) > 0 {
 		return true
 	}
 
@@ -406,6 +445,26 @@ func (o *Observer) pollingPending() bool {
 	}
 
 	return false
+}
+
+func (o *Observer) screenPollInterval() time.Duration {
+	if o.screenStableCycles < screenBackoffStartCycles {
+		return o.interval
+	}
+
+	shift := min(o.screenStableCycles-screenBackoffStartCycles+1, screenBackoffMaxShift)
+	capInterval := max(o.interval, min(o.idleInterval, screenIdleMaxInterval))
+
+	d := o.interval
+	for range shift {
+		if d >= capInterval/2 {
+			return capInterval
+		}
+
+		d *= 2
+	}
+
+	return min(d, capInterval)
 }
 
 func (o *Observer) run(ctx context.Context, handle func(Result) error) (err error) {
@@ -607,7 +666,7 @@ func (o *Observer) runCycle(ctx context.Context) (Result, error) {
 
 	o.prunePendingScreenDecisions(current)
 
-	return o.recordObservations(ctx, at, observations, update, result)
+	return o.recordObservations(ctx, at, knownSessions, observations, update, result)
 }
 
 func (o *Observer) paneObservations(
@@ -634,16 +693,39 @@ func (o *Observer) paneObservations(
 
 	o.screenPolled = false
 
+	var nextFingerprints map[processKey][sha256.Size]byte
+
 	for _, screen := range screens {
 		observations = append(observations, screen.placements...)
 
-		if screen.polled {
-			o.screenPolled = true
+		polled := screen.polled
+		probe := screen.probe
+
+		var capture mux.ScreenCapture
+
+		if probe != nil {
+			capture = captures[0]
+			screen.screenDetection = o.screenState(*probe, capture, at)
+			captures = captures[1:]
 		}
 
-		if screen.probe != nil {
-			screen.screenDetection = o.screenState(*screen.probe, captures[0], at)
-			captures = captures[1:]
+		if polled {
+			o.screenPolled = true
+
+			if nextFingerprints == nil {
+				nextFingerprints = make(map[processKey][sha256.Size]byte)
+			}
+
+			key := processKey{
+				harness: screen.harnessID,
+				pid:     screen.process.PID,
+				start:   screen.process.StartIdentity,
+			}
+			nextFingerprints[key] = screenFingerprint(
+				probe != nil,
+				screen.observation.Reading(),
+				capture,
+			)
 		}
 
 		if screen.detected && o.screenDecisionReady(
@@ -658,7 +740,45 @@ func (o *Observer) paneObservations(
 		detectErr = errors.Join(detectErr, screen.err)
 	}
 
+	if len(nextFingerprints) > 0 && maps.Equal(o.screenFingerprints, nextFingerprints) {
+		o.screenStableCycles++
+	} else {
+		o.screenStableCycles = 0
+	}
+
+	o.screenFingerprints = nextFingerprints
+
 	return observations, locationPIDs, detectErr
+}
+
+func screenFingerprint(
+	hasProbe bool,
+	screenObs *registry.ScreenObservation,
+	capture mux.ScreenCapture,
+) [sha256.Size]byte {
+	h := sha256.New()
+
+	if hasProbe {
+		if capture.Err != nil {
+			_, _ = h.Write([]byte("err:"))
+			_, _ = h.Write([]byte(capture.Err.Error()))
+		} else {
+			_, _ = h.Write([]byte("cap:"))
+			_, _ = h.Write([]byte(capture.Snapshot.Title))
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(capture.Snapshot.Text))
+		}
+	} else if screenObs != nil {
+		_, _ = h.Write([]byte("act:"))
+		_, _ = h.Write([]byte(screenObs.Activity))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(screenObs.Reason))
+	}
+
+	var sum [sha256.Size]byte
+	h.Sum(sum[:0])
+
+	return sum
 }
 
 func (o *Observer) paneScreens(
@@ -791,24 +911,28 @@ func (o *Observer) missingProcessRetired(process trackedProcess, at time.Time) b
 func (o *Observer) recordObservations(
 	ctx context.Context,
 	at time.Time,
+	knownSessions []registry.Session,
 	observations []registry.Observation,
 	update trackedUpdate,
 	result Result,
 ) (Result, error) {
 	result.Observations = len(observations)
+	o.lastCycleDegraded = result.Degraded
+	o.lastBatchHadRevision = false
+	o.lastBatchDetailHeartbeat = false
+	o.lastBatchScheduleChanged = false
 
 	var recorded []bool
 
 	if len(observations) > 0 {
-		var (
-			sessions   []registry.Session
-			observeErr error
+		var observeErr error
+
+		result, recorded, observeErr = o.recordObservationBatch(
+			ctx,
+			knownSessions,
+			observations,
+			result,
 		)
-
-		sessions, recorded, observeErr = o.observeBatch(ctx, observations)
-		result.Sessions = len(sessions)
-		result.Changed = len(sessions)
-
 		if observeErr != nil {
 			if errors.Is(observeErr, registry.ErrObservationConflict) {
 				o.applyTrackedUpdate(update, recorded)
@@ -822,11 +946,152 @@ func (o *Observer) recordObservations(
 
 	if err := o.recordCycleHealth(at, result); err != nil {
 		result = result.withDegradation(err)
+		o.lastCycleDegraded = result.Degraded
 
 		return result, fmt.Errorf("recording observer health: %w", err)
 	}
 
 	return result, nil
+}
+
+func (o *Observer) recordObservationBatch(
+	ctx context.Context,
+	knownSessions []registry.Session,
+	observations []registry.Observation,
+	result Result,
+) (Result, []bool, error) {
+	revReader, hasRev := o.store.(revisionReader)
+	if hasRev {
+		o.lastBatchRevisionBefore = revReader.Revision()
+	}
+
+	sessions, recorded, observeErr := o.observeBatch(ctx, observations)
+	result.Sessions = len(sessions)
+	result.Changed = len(sessions)
+
+	if observeErr != nil {
+		o.lastBatchScheduleChanged = true
+
+		return result, recorded, observeErr
+	}
+
+	if hasRev {
+		o.lastBatchRevisionAfter = revReader.Revision()
+		o.lastBatchHadRevision = true
+		o.lastBatchScheduleChanged, o.lastBatchDetailHeartbeat = sessionsScheduleDelta(
+			knownSessions,
+			sessions,
+		)
+	}
+
+	return result, recorded, nil
+}
+
+func sessionsScheduleDelta(before []registry.Session, after []registry.Session) (bool, bool) {
+	if len(after) == 0 {
+		return false, false
+	}
+
+	beforeByID := make(map[string]registry.Session, len(before))
+	for _, session := range before {
+		beforeByID[session.ID] = session
+	}
+
+	detailHeartbeat := false
+
+	for _, session := range after {
+		prev, ok := beforeByID[session.ID]
+		if !ok || !sessionScheduleEqual(prev, session) {
+			return true, false
+		}
+
+		if prev.Detail != nil && session.Detail != nil &&
+			!prev.Detail.ObservedAt.Equal(session.Detail.ObservedAt) {
+			detailHeartbeat = true
+		}
+	}
+
+	return false, detailHeartbeat
+}
+
+func sessionScheduleEqual(left registry.Session, right registry.Session) bool {
+	return sessionIdentityScheduleEqual(left, right) &&
+		sessionTimestampsScheduleEqual(left, right) &&
+		sessionExtrasScheduleEqual(left, right) &&
+		livenessScheduleEqual(left, right)
+}
+
+func sessionIdentityScheduleEqual(left registry.Session, right registry.Session) bool {
+	return left.ID == right.ID &&
+		left.Harness == right.Harness &&
+		left.IdentityState == right.IdentityState &&
+		left.SessionID == right.SessionID &&
+		left.SessionPath == right.SessionPath &&
+		left.CWD == right.CWD &&
+		left.ProjectRoot == right.ProjectRoot &&
+		left.Location == right.Location
+}
+
+func sessionTimestampsScheduleEqual(left registry.Session, right registry.Session) bool {
+	return left.CreatedAt.Equal(right.CreatedAt) &&
+		left.PresenceChangedAt.Equal(right.PresenceChangedAt) &&
+		left.ActivityChangedAt.Equal(right.ActivityChangedAt)
+}
+
+func sessionExtrasScheduleEqual(left registry.Session, right registry.Session) bool {
+	return (left.ResumeCommand == nil) == (right.ResumeCommand == nil) &&
+		slices.Equal(left.ResumeCommand, right.ResumeCommand) &&
+		processPtrEqual(left.Process, right.Process) &&
+		detailScheduleEqual(left.Detail, right.Detail)
+}
+
+func processPtrEqual(left *registry.ProcessIdentity, right *registry.ProcessIdentity) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+
+	return *left == *right
+}
+
+func detailScheduleEqual(left *registry.StateDetail, right *registry.StateDetail) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+
+	return left.Value == right.Value &&
+		left.Quality == right.Quality &&
+		left.Authority == right.Authority
+}
+
+func livenessScheduleEqual(left registry.Session, right registry.Session) bool {
+	if left.Presence() != right.Presence() {
+		return false
+	}
+
+	leftAct, rightAct := left.Activity(), right.Activity()
+	if (leftAct == nil) != (rightAct == nil) {
+		return false
+	}
+
+	if leftAct != nil && *leftAct != *rightAct {
+		return false
+	}
+
+	return decisionScheduleEqual(left.Decision(), right.Decision())
+}
+
+func decisionScheduleEqual(left *registry.ActivityDecision, right *registry.ActivityDecision) bool {
+	if left == nil || right == nil {
+		return left == right
+	}
+
+	return left.Authority == right.Authority &&
+		left.Reason == right.Reason &&
+		left.RuleID == right.RuleID &&
+		left.ManifestSource == right.ManifestSource &&
+		left.ManifestVersion == right.ManifestVersion &&
+		left.FallbackReason == right.FallbackReason &&
+		left.Process == right.Process
 }
 
 func (o *Observer) applyTrackedUpdate(update trackedUpdate, recorded []bool) {
