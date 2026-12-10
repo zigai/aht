@@ -1018,6 +1018,9 @@ func parseTranscriptRefresh(
 	}
 
 	result, ok := parseOpenTranscript(ctx, job, reader, writer, file, buffer)
+	if ok && ctx.Err() == nil {
+		dropPageCache(file)
+	}
 
 	if err := file.Close(); err != nil {
 		result.issues = append(
