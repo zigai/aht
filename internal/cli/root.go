@@ -181,6 +181,7 @@ func (app *application) newRootCommand() *cobra.Command {
 	}
 	root.SetOut(app.stdout)
 	root.SetErr(app.stderr)
+	root.SetUsageFunc(cobrausage.GroupedUsage)
 
 	if app.stdin != nil {
 		root.SetIn(app.stdin)

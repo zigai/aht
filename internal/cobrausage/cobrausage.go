@@ -1,5 +1,5 @@
-// Package cobrausage recognizes command-line usage errors that cobra returns
-// as plain errors.
+// Package cobrausage recognizes cobra usage errors and renders grouped flag
+// help.
 package cobrausage
 
 import "strings"
