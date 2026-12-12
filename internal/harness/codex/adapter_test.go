@@ -11,6 +11,8 @@ import (
 
 	"github.com/zigai/aht/v2/internal/harness"
 	"github.com/zigai/aht/v2/internal/harness/adapters"
+	"github.com/zigai/aht/v2/internal/harness/codex"
+	"github.com/zigai/aht/v2/internal/processinfo"
 	"github.com/zigai/aht/v2/internal/testharness"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
@@ -489,6 +491,186 @@ func TestNativeDetailsUseExplicitPromptSignals(t *testing.T) {
 			)
 			if !reflect.DeepEqual(observation.Report().Detail, test.want) {
 				t.Fatalf("detail = %v, want %v", observation.Report().Detail, test.want)
+			}
+		})
+	}
+}
+
+func TestProcessSessionIdentity(t *testing.T) {
+	t.Parallel()
+
+	adapter := codex.New()
+
+	tests := []struct {
+		name   string
+		args   []string
+		cwd    string
+		wantID string
+		wantOK bool
+	}{
+		{
+			name: "direct resume uuid",
+			args: []string{
+				"/usr/local/bin/codex",
+				"resume",
+				"01a26738-57f9-7271-8638-a4273787b550",
+			},
+			cwd:    "/repo",
+			wantID: "01a26738-57f9-7271-8638-a4273787b550",
+			wantOK: true,
+		},
+		{
+			name: "global boolean and value flags before resume",
+			args: []string{
+				"codex",
+				"--yolo",
+				"-m", "gpt-5.4",
+				"-c", "model_reasoning_effort=high",
+				"-C", "/other",
+				"resume",
+				"01a26776-ee52-79b3-b3c7-fa313cc82f00",
+			},
+			cwd:    "/repo",
+			wantID: "01a26776-ee52-79b3-b3c7-fa313cc82f00",
+			wantOK: true,
+		},
+		{
+			name: "flags after resume and trailing prompt",
+			args: []string{
+				"codex",
+				"resume",
+				"--all",
+				"--model=gpt-5.4",
+				"-s", "workspace-write",
+				"01A26738-57F9-7271-8638-A4273787B550",
+				"continue the refactor",
+			},
+			cwd:    "/repo",
+			wantID: "01a26738-57f9-7271-8638-a4273787b550",
+			wantOK: true,
+		},
+		{
+			name: "double dash after resume",
+			args: []string{
+				"codex",
+				"resume",
+				"--",
+				"01a26738-57f9-7271-8638-a4273787b550",
+			},
+			cwd:    "/repo",
+			wantID: "01a26738-57f9-7271-8638-a4273787b550",
+			wantOK: true,
+		},
+		{
+			name: "last flag suppresses positional id",
+			args: []string{
+				"codex",
+				"resume",
+				"--last",
+				"01a26738-57f9-7271-8638-a4273787b550",
+			},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name: "last flag trailing after positional id still suppresses",
+			args: []string{
+				"codex",
+				"resume",
+				"01a26738-57f9-7271-8638-a4273787b550",
+				"--last",
+			},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name:   "non-uuid session name ignored",
+			args:   []string{"codex", "resume", "my-named-session"},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name:   "resume picker without id",
+			args:   []string{"codex", "resume"},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name:   "double dash before resume is a prompt",
+			args:   []string{"codex", "--", "resume", "01a26738-57f9-7271-8638-a4273787b550"},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name:   "resume consumed as option value",
+			args:   []string{"codex", "--model", "resume", "01a26738-57f9-7271-8638-a4273787b550"},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name:   "fork subcommand does not reuse source session id",
+			args:   []string{"codex", "fork", "01a26738-57f9-7271-8638-a4273787b550"},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name:   "exec resume is not interactive resume",
+			args:   []string{"codex", "exec", "resume", "01a26738-57f9-7271-8638-a4273787b550"},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+		{
+			name:   "bare codex has no session id",
+			args:   []string{"codex"},
+			cwd:    "/repo",
+			wantID: "",
+			wantOK: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, ok := adapter.ProcessSessionIdentity(processinfo.Process{
+				Executable: "/usr/local/bin/codex",
+				Args:       test.args,
+				CWD:        test.cwd,
+			})
+			if ok != test.wantOK {
+				t.Fatalf(
+					"ProcessSessionIdentity(%v) ok = %t, want %t (got %#v)",
+					test.args,
+					ok,
+					test.wantOK,
+					got,
+				)
+			}
+
+			if got.SessionID != test.wantID {
+				t.Fatalf(
+					"ProcessSessionIdentity(%v).SessionID = %q, want %q",
+					test.args,
+					got.SessionID,
+					test.wantID,
+				)
+			}
+
+			if ok && got.CWD != test.cwd {
+				t.Fatalf(
+					"ProcessSessionIdentity(%v).CWD = %q, want %q",
+					test.args,
+					got.CWD,
+					test.cwd,
+				)
 			}
 		})
 	}

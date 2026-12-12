@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/zigai/aht/v2/internal/harness"
+	"github.com/zigai/aht/v2/internal/processinfo"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
@@ -168,6 +169,142 @@ func (codexHarness) PayloadDefaults(payload map[string]any) (harness.PayloadDefa
 		Event:       harness.PayloadString(payload, "hook_event_name"),
 		Attributes:  attributes,
 	}, nil
+}
+
+func (codexHarness) ProcessSessionIdentity(
+	process processinfo.Process,
+) (registry.ObservationIdentity, bool) {
+	sessionID := codexResumeSessionID(process.Args)
+	if sessionID == "" {
+		return registry.ObservationIdentity{}, false
+	}
+
+	return registry.ObservationIdentity{
+		SessionID:   sessionID,
+		SessionPath: "",
+		CWD:         process.CWD,
+		Attributes:  nil,
+	}, true
+}
+
+func codexResumeSessionID(args []string) string {
+	resumeIndex := codexResumeCommandIndex(args)
+	if resumeIndex < 0 {
+		return ""
+	}
+
+	candidate, lastSession := parseCodexResumeArgs(args[resumeIndex+1:])
+	if lastSession || !validCodexSessionUUID(candidate) {
+		return ""
+	}
+
+	return strings.ToLower(candidate)
+}
+
+func parseCodexResumeArgs(args []string) (string, bool) {
+	optionsEnded := false
+	lastSession := false
+	candidate := ""
+
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+
+		if !optionsEnded && arg == "--" {
+			optionsEnded = true
+
+			continue
+		}
+
+		if !optionsEnded && strings.HasPrefix(arg, "-") {
+			flag, _, assigned := strings.Cut(arg, "=")
+			if flag == "--last" {
+				lastSession = true
+			}
+
+			if !assigned && codexOptionTakesValue(flag) {
+				i++
+			}
+
+			continue
+		}
+
+		if candidate == "" {
+			candidate = strings.TrimSpace(arg)
+		}
+	}
+
+	return candidate, lastSession
+}
+
+func codexResumeCommandIndex(args []string) int {
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return -1
+		}
+
+		if strings.HasPrefix(arg, "-") {
+			flag, _, assigned := strings.Cut(arg, "=")
+			if !assigned && codexOptionTakesValue(flag) {
+				i++
+			}
+
+			continue
+		}
+
+		if arg == "resume" {
+			return i
+		}
+
+		return -1
+	}
+
+	return -1
+}
+
+func codexOptionTakesValue(flag string) bool {
+	switch flag {
+	case "-c", "--config",
+		"--enable", "--disable",
+		"--remote", "--remote-auth-token-env",
+		"--env",
+		"-i", "--image",
+		"-m", "--model",
+		"--local-provider",
+		"-p", "--profile",
+		"-s", "--sandbox",
+		"-C", "--cd",
+		"--add-dir",
+		"-a", "--ask-for-approval":
+		return true
+	default:
+		return false
+	}
+}
+
+func validCodexSessionUUID(value string) bool {
+	const uuidPattern = "00000000-0000-0000-0000-000000000000"
+
+	if len(value) != len(uuidPattern) {
+		return false
+	}
+
+	for index := range len(value) {
+		char := value[index]
+		if uuidPattern[index] == '-' {
+			if char != '-' {
+				return false
+			}
+
+			continue
+		}
+
+		if (char < '0' || char > '9') && (char < 'a' || char > 'f') && (char < 'A' || char > 'F') {
+			return false
+		}
+	}
+
+	return true
 }
 
 func codexHome() string {
