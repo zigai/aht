@@ -44,7 +44,7 @@ func kiloPlan(
 		},
 		ShellTool: Tool{
 			Name:      "bash",
-			Arguments: func(command string) map[string]any { return map[string]any{"command": command} },
+			Arguments: func(command string) map[string]any { return map[string]any{commandField: command} },
 		},
 	}, nil
 }

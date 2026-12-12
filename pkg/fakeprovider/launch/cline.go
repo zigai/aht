@@ -68,7 +68,7 @@ func clinePlan(
 		ShellTool: Tool{
 			Name: "run_commands",
 			Arguments: func(command string) map[string]any {
-				return map[string]any{"commands": []any{map[string]any{"command": command}}}
+				return map[string]any{"commands": []any{map[string]any{commandField: command}}}
 			},
 		},
 	}, nil

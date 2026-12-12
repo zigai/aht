@@ -61,7 +61,7 @@ func hermesPlan(
 		ShellTool: Tool{
 			Name: "terminal",
 			Arguments: func(command string) map[string]any {
-				return map[string]any{"command": command}
+				return map[string]any{commandField: command}
 			},
 		},
 	}, nil

@@ -2,7 +2,10 @@ package launch
 
 import "github.com/zigai/aht/v2/pkg/registry"
 
-const modelFlag = "--model"
+const (
+	modelFlag    = "--model"
+	commandField = "command"
+)
 
 var plans = map[registry.Harness]func(Paths, Model) (Plan, error){
 	registry.Harness("agy"):       agyPlan,

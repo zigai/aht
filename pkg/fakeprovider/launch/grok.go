@@ -77,7 +77,7 @@ func grokPlan(
 		ShellTool: Tool{
 			Name: "run_terminal_command",
 			Arguments: func(command string) map[string]any {
-				return map[string]any{"command": command, "description": "Run a command"}
+				return map[string]any{commandField: command, "description": "Run a command"}
 			},
 		},
 	}, nil

@@ -60,7 +60,7 @@ func droidPlan(
 			Name: "Execute",
 			Arguments: func(command string) map[string]any {
 				return map[string]any{
-					"command":         command,
+					commandField:      command,
 					"timeout":         droidShellTimeoutSeconds,
 					"riskLevel":       "low",
 					"riskLevelReason": "Runs a command.",

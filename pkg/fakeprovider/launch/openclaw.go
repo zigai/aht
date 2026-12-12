@@ -78,7 +78,7 @@ func openclawPlan(
 		ShellTool: Tool{
 			Name: "exec",
 			Arguments: func(command string) map[string]any {
-				return map[string]any{"command": command}
+				return map[string]any{commandField: command}
 			},
 		},
 	}, nil
