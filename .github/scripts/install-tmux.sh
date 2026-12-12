@@ -3,11 +3,11 @@
 set -euo pipefail
 
 readonly PREFIX="${AHT_TMUX_PREFIX:?Set a local installation prefix}"
-readonly VERSION="3.6"
+readonly VERSION="3.8"
 readonly ARCHIVE="tmux-$VERSION.tar.gz"
 readonly URL="https://github.com/tmux/tmux/releases/download/$VERSION/$ARCHIVE"
-# Published GitHub release asset digest for tmux 3.6.
-readonly CHECKSUM="136db80cfbfba617a103401f52874e7c64927986b65b1b700350b6058ad69607"
+# Published GitHub release asset digest for tmux 3.8.
+readonly CHECKSUM="e79c699c7e949dccd0a4a125e17b8d1261e311b16979dbc8eb34542f3966d82e"
 
 has_build_dependencies() {
     pkg-config --exists libevent &&

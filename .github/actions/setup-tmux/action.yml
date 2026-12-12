@@ -1,4 +1,4 @@
-name: Set up tmux 3.6
+name: Set up tmux 3.8
 description: Cache a verified tmux build on Ubuntu 24.04.
 runs:
   using: composite
@@ -14,7 +14,7 @@ runs:
       id: cache
       with:
         path: ${{ steps.path.outputs.prefix }}
-        key: aht-tmux-3.6-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-tmux/action.yml', '.github/scripts/install-tmux.sh') }}
+        key: aht-tmux-3.8-ubuntu-24.04-${{ runner.arch }}-${{ hashFiles('.github/actions/setup-tmux/action.yml', '.github/scripts/install-tmux.sh') }}
     - name: Build tmux on a cache miss
       if: steps.cache.outputs.cache-hit != 'true'
       shell: bash
@@ -31,7 +31,7 @@ runs:
           sudo apt-get install --yes libevent-core-2.1-7t64 libncursesw6
         fi
         tmux_version=$("$AHT_TMUX_PREFIX/bin/tmux" -V)
-        test "$tmux_version" = 'tmux 3.6'
+        test "$tmux_version" = 'tmux 3.8'
         echo "$AHT_TMUX_PREFIX/bin" >> "$GITHUB_PATH"
         echo "AHT_TEST_TMUX_EXECUTABLE=$AHT_TMUX_PREFIX/bin/tmux" >> "$GITHUB_ENV"
         echo "Using test tmux: $AHT_TMUX_PREFIX/bin/tmux ($tmux_version)"
