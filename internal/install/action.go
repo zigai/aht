@@ -24,6 +24,9 @@ type (
 	jsonMergeHandler struct {
 		plan harness.JSONMergeInstallPlan
 	}
+	tomlMergeHandler struct {
+		plan harness.TOMLMergeInstallPlan
+	}
 	managedTextBlockHandler struct {
 		plan harness.ManagedTextBlockInstallPlan
 	}
@@ -113,6 +116,8 @@ func handlerFor(action harness.InstallAction) (actionHandler, bool) {
 		return jsonCommandHooksHandler{plan: typed.Plan}, true
 	case harness.JSONMergeAction:
 		return jsonMergeHandler{plan: typed.Plan}, true
+	case harness.TOMLMergeAction:
+		return tomlMergeHandler{plan: typed.Plan}, true
 	case harness.ManagedTextBlockAction:
 		return managedTextBlockHandler{plan: typed.Plan}, true
 	case harness.RenderedFileAction:
@@ -177,6 +182,33 @@ func (handler jsonMergeHandler) inspect(
 }
 
 func (handler jsonMergeHandler) paths() []string {
+	return []string{handler.plan.Path}
+}
+
+func (handler tomlMergeHandler) install(
+	_ context.Context,
+	opts Options,
+	harnessID registry.Harness,
+) (Result, error) {
+	return installTOMLMerge(opts, harnessID, handler.plan)
+}
+
+func (handler tomlMergeHandler) remove(
+	_ context.Context,
+	opts Options,
+	harnessID registry.Harness,
+) (Result, error) {
+	return removeTOMLMerge(opts, harnessID, handler.plan)
+}
+
+func (handler tomlMergeHandler) inspect(
+	_ context.Context,
+	harnessID registry.Harness,
+) ([]inspectedArtifact, error) {
+	return inspectTOMLMerge(handler.plan, harnessID)
+}
+
+func (handler tomlMergeHandler) paths() []string {
 	return []string{handler.plan.Path}
 }
 

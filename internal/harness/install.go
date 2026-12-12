@@ -73,6 +73,10 @@ type JSONMergeAction struct {
 	Plan JSONMergeInstallPlan
 }
 
+type TOMLMergeAction struct {
+	Plan TOMLMergeInstallPlan
+}
+
 type ManagedTextBlockAction struct {
 	Plan ManagedTextBlockInstallPlan
 }
@@ -127,6 +131,18 @@ type JSONMergeInstallPlan struct {
 	ConfigLabel string
 	Merge       func(map[string]any, func(string) bool) (bool, error)
 	Remove      func(map[string]any, func(string) bool) bool
+}
+
+//exhaustruct:optional
+type TOMLMergeInstallPlan struct {
+	Path        string
+	Source      string
+	Label       string
+	ConfigLabel string
+	Identity    ArtifactIdentity
+	Merge       func(map[string]any, func(string) bool) (bool, error)
+	Remove      func(map[string]any, func(string) bool) bool
+	Inspect     func(map[string]any, func(string) bool) bool
 }
 
 type ManagedTextBlockInstallPlan struct {
@@ -212,6 +228,8 @@ func (plan InstallPlan) NativeCatalog() (NativeCatalogAction, bool) {
 func (JSONCommandHookAction) installAction() {}
 
 func (JSONMergeAction) installAction() {}
+
+func (TOMLMergeAction) installAction() {}
 
 func (ManagedTextBlockAction) installAction() {}
 
