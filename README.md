@@ -28,7 +28,8 @@ Supported harnesses: [`claude`](https://code.claude.com/docs/en/overview),
 [`amp`](https://ampcode.com),
 [`crush`](https://github.com/charmbracelet/crush),
 [`qwen`](https://github.com/QwenLM/qwen-code),
-[`prime-agent`](https://github.com/PrimeIntellect-ai/prime-agent).
+[`prime-agent`](https://github.com/PrimeIntellect-ai/prime-agent),
+[`jcode`](https://github.com/1jehuang/jcode).
 
 ## Installation
 

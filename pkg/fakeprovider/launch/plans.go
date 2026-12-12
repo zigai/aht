@@ -17,6 +17,7 @@ var plans = map[registry.Harness]func(Paths, Model) (Plan, error){
 	registry.Harness("goose"):     goosePlan,
 	registry.Harness("grok"):      grokPlan,
 	registry.Harness("hermes"):    hermesPlan,
+	registry.Harness("jcode"):     jcodePlan,
 	registry.Harness("kilo"):      kiloPlan,
 	registry.Harness("kimi-code"): kimiPlan,
 	registry.Harness("omp"):       ompPlan,

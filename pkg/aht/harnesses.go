@@ -21,4 +21,5 @@ const (
 	HarnessCrush      Harness = Harness("crush")
 	HarnessQwen       Harness = Harness("qwen")
 	HarnessPrimeAgent Harness = Harness("prime-agent")
+	HarnessJcode      Harness = Harness("jcode")
 )

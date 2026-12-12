@@ -526,6 +526,24 @@ var hostContracts = []hostContract{
 				"src/supervisor/sessions.rs",
 		},
 	},
+	{
+		InterruptGone: true,
+		Lifecycle: lifecycleContract{
+			Start:    "session_start",
+			TurnEnd:  "turn_end",
+			Terminal: "session_end",
+		},
+
+		ID:          registry.Harness("jcode"),
+		VersionArgs: []string{"--version"},
+		Level:       compatibilityLevelLifecycle,
+		Docs: []string{
+			"https://github.com/1jehuang/jcode/blob/master/README.md",
+			"https://github.com/1jehuang/jcode/blob/master/docs/HOOKS.md",
+			"https://github.com/1jehuang/jcode/blob/master/docs/HARNESS.md",
+			"https://github.com/1jehuang/jcode/blob/master/docs/MCP_REMOTE.md",
+		},
+	},
 }
 
 func TestEveryHarnessHasCurrentHostContract(t *testing.T) {
