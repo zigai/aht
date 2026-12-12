@@ -21,6 +21,7 @@ import (
 	"github.com/zigai/aht/v2/internal/harness/crush"
 	"github.com/zigai/aht/v2/internal/harness/cursor"
 	"github.com/zigai/aht/v2/internal/harness/droid"
+	"github.com/zigai/aht/v2/internal/harness/fx"
 	"github.com/zigai/aht/v2/internal/harness/goose"
 	"github.com/zigai/aht/v2/internal/harness/grok"
 	"github.com/zigai/aht/v2/internal/harness/hermes"
@@ -75,6 +76,7 @@ var adapters = []harness.Adapter{
 	qwen.New(),
 	prime.New(),
 	jcode.New(),
+	fx.New(),
 }
 
 var adaptersByID = func() map[registry.Harness]harness.Adapter {

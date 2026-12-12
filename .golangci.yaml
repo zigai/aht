@@ -171,7 +171,7 @@ linters:
     forbidigo:
       analyze-types: true
       forbid:
-        - pattern: '(^|\.)Harness(Claude|Codex|Cursor|Copilot|Cline|KimiCode|Grok|Goose|Pi|Omp|OpenCode|Agy|Kilo|Droid|OpenClaw|Hermes|Amp|Crush|Qwen|PrimeAgent|Jcode)$'
+        - pattern: '(^|\.)Harness(Claude|Codex|Cursor|Copilot|Cline|KimiCode|Grok|Goose|Pi|Omp|OpenCode|Agy|Kilo|Droid|OpenClaw|Hermes|Amp|Crush|Qwen|PrimeAgent|Jcode|Fx)$'
           msg: Harness names belong to adapters, fakeprovider launch plans, and the public constants file.
     errcheck:
       check-type-assertions: true

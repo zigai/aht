@@ -544,6 +544,25 @@ var hostContracts = []hostContract{
 			"https://github.com/1jehuang/jcode/blob/master/docs/MCP_REMOTE.md",
 		},
 	},
+	{
+		Lifecycle: lifecycleContract{
+			Start:    "SessionStart",
+			TurnEnd:  "Stop",
+			Terminal: "SessionEnd",
+		},
+
+		ID:          registry.Harness("fx"),
+		VersionArgs: []string{"--version"},
+		Level:       compatibilityLevelLifecycle,
+		Docs: []string{
+			"https://fx.sh/docs/using-fx/cli",
+			"https://fx.sh/docs/configure-fx/custom-model-connections",
+			"https://fx.sh/docs/capabilities/skills",
+			"https://fx.sh/docs/capabilities/mcp",
+			"https://github.com/vercel-labs/fx/blob/main/src/hooks/event.zig",
+			"https://github.com/vercel-labs/fx/blob/main/src/hooks/config.zig",
+		},
+	},
 }
 
 func TestEveryHarnessHasCurrentHostContract(t *testing.T) {

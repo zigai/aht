@@ -154,6 +154,7 @@ func TestUpgradePreservesShimTargetWithoutInstallingNativeHooks(t *testing.T) {
 func TestUpgradeContinuesAfterFailureAndHonorsCancellation(t *testing.T) {
 	isolateUpgradeHome(t)
 	installFakeCodexCLI(t)
+	installFakeFxCLI(t)
 
 	qwen, err := Run(
 		t.Context(),
@@ -198,6 +199,7 @@ func TestUpgradeAllInstalledArtifactShapes(t *testing.T) {
 	installFakeOpenClawCLI(t)
 	installFakeHermesCLI(t)
 	installFakeCodexCLI(t)
+	installFakeFxCLI(t)
 
 	for _, id := range artifactHarnesses(t) {
 		// pi and omp intentionally share the explicit PI_CODING_AGENT_DIR; exercise
@@ -419,6 +421,7 @@ func assertUpgradeArtifactsUntouched(t *testing.T, snapshots map[string]artifact
 func TestCodexBinaryOnlyUpgradeLeavesReviewedHooksUntouched(t *testing.T) {
 	isolateUpgradeHome(t)
 	installFakeCodexCLI(t)
+	installFakeFxCLI(t)
 
 	binary := filepath.Join(t.TempDir(), "aht")
 	if err := os.WriteFile(binary, []byte("old binary"), 0o600); err != nil {

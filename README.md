@@ -29,7 +29,8 @@ Supported harnesses: [`claude`](https://code.claude.com/docs/en/overview),
 [`crush`](https://github.com/charmbracelet/crush),
 [`qwen`](https://github.com/QwenLM/qwen-code),
 [`prime-agent`](https://github.com/PrimeIntellect-ai/prime-agent),
-[`jcode`](https://github.com/1jehuang/jcode).
+[`jcode`](https://github.com/1jehuang/jcode),
+[`fx`](https://github.com/vercel-labs/fx).
 
 ## Installation
 

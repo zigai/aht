@@ -214,6 +214,20 @@ func TestNativeJSONLReaders(t *testing.T) {
 				`{"id":"t1","role":"user","content":[{"type":"tool_result","content":"tool-only"}]},` +
 				`{"id":"a1","role":"assistant","content":[{"type":"thinking","text":"reasoning-only"}]}]}`,
 		},
+		{
+			"fx",
+			registry.Harness("fx"),
+			"native-session/log.jsonl",
+			`{"v":1,"seq":1,"ts":1765360800000,"kind":"session_created",` +
+				`"id":"native-session","workspace":"/work/project"}` + "\n" +
+				`{"v":1,"seq":2,"ts":1765360801000,"kind":"item","turn":1,"type":"user",` +
+				`"data":{"text":"Refresh Token"}}` + "\n" +
+				`{"v":1,"seq":3,"ts":1765360802000,"kind":"item","turn":1,"type":"tool_result",` +
+				`"data":{"call_id":"c1","tool_name":"shell","status":"success",` +
+				`"preview":"tool-only"}}` + "\n" +
+				`{"v":1,"seq":4,"ts":1765360803000,"kind":"item","turn":1,"type":"context_note",` +
+				`"data":{"text":"system-only"}}` + "\n",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

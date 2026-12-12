@@ -20,6 +20,7 @@ func TestInstallRemoveRoundTripForEveryHarness(t *testing.T) {
 	installFakeOpenClawCLI(t)
 	installFakeHermesCLI(t)
 	installFakeCodexCLI(t)
+	installFakeFxCLI(t)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
