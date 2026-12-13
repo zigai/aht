@@ -42,7 +42,7 @@ func New() jcodeHarness {
 		Distribution: harness.Distribution{
 			Source:    harness.DistributionGitHub,
 			Repo:      "1jehuang/jcode",
-			Asset:     "jcode-linux-x86_64.tar.gz",
+			Asset:     jcodeReleaseAsset(),
 			Directory: "jcode",
 			Install:   distributionInstall,
 		},

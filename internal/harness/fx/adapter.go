@@ -25,7 +25,7 @@ func New() fxHarness {
 		Distribution: harness.Distribution{
 			Source:    harness.DistributionGitHub,
 			Repo:      "vercel-labs/fx",
-			Asset:     "fx-linux-x86_64.tar.gz",
+			Asset:     fxReleaseAsset(),
 			Directory: "fx",
 			Install:   distributionInstall,
 		},
