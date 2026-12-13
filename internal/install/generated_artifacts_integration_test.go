@@ -210,6 +210,10 @@ func generatedActionArtifacts(
 				applyJSONMerge(plan.Plan),
 			),
 		}
+	case harness.TOMLMergeAction:
+		return []generatedArtifact{
+			generatedTOMLMergeArtifact(t, harnessID, plan.Plan),
+		}
 	case harness.ManagedTextBlockAction:
 		return []generatedArtifact{
 			{harness: harnessID, path: plan.Plan.Path, content: plan.Plan.Block},
@@ -271,6 +275,31 @@ func generatedJSONArtifact(
 	}
 
 	return generatedArtifact{harness: harnessID, path: path, content: string(content)}
+}
+
+func generatedTOMLMergeArtifact(
+	t *testing.T,
+	harnessID registry.Harness,
+	plan harness.TOMLMergeInstallPlan,
+) generatedArtifact {
+	t.Helper()
+
+	config := make(map[string]any)
+	if _, err := plan.Merge(config, tomlManagedCommandMatcher(harnessID, plan.Source)); err != nil {
+		t.Fatalf("apply %s TOML hooks: %v", harnessID, err)
+	}
+
+	marker := ""
+	if plan.Identity.ID != "" {
+		marker = plan.Identity.Marker("# ")
+	}
+
+	content, err := encodeTOMLWithMarker(config, marker)
+	if err != nil {
+		t.Fatalf("encode %s generated TOML: %v", harnessID, err)
+	}
+
+	return generatedArtifact{harness: harnessID, path: plan.Path, content: content}
 }
 
 func generatedCommandHook(t *testing.T, harnessID registry.Harness) string {
