@@ -607,6 +607,7 @@ func verifyReleaseIntegrationUpgrade(t *testing.T, previous string, binary strin
 	}
 
 	environment, codex := installReleaseCodexCLI(t, isolatedReleaseEnvironment(t))
+	environment, fx := installReleaseFxCLI(t, environment)
 	oldCatalog := releaseInstallableCatalog(t, previous, environment)
 
 	newCatalog := releaseInstallableCatalog(t, binary, environment)
@@ -634,6 +635,10 @@ func verifyReleaseIntegrationUpgrade(t *testing.T, previous string, binary strin
 		codex.setManagedTrust(t, true)
 	}
 
+	if _, installed := oldCatalog["fx"]; installed {
+		fx.setManagedTrust(t, true)
+	}
+
 	oldStatuses := releaseIntegrationStatuses(t, previous, environment, binary, oldCatalog)
 	requireReleaseIntegrationsCurrent(t, oldStatuses)
 
@@ -647,6 +652,10 @@ func verifyReleaseIntegrationUpgrade(t *testing.T, previous string, binary strin
 	)
 	if _, installed := oldCatalog["codex"]; installed {
 		codex.setManagedTrust(t, false)
+	}
+
+	if _, installed := oldCatalog["fx"]; installed {
+		fx.setManagedTrust(t, false)
 	}
 
 	upgraded := releaseIntegrationResults(t, binary, environment, "upgrade", "--binary", binary)
@@ -691,6 +700,10 @@ func verifyReleaseIntegrationUpgrade(t *testing.T, previous string, binary strin
 
 	if _, installed := newCatalog["codex"]; installed {
 		codex.assertTrusted(t)
+	}
+
+	if _, installed := newCatalog["fx"]; installed {
+		fx.assertTrusted(t)
 	}
 }
 
