@@ -25,7 +25,7 @@ type failingListener struct {
 func (l *failingListener) Accept() (net.Conn, error) {
 	if !l.accepted {
 		l.accepted = true
-		//nolint:wrapcheck // This listener delegates the first accept unchanged and injects only the next failure.
+
 		return l.Listener.Accept()
 	}
 
