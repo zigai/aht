@@ -493,8 +493,6 @@ func TestPartialSearchAndLimits(t *testing.T) {
 }
 
 func TestSearchOptionalLimit(t *testing.T) {
-	t.Parallel()
-
 	const conversations = 1002
 
 	root := t.TempDir()

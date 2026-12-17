@@ -559,6 +559,8 @@ func TestKimiNativeOracleRejectsUnrelatedAndSubagentEvidence(t *testing.T) {
 		{name: "other session", change: func(n *registry.NativeObservation) { n.SessionID = "sibling" }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			session := registry.Session{
 				SessionID: "foreground",
 				Observations: registry.Observations{Native: &registry.NativeObservation{

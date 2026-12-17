@@ -351,6 +351,8 @@ func TestHelpFlagInvariantAcrossAllCommands(t *testing.T) {
 		{"help", "-h"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			t.Parallel()
+
 			var stdout, stderr bytes.Buffer
 
 			code := executeCLI(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
@@ -374,6 +376,8 @@ func TestZeroArgParentCommandsExitUsage(t *testing.T) {
 		{"manage", "detection"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			t.Parallel()
+
 			var stdout, stderr bytes.Buffer
 
 			code := executeCLI(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
@@ -400,6 +404,8 @@ func TestDynamicBinaryPathNotLeakedInHelp(t *testing.T) {
 		{"manage", "integrations", "status", "--help"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			t.Parallel()
+
 			var stdout, stderr bytes.Buffer
 
 			code := executeCLI(context.Background(), args, strings.NewReader(""), &stdout, &stderr)
@@ -424,6 +430,8 @@ func TestReportValidationErrorsExitUsage(t *testing.T) {
 		{"report", "codex", "--raw-stdin", "--raw-stdin-defaults-only"},
 	} {
 		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			t.Parallel()
+
 			var stdout, stderr bytes.Buffer
 
 			code := executeCLI(context.Background(), args, strings.NewReader(""), &stdout, &stderr)

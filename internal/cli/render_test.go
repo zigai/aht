@@ -77,6 +77,8 @@ func TestSanitizeHumanTextNeutralizesTerminalControls(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			got := sanitizeHumanText(test.input)
 			if got != test.want {
 				t.Fatalf("sanitizeHumanText(%q) = %q, want %q", test.input, got, test.want)

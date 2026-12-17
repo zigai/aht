@@ -51,6 +51,8 @@ func TestBytePrefilterJSONSpellings(t *testing.T) {
 		{"missing", "{\"text\":\"Stra\u00dfe\"}", false},
 	} {
 		t.Run(test.term+test.raw, func(t *testing.T) {
+			t.Parallel()
+
 			terms, err := compileMatchers([]string{test.term}, Query{})
 			if err != nil {
 				t.Fatal(err)

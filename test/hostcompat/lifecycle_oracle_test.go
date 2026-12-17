@@ -312,6 +312,8 @@ func TestTerminalOracleRejectsObserverRetirement(t *testing.T) {
 
 		id := contract.ID
 		t.Run(string(id), func(t *testing.T) {
+			t.Parallel()
+
 			session := registry.Session{
 				Observations: registry.Observations{
 					Native: &registry.NativeObservation{Event: startEvent(id), Activity: &idle},
@@ -361,6 +363,8 @@ func TestTurnOracleRejectsStuckRunning(t *testing.T) {
 
 		id := contract.ID
 		t.Run(string(id), func(t *testing.T) {
+			t.Parallel()
+
 			session := registry.Session{
 				Observations: registry.Observations{
 					Native: &registry.NativeObservation{

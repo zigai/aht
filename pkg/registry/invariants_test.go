@@ -16,8 +16,6 @@ import (
 var errExclusiveProcess = errors.New("exclusive process conflict")
 
 func TestPresenceVerificationInvariants(t *testing.T) {
-	t.Parallel()
-
 	coverage := core.NewCoverage()
 
 	for _, test := range []struct {
@@ -680,8 +678,6 @@ func projectInvariantSessions(sessions []Session) []core.Session {
 }
 
 func TestIncarnationTransitionInvariants(t *testing.T) {
-	t.Parallel()
-
 	coverage := core.NewCoverage()
 	base := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	first := ProcessIdentity{PID: 901, StartIdentity: "boot:901"}
@@ -1108,8 +1104,6 @@ func TestIncarnationTransitionInvariants(t *testing.T) {
 }
 
 func TestTerminalAuthorityInterruptionAndDetailInvariants(t *testing.T) {
-	t.Parallel()
-
 	coverage := core.NewCoverage()
 	base := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
 	process := ProcessIdentity{PID: 950, StartIdentity: "boot:950", Executable: "agent"}

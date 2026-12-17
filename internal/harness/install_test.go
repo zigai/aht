@@ -48,6 +48,8 @@ func TestInstallPlanNativeCatalog(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			plan := harness.InstallPlan{Actions: test.actions}
 
 			catalog, got := plan.NativeCatalog()

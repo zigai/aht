@@ -534,6 +534,8 @@ func TestObservationValidateRejectsCorruptBoundaryValues(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			observation := base
 			observation.Evidence = &Report{Event: "start"}
 			test.mutate(&observation)
@@ -560,6 +562,8 @@ func TestStoreRejectsCorruptPersistedSessionState(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			store := writeCorruptTestStore(t, test.mutate)
 
 			_, err := store.List(context.Background(), Filter{})

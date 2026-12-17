@@ -94,7 +94,6 @@ func TestCompatibilityCommandInheritedOutput(t *testing.T) {
 }
 
 func TestCompatibilityOracleStaging(t *testing.T) {
-	t.Parallel()
 	oracle := filepath.Join(t.TempDir(), "oracle")
 
 	const content = "immutable oracle fixture"

@@ -538,8 +538,6 @@ func TestPrepareReportProcessEvidenceDoesNotCarryNativeAuthority(t *testing.T) {
 }
 
 func TestShimProcessReportsInferIdentityAndTransitionState(t *testing.T) {
-	t.Parallel()
-
 	process := processinfo.Process{
 		PID:            42,
 		PPID:           10,

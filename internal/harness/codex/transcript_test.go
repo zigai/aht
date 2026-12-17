@@ -161,6 +161,8 @@ func TestTranscriptProjectionAcrossLongRecords(t *testing.T) {
 		{"oversized native event", nativeMessage(oversized), ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			path := filepath.Join(t.TempDir(), "rollout.jsonl")
 			if err := os.WriteFile(path, []byte(test.body), 0o600); err != nil {
 				t.Fatal(err)
@@ -355,6 +357,8 @@ func TestTranscriptUserProjectionCaptures(t *testing.T) {
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			for _, includeTools := range []bool{false, true} {
 				result := replayTranscript(
 					t,

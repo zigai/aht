@@ -404,6 +404,8 @@ func TestFailureDetailAndUnsupportedWaiting(t *testing.T) {
 		{ActivityFailed, new(ActivityDetailUsageLimit), ActivityDetailUsageLimit, DetailQualityCurrent},
 	} {
 		t.Run(string(test.activity)+string(test.value), func(t *testing.T) {
+			t.Parallel()
+
 			policy := detailPolicy(AuthorityHook)
 			policy.Details.Native = DetailSupport{}
 			at := time.Now().UTC().Add(-time.Second)

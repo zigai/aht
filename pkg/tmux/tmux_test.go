@@ -106,6 +106,8 @@ func TestServerSpecFromArgs(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			got, ok := serverSpecFromArgs(test.args)
 			if ok != test.ok {
 				t.Fatalf("ok = %v, want %v", ok, test.ok)

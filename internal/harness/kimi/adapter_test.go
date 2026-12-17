@@ -101,6 +101,8 @@ func TestNativeHookPayloadUsesCLIIdentity(t *testing.T) {
 			`"client_type":"kimi_code_desktop"}`, compatible: false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
 			if got := New().PayloadCompatible(json.RawMessage(scenario.payload)); got != scenario.compatible {
 				t.Fatalf("payload compatibility = %t, want %t", got, scenario.compatible)
 			}
@@ -137,6 +139,8 @@ func TestNativeLifecyclePreservesResumeAndArchive(t *testing.T) {
 		},
 	} {
 		t.Run(scenario.event+scenario.source, func(t *testing.T) {
+			t.Parallel()
+
 			got := New().LifecycleDefaults(
 				"",
 				map[string]string{

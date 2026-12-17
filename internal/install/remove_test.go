@@ -454,6 +454,8 @@ func setupPluginRemovalTestDir(
 }
 
 func testRemovalSyncFailure(t *testing.T) {
+	t.Parallel()
+
 	manifestPath, originalManifest, plan := setupPluginRemovalTestDir(t)
 
 	err := applyPluginRemoval(
@@ -485,6 +487,8 @@ func testRemovalSyncFailure(t *testing.T) {
 }
 
 func testRemovalBackupFailure(t *testing.T) {
+	t.Parallel()
+
 	manifestPath, originalManifest, plan := setupPluginRemovalTestDir(t)
 
 	var retainedBackup string

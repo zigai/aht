@@ -328,6 +328,8 @@ func TestResumeCommandFor(t *testing.T) {
 	for _, adapter := range All() {
 		def := adapter.Definition()
 		t.Run(string(def.ID), func(t *testing.T) {
+			t.Parallel()
+
 			if args := ResumeCommandFor(def.ID, "", ""); args != nil {
 				t.Fatalf("resume without a native identity = %v, want nil", args)
 			}
@@ -382,6 +384,8 @@ func TestActivityUsesDeclaredAuthority(t *testing.T) {
 	for _, adapter := range All() {
 		def := adapter.Definition()
 		t.Run(string(def.ID), func(t *testing.T) {
+			t.Parallel()
+
 			process := registry.ProcessIdentity{
 				PID:           123,
 				StartIdentity: "boot:123",

@@ -170,6 +170,8 @@ func TestListSummaryTableRendering(t *testing.T) {
 		{name: "default_summary", want: []string{"main", "worker"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			var stdout, stderr bytes.Buffer
 
 			err := runTestCLI(
@@ -225,12 +227,18 @@ func TestListSummaryJSONRendering(t *testing.T) {
 	storePath, ctx := setupSummaryJSONFixture(t)
 
 	t.Run("project", func(t *testing.T) {
+		t.Parallel()
+
 		testListSummaryProjectJSON(t, ctx, storePath)
 	})
 	t.Run("harness", func(t *testing.T) {
+		t.Parallel()
+
 		testListSummaryHarnessJSON(t, ctx, storePath)
 	})
 	t.Run("default_summary", func(t *testing.T) {
+		t.Parallel()
+
 		testListSummaryDefaultJSON(t, ctx, storePath)
 	})
 }

@@ -35,6 +35,8 @@ func TestReportDetailValidationAndNativePayload(t *testing.T) {
 			`"error_details":"SECRET"}`, "StopFailure", registry.ActivityDetailUsageLimit, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			options := Options{
 				Harness:         "claude",
 				SessionID:       "s",

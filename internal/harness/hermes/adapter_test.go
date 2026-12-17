@@ -104,6 +104,8 @@ func TestNativeDetailsUseExplicitPromptSignals(t *testing.T) {
 		{"hermes", "pre_approval_request", registry.ActivityWaiting, nil, new(registry.ActivityDetailPermission)},
 	} {
 		t.Run(string(test.harness)+"/"+test.event+string(test.activity), func(t *testing.T) {
+			t.Parallel()
+
 			report := &registry.Report{
 				Event:      test.event,
 				Activity:   &test.activity,

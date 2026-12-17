@@ -190,6 +190,8 @@ func TestKnownGoodHonorsSourceAndMaximum(t *testing.T) {
 		{name: "ignores replaced distribution", source: "npm:retired-agent", version: "1.3.0", available: false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
+			t.Parallel()
+
 			state := emptyState()
 			state.Successful[spec.ID] = checkedRelease{
 				Source:  scenario.source,

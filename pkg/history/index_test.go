@@ -362,6 +362,8 @@ func TestRefreshStatusSurvivesSearchIndexUpdates(t *testing.T) {
 
 	for _, scenario := range []string{"append", "rewrite"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			catalog, path := indexedFixture(t)
 			if _, err := catalog.Refresh(t.Context()); err != nil {
 				t.Fatal(err)
@@ -455,6 +457,8 @@ func TestRefreshStatusPreservesPriorOnInterruptedRefresh(t *testing.T) {
 
 	for _, scenario := range []string{"canceled", "unavailable"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			catalog, path := indexedFixture(t)
 			if _, err := catalog.Refresh(t.Context()); err != nil {
 				t.Fatal(err)
@@ -524,6 +528,8 @@ func TestRefreshStatusRejectsMissingCorruptAndStaleWithoutWrites(t *testing.T) {
 
 	for _, scenario := range []string{"missing", "corrupt", "replaced", "version"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			catalog, _ := indexedFixture(t)
 			if scenario != "missing" {
 				if _, err := catalog.Refresh(t.Context()); err != nil {
@@ -710,6 +716,8 @@ func TestRefreshStatsExplainFullReparses(t *testing.T) {
 
 	for _, scenario := range []string{"rewritten prefix", "incomplete checkpoint", "schema rebuild"} {
 		t.Run(scenario, func(t *testing.T) {
+			t.Parallel()
+
 			catalog, path := indexedFixture(t)
 			if scenario == "incomplete checkpoint" {
 				if err := os.WriteFile(
@@ -1062,7 +1070,6 @@ func TestIndexToolProjectionExcludesReasoningAndSystemContent(t *testing.T) {
 }
 
 func TestToolsSearchSkipsExcludedUnreadableFiles(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	writeHistory(
 		t,
@@ -1157,6 +1164,8 @@ func TestToolsSearchUsesBothModificationAndActivityTimes(t *testing.T) {
 
 	for _, mode := range searchModes(t, []history.Source{{Harness: registry.Harness("pi"), Path: root}}) {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
 			if _, err := mode.catalog.Refresh(
 				t.Context(),
 			); err != nil &&
@@ -1190,6 +1199,8 @@ func TestToolsStreamCancellationRetainsDeliveredMatch(t *testing.T) {
 
 	for _, mode := range searchModes(t, []history.Source{{Harness: registry.Harness("pi"), Path: root}}) {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 
@@ -2153,6 +2164,8 @@ func TestTranscriptActivityFallbackTimes(t *testing.T) {
 
 	for _, mode := range searchModes(t, []history.Source{{Harness: registry.Harness("pi"), Path: root}}) {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
 			for range 2 {
 				requireTranscriptActivityTimes(t, mode.catalog, fixtures)
 				requireTranscriptActivityBounds(t, mode.catalog, older, recent)
@@ -2244,6 +2257,8 @@ func TestTranscriptActivityFallbackAppend(t *testing.T) {
 
 	for _, name := range []string{"indexed", "direct"} {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
 			path := writeHistory(
 				t,
 				t.TempDir(),
@@ -2330,6 +2345,8 @@ func TestTranscriptActivityFallbackForDocuments(t *testing.T) {
 
 	for _, mode := range searchModes(t, []history.Source{{Harness: registry.Harness("cline"), Path: path}}) {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
 			requireTranscriptConversationTimes(t, mode.catalog, time.Time{}, modified)
 			requireIndexedMatches(
 				t,
@@ -2360,6 +2377,8 @@ INSERT INTO messages VALUES(1,'unknown','user','needle',''),(2,'native','user','
 
 	for _, mode := range searchModes(t, []history.Source{{Harness: registry.Harness("hermes"), Path: path}}) {
 		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
 			for range 2 {
 				requireDatabaseActivityTimes(t, mode.catalog)
 				requireIndexedMatches(

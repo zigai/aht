@@ -377,6 +377,8 @@ func TestLinuxProcessDiscardsIdentityChangedDuringRead(t *testing.T) {
 
 	for _, reuse := range []bool{false, true} {
 		t.Run(strconv.FormatBool(reuse), func(t *testing.T) {
+			t.Parallel()
+
 			root := t.TempDir()
 			dir := writeLinuxProcess(t, root, "first", "10", []string{"first"})
 			include := func(Process) bool {

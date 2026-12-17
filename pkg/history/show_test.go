@@ -136,8 +136,6 @@ var (
 )
 
 func TestReadSelectsMessagesByRole(t *testing.T) {
-	t.Parallel()
-
 	catalog := showFixture(t)
 
 	for _, tt := range []struct {
@@ -225,8 +223,6 @@ func TestReadKeepsConversationMetadataAndMessageFields(t *testing.T) {
 }
 
 func TestReadWindows(t *testing.T) {
-	t.Parallel()
-
 	catalog := showFixture(t)
 
 	for _, tt := range []struct {

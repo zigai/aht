@@ -252,8 +252,6 @@ func TestFileFailuresAreScopedByModificationTime(t *testing.T) {
 }
 
 func TestWarmTextSearchRetainsCachedIssues(t *testing.T) {
-	t.Parallel()
-
 	catalog := malformedIssueFixture(t)
 	if _, err := catalog.Refresh(t.Context()); err != nil {
 		t.Fatal(err)
@@ -562,8 +560,6 @@ func TestPrefilterPreservesPartsAndQueryModes(t *testing.T) {
 }
 
 func TestInjectedContextSearchRoles(t *testing.T) {
-	t.Parallel()
-
 	body := "{\"type\":\"session\",\"id\":\"s\",\"cwd\":\"/work\"}\n{\"type\":\"message\",\"id\"" +
 		":\"c\",\"message\":{\"role\":\"user\",\"content\":\"<environment_context>context-on" +
 		"ly</environment_context>\"}}\n{\"type\":\"message\",\"id\":\"u\",\"message\":{\"rol" +
@@ -909,7 +905,6 @@ func TestIndexedLiteralSearchPreservesFoldingAndBytes(t *testing.T) {
 }
 
 func TestIndexedFullTextTracksAppendRewriteAndRemoval(t *testing.T) {
-	t.Parallel()
 	root := t.TempDir()
 	path := filepath.Join(root, "session.jsonl")
 	header := `{"type":"session","id":"mutation","cwd":"/work"}` + "\n" +
@@ -2422,6 +2417,8 @@ func TestSearchLeavesUnneededFilesUnindexed(t *testing.T) {
 		{"absent text", 4, Query{Terms: []string{"absent"}}, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			root := t.TempDir()
 			path := filepath.Join(root, "session.jsonl")
 			body := claudeRecord(
@@ -2531,6 +2528,8 @@ func TestFallbackSkipsOldHistories(t *testing.T) {
 
 	for _, kind := range []string{"corrupt", "foreign", "unavailable"} {
 		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+
 			root := t.TempDir()
 			old := filepath.Join(root, "old.jsonl")
 			modified := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -2570,6 +2569,8 @@ func TestDatabaseModificationTimeIncludesJournals(t *testing.T) {
 
 	for _, suffix := range []string{"-wal", "-journal"} {
 		t.Run(suffix, func(t *testing.T) {
+			t.Parallel()
+
 			path := filepath.Join(t.TempDir(), "history.sqlite")
 
 			old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -3916,6 +3917,8 @@ func TestToolsPrefilterSkipsDiagnostics(t *testing.T) {
 
 	for _, family := range []bool{false, true} {
 		t.Run(strconv.FormatBool(family), func(t *testing.T) {
+			t.Parallel()
+
 			catalog := malformedIssueFixture(t)
 			count := 2
 
@@ -4350,7 +4353,6 @@ func TestStaleAppendResumeContinuesFromStoredCheckpoint(t *testing.T) {
 }
 
 func TestScopedIndexedSearchMatchesDirectSearch(t *testing.T) {
-	t.Parallel()
 	catalog := parityFixture(t)
 	root := catalog.Sources[0].Path
 
@@ -5127,8 +5129,6 @@ func TestSnapshotRejectsOutdatedIndexWithoutRebuilding(t *testing.T) {
 }
 
 func TestSnapshotLoadsOnlyTheHistoriesItReads(t *testing.T) {
-	t.Parallel()
-
 	root := t.TempDir()
 	write := func(name string, cwd string, text string) {
 		body := `{"type":"session","id":"` + name + `","cwd":"` + cwd + `"}` + "\n" +
