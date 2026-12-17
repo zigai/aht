@@ -1122,11 +1122,15 @@ func TestTerminalAuthorityInterruptionAndDetailInvariants(t *testing.T) {
 		"newer terminal transition supersedes interrupted",
 		"stale interrupted yields to resting terminal",
 		"retained interrupted holds resting terminal",
+		"retained hook reclaims provisional screen fallback",
 		"terminal error preserves native usage limit",
 		"native usage limit enriches terminal error",
 	} {
 		t.Run(situation, func(t *testing.T) {
-			rules := makeRules(situation == "retained interrupted holds resting terminal")
+			rules := makeRules(
+				situation == "retained interrupted holds resting terminal" ||
+					situation == "retained hook reclaims provisional screen fallback",
+			)
 			reducer := NewReducer(rules)
 			state := State{Sessions: map[string]Session{}}
 
@@ -1198,8 +1202,10 @@ func TestTerminalAuthorityInterruptionAndDetailInvariants(t *testing.T) {
 				})
 			}
 
-			apply(base, hook(ActivityRunning, nil))
-			apply(base.Add(time.Second), terminal(base.Add(time.Second), ActivityRunning, ""))
+			if situation != "retained hook reclaims provisional screen fallback" {
+				apply(base, hook(ActivityRunning, nil))
+				apply(base.Add(time.Second), terminal(base.Add(time.Second), ActivityRunning, ""))
+			}
 
 			switch situation {
 			case "interrupted before resting terminal":
@@ -1267,6 +1273,31 @@ func TestTerminalAuthorityInterruptionAndDetailInvariants(t *testing.T) {
 						got.Decision(),
 					)
 				}
+			case "retained hook reclaims provisional screen fallback":
+				apply(
+					base.Add(2*time.Second),
+					(*Reading)(&ScreenObservation{
+						Activity:   ActivityRunning,
+						Authority:  AuthorityScreen,
+						Reason:     "manifest_rule",
+						RuleID:     "working",
+						Process:    process,
+						ObservedAt: base.Add(2 * time.Second),
+					}),
+				)
+
+				got := apply(base.Add(time.Second), hook(ActivityIdle, nil))
+				if ActivityValue(got.Activity()) != ActivityIdle ||
+					got.Decision().Authority != AuthorityHook ||
+					!got.ActivityChangedAt.Equal(base.Add(time.Second)) {
+					t.Fatalf(
+						"got %v by %v changed at %s, want idle by hook at %s",
+						got.Activity(),
+						got.Decision(),
+						got.ActivityChangedAt,
+						base.Add(time.Second),
+					)
+				}
 			case "terminal error preserves native usage limit":
 				apply(base.Add(2*time.Second), hook(ActivityFailed, new(ActivityDetailUsageLimit)))
 
@@ -1308,6 +1339,7 @@ func TestTerminalAuthorityInterruptionAndDetailInvariants(t *testing.T) {
 		"newer terminal transition supersedes interrupted",
 		"stale interrupted yields to resting terminal",
 		"retained interrupted holds resting terminal",
+		"retained hook reclaims provisional screen fallback",
 		"terminal error preserves native usage limit",
 		"native usage limit enriches terminal error",
 	); len(missing) > 0 {

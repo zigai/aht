@@ -131,7 +131,10 @@ func (input incarnationInput) verificationRejected() bool {
 		input.decision != nil && input.at.Before(input.decision.ObservedAt))
 }
 
-func (input incarnationInput) retirementIgnored() bool { return input.retire && input.end }
+func (input incarnationInput) retirementIgnored() bool {
+	return input.retire &&
+		(input.end || input.terminal && !input.at.Before(input.current.EvidenceAt))
+}
 
 func (input incarnationInput) retirementRejected() bool {
 	return input.retire && input.at.Before(input.current.EvidenceAt)
@@ -309,16 +312,28 @@ func (m lifecycleMachine) apply(observation Observation, policy Policy, at time.
 }
 
 func (r *Report) apply(m lifecycleMachine, policy Policy, at time.Time) {
-	if m.session.Observations.Native.Activity == nil || policy.Authority == AuthorityScreen ||
-		!m.acceptsActivity(at) {
+	if m.session.Observations.Native.Activity == nil || policy.Authority == AuthorityScreen {
 		return
 	}
 
-	if authority, _ := ActivityAuthority(*m.session, policy, at); authority == AuthorityTerminal {
+	decisionAt := at
+	if !m.acceptsActivity(at) {
+		if !m.reclaimsRetainedScreenFallback(policy) {
+			return
+		}
+
+		decisionAt = m.session.Decision().ObservedAt
+	}
+
+	if authority, _ := ActivityAuthority(
+		*m.session,
+		policy,
+		decisionAt,
+	); authority == AuthorityTerminal {
 		return
 	}
 
-	m.hookActivity(r.Event, at)
+	m.hookActivity(r.Event, decisionAt)
 }
 
 func (m lifecycleMachine) hookActivity(event string, at time.Time) {
@@ -472,6 +487,18 @@ func (m lifecycleMachine) acceptsActivity(at time.Time) bool {
 		(m.session.Decision() == nil || !at.Before(m.session.Decision().ObservedAt))
 }
 
+func (m lifecycleMachine) reclaimsRetainedScreenFallback(policy Policy) bool {
+	decision := m.session.Decision()
+	if m.session.Presence() == PresenceGone || !policy.RetainNativeActivity ||
+		decision == nil || decision.Authority != AuthorityScreen {
+		return false
+	}
+
+	authority, _ := ActivityAuthority(*m.session, policy, decision.ObservedAt)
+
+	return authority == AuthorityHook
+}
+
 func (m lifecycleMachine) replacedTombstone() bool {
 	gone, ok := m.session.Liveness.(Gone)
 	return ok && gone.Reason == sessionReplacedReason
@@ -481,10 +508,24 @@ func (input incarnationInput) replacementReport(result incarnationTransition) bo
 	return result.reset && input.different && input.report != nil
 }
 
-func (m lifecycleMachine) trackChanges(at time.Time) func() {
+func (m lifecycleMachine) trackChanges(at time.Time, reset bool) func() {
 	previousPresence, previousActivity := m.session.Presence(), m.session.Activity()
 
 	return func() {
+		if reset {
+			if m.session.Presence() != PresenceUnknown || previousPresence != PresenceUnknown {
+				m.session.PresenceChangedAt = at
+			}
+
+			if activity := m.session.Activity(); activity == nil || *activity == ActivityUnknown {
+				m.session.ActivityChangedAt = time.Time{}
+			} else {
+				m.session.ActivityChangedAt = at
+			}
+
+			return
+		}
+
 		if m.session.Presence() != previousPresence {
 			m.session.PresenceChangedAt = at
 		}

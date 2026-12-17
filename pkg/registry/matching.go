@@ -106,7 +106,7 @@ func (r Reducer) retireConflictingProcessSessions(
 		}
 
 		machine := lifecycleMachine{session: &session}
-		changed := machine.trackChanges(at)
+		changed := machine.trackChanges(at, false)
 		machine.commit(transition, at)
 		changed()
 
@@ -248,7 +248,7 @@ func reconcileIdentityProcessSessions(
 			// or restarted under a new process. Retire the stale incarnation so
 			// the registry never retains two live sessions for one session_id.
 			machine := lifecycleMachine{session: &prior}
-			changed := machine.trackChanges(at)
+			changed := machine.trackChanges(at, false)
 			machine.commit(
 				transitionIncarnation(prior, observation, at, true),
 				at,

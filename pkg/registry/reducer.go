@@ -276,7 +276,7 @@ func (r Reducer) applyObservation(
 	}
 
 	machine := lifecycleMachine{session: session}
-	defer machine.trackChanges(at)()
+	defer machine.trackChanges(at, transition.reset)()
 
 	machine.commit(transition, at)
 	storeObservation(session, observation, at)

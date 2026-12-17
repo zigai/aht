@@ -608,3 +608,241 @@ func TestClearedTerminalRecordDropsStaleActivity(t *testing.T) {
 		})
 	}
 }
+
+func TestRetainedHookReclaimsEarlierTimestampedScreenFallback(t *testing.T) {
+	t.Parallel()
+
+	policy := detailPolicy(AuthorityHook)
+	policy.RetainNativeActivity = true
+	policy.ScreenFallback = true
+
+	reducer := NewReducer(detailRules{policy: policy})
+	base := time.Date(2026, 12, 15, 23, 0, 0, 0, time.UTC)
+	screenAt := base.Add(200 * time.Millisecond)
+	hookAt := base.Add(150 * time.Millisecond)
+	process := ProcessIdentity{PID: 180, StartIdentity: "boot:180", Executable: "agent"}
+
+	state, _, err := reducer.Apply(State{}, []Observation{
+		{
+			Harness:  harnessCatalog,
+			At:       base,
+			Subject:  ObservationIdentity{SessionID: "screen-race"},
+			Evidence: &Sighting{Process: process, Present: true},
+		},
+		{
+			Harness: harnessCatalog,
+			At:      screenAt,
+			Subject: ObservationIdentity{SessionID: "screen-race"},
+			Evidence: (*Reading)(&ScreenObservation{
+				Activity:   ActivityRunning,
+				Authority:  AuthorityScreen,
+				Reason:     "manifest_rule",
+				RuleID:     "working",
+				Process:    process,
+				ObservedAt: screenAt,
+			}),
+		},
+	}, screenAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	state, _, err = reducer.Apply(state, []Observation{
+		{
+			Harness: harnessCatalog,
+			At:      hookAt,
+			Subject: ObservationIdentity{SessionID: "screen-race"},
+			Evidence: &Report{
+				Reporter: Reporter{Integration: "native"},
+				Event:    "agent_settled",
+				Claim:    new(PresenceLive),
+				Activity: new(ActivityIdle),
+				Process:  &process,
+			},
+		},
+	}, base.Add(250*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	session := mapSessions(state.Sessions)[0]
+	if ActivityValue(session.Activity()) != ActivityIdle {
+		t.Fatalf("activity = %v, want idle", session.Activity())
+	}
+
+	if session.Decision() == nil || session.Decision().Authority != AuthorityHook {
+		t.Fatalf("decision = %#v, want hook authority", session.Decision())
+	}
+
+	if session.Decision().ObservedAt.Before(screenAt) {
+		t.Fatalf(
+			"decision ObservedAt = %s regressed before %s",
+			session.Decision().ObservedAt,
+			screenAt,
+		)
+	}
+
+	if !session.ActivityChangedAt.Equal(hookAt) {
+		t.Fatalf("ActivityChangedAt = %s, want hook time %s", session.ActivityChangedAt, hookAt)
+	}
+}
+
+func TestIncarnationResetUpdatesPresenceAndActivityClocks(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
+	restarted := base.Add(24 * time.Hour)
+	oldProcess := ProcessIdentity{PID: 201, StartIdentity: "boot:old", Executable: "agent"}
+	newProcess := ProcessIdentity{PID: 202, StartIdentity: "boot:new", Executable: "agent"}
+
+	for _, test := range []struct {
+		name             string
+		initialActivity  Activity
+		replacement      Evidence
+		wantActivity     Activity
+		wantActivityTime time.Time
+	}{
+		{
+			name:            "same idle activity on new process resets both clocks",
+			initialActivity: ActivityIdle,
+			replacement: &Report{
+				Reporter: Reporter{Integration: "secondary-extension"},
+				Event:    "SessionStart",
+				Claim:    new(PresenceLive),
+				Activity: new(ActivityIdle),
+				Process:  &newProcess,
+			},
+			wantActivity:     ActivityIdle,
+			wantActivityTime: restarted,
+		},
+		{
+			name:            "same running activity on new process resets both clocks",
+			initialActivity: ActivityRunning,
+			replacement: &Report{
+				Reporter: Reporter{Integration: "secondary-extension"},
+				Event:    "UserPromptSubmit",
+				Claim:    new(PresenceLive),
+				Activity: new(ActivityRunning),
+				Process:  &newProcess,
+			},
+			wantActivity:     ActivityRunning,
+			wantActivityTime: restarted,
+		},
+		{
+			name:             "sighting-only replacement clears activity clock until activity is observed",
+			initialActivity:  ActivityIdle,
+			replacement:      &Sighting{Process: newProcess, Present: true},
+			wantActivity:     ActivityUnknown,
+			wantActivityTime: time.Time{},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			reducer := NewReducer(fixtureRules{})
+
+			state, _, err := reducer.Apply(State{}, []Observation{
+				{
+					Harness: harnessSecondary,
+					At:      base,
+					Subject: ObservationIdentity{SessionID: "same-session"},
+					Evidence: &Report{
+						Reporter: Reporter{Integration: "secondary-extension"},
+						Event:    "start",
+						Claim:    new(PresenceLive),
+						Activity: new(test.initialActivity),
+						Process:  &oldProcess,
+					},
+				},
+			}, base)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			state, _, err = reducer.Apply(state, []Observation{
+				{
+					Harness:  harnessSecondary,
+					At:       restarted,
+					Subject:  ObservationIdentity{SessionID: "same-session"},
+					Evidence: test.replacement,
+				},
+			}, restarted)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			session := mapSessions(state.Sessions)[0]
+			if !session.PresenceChangedAt.Equal(restarted) {
+				t.Fatalf("PresenceChangedAt = %s, want %s", session.PresenceChangedAt, restarted)
+			}
+
+			if ActivityValue(session.Activity()) != test.wantActivity {
+				t.Fatalf("activity = %v, want %s", session.Activity(), test.wantActivity)
+			}
+
+			if !session.ActivityChangedAt.Equal(test.wantActivityTime) {
+				t.Fatalf(
+					"ActivityChangedAt = %s, want %s",
+					session.ActivityChangedAt,
+					test.wantActivityTime,
+				)
+			}
+		})
+	}
+}
+
+func TestAlreadyRetiredSessionIsNotMutatedByLaterHooksOnNewSession(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 12, 15, 23, 0, 0, 0, time.UTC)
+	process := ProcessIdentity{PID: 303, StartIdentity: "boot:303", Executable: "agent"}
+	reducer := NewReducer(fixtureRules{})
+
+	apply := func(state State, at time.Time, sessionID string, event string) State {
+		t.Helper()
+
+		next, _, err := reducer.Apply(state, []Observation{
+			{
+				Harness: harnessSecondary,
+				At:      at,
+				Subject: ObservationIdentity{SessionID: sessionID},
+				Evidence: &Report{
+					Reporter: Reporter{Integration: "secondary-extension"},
+					Event:    event,
+					Claim:    new(PresenceLive),
+					Activity: new(ActivityRunning),
+					Process:  &process,
+				},
+			},
+		}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		return next
+	}
+
+	state := apply(State{}, base, "first", "PreInvocation")
+	state = apply(state, base.Add(time.Second), "second", "PreInvocation")
+
+	var retiredBefore Session
+
+	for _, session := range state.Sessions {
+		if session.SessionID == "first" {
+			retiredBefore = session
+		}
+	}
+
+	if retiredBefore.Presence() != PresenceGone {
+		t.Fatalf("first session presence = %s, want gone", retiredBefore.Presence())
+	}
+
+	state = apply(state, base.Add(10*time.Second), "second", "PostToolUse")
+
+	retiredAfter := state.Sessions[retiredBefore.ID]
+	if !retiredAfter.UpdatedAt.Equal(retiredBefore.UpdatedAt) ||
+		!retiredAfter.Incarnation.TransitionAt.Equal(retiredBefore.Incarnation.TransitionAt) ||
+		!retiredAfter.Decision().ObservedAt.Equal(retiredBefore.Decision().ObservedAt) {
+		t.Fatalf("retired session mutated:\nbefore=%+v\nafter=%+v", retiredBefore, retiredAfter)
+	}
+}
