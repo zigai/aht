@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
+	"github.com/zigai/aht/v2/pkg/manage"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
@@ -255,9 +256,9 @@ func TestStopResultsPreserveCompleteTargetsAndErrors(t *testing.T) {
 	target := "/run/user/1000/tmux-long-server-identity:%123456"
 	message := "permission denied while signaling the selected process; check the process owner before retrying"
 
-	result := manageStopAllResult{
+	result := manage.StopResult{
 		Failed: 1,
-		Results: []manageStopSessionResult{
+		Results: []manage.StopSessionResult{
 			{
 				ID:      id,
 				Harness: registry.Harness("kimi-code"),

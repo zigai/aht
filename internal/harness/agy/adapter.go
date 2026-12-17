@@ -61,6 +61,13 @@ func New() agyHarness {
 		IntegrationSource:  agyHookSource,
 		StateAuthority:     registry.AuthorityHook,
 		ProgramStatusApp:   "antigravity",
+		Stop: harness.StopPolicy{
+			Steps: []harness.StopStep{
+				{Keys: []string{"C-c"}},
+				{Keys: []string{"C-c"}, Delay: harness.DefaultStopStepDelay},
+			},
+			SignalFallback: true,
+		},
 	})}
 }
 

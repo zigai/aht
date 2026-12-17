@@ -58,6 +58,13 @@ func New() claudeHarness {
 		ProgramStatusApp:          "claude-code",
 		HeldTurnEvents:            []string{"Stop"},
 		ScreenFallback:            true,
+		Stop: harness.StopPolicy{
+			Steps: []harness.StopStep{
+				{Keys: []string{"C-c"}},
+				{Keys: []string{"C-c"}, Delay: harness.DefaultStopStepDelay},
+			},
+			SignalFallback: true,
+		},
 	})}
 }
 

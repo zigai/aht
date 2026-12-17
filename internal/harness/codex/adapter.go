@@ -55,6 +55,10 @@ func New() codexHarness {
 		IntegrationSource:         codexIntegrationSource,
 		StateAuthority:            registry.AuthorityHook,
 		ScreenFallback:            true,
+		Stop: harness.StopPolicy{
+			Steps:          []harness.StopStep{{Keys: []string{"C-c"}}},
+			SignalFallback: true,
+		},
 	})}
 }
 

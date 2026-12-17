@@ -67,6 +67,14 @@ func New() ompHarness {
 		StateAuthority:     registry.AuthorityHook,
 		ProgramStatusApp:   "omp",
 		ScreenFallback:     true,
+		Stop: harness.StopPolicy{
+			Steps: []harness.StopStep{
+				{Keys: []string{"C-d"}},
+				{Keys: []string{"C-c"}, Delay: harness.DefaultStopStepDelay},
+				{Keys: []string{"C-c"}, Delay: harness.DefaultStopStepDelay},
+			},
+			SignalFallback: true,
+		},
 	})}
 }
 

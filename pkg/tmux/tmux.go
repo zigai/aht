@@ -151,8 +151,16 @@ func ListPanesWithOptions(ctx context.Context, opts ListOptions) ([]Pane, error)
 }
 
 func SendInterrupt(ctx context.Context, serverIdentity string, paneID string) error {
+	return SendKeys(ctx, serverIdentity, paneID, string(gotmux.KeyCtrlC))
+}
+
+func SendKeys(ctx context.Context, serverIdentity string, paneID string, keys ...string) error {
 	if strings.TrimSpace(paneID) == "" {
 		return errMissingTmuxPaneID
+	}
+
+	if len(keys) == 0 {
+		return nil
 	}
 
 	cfg, err := gotmuxConfigForIdentity(serverIdentity)
@@ -170,8 +178,13 @@ func SendInterrupt(ctx context.Context, serverIdentity string, paneID string) er
 		return fmt.Errorf("resolve tmux pane %s: %w", paneID, err)
 	}
 
-	if err := pane.SendKeys(ctx, gotmux.KeyCtrlC); err != nil {
-		return fmt.Errorf("send tmux interrupt: %w", err)
+	tmuxKeys := make([]gotmux.Key, len(keys))
+	for i, key := range keys {
+		tmuxKeys[i] = gotmux.Key(key)
+	}
+
+	if err := pane.SendKeys(ctx, tmuxKeys...); err != nil {
+		return fmt.Errorf("send tmux keys: %w", err)
 	}
 
 	return nil

@@ -13,6 +13,7 @@ import (
 var (
 	_ mux.Driver               = (*Driver)(nil)
 	_ mux.Interrupter          = (*Driver)(nil)
+	_ mux.KeySender            = (*Driver)(nil)
 	_ mux.BatchCapturer        = (*Driver)(nil)
 	_ mux.ProgramStatusWatcher = (*Driver)(nil)
 )
@@ -141,6 +142,15 @@ func (d Driver) SamePane(a registry.Location, b registry.Location) bool {
 
 func (d Driver) SendInterrupt(ctx context.Context, serverIdentity string, paneID string) error {
 	return SendInterrupt(ctx, serverIdentity, paneID)
+}
+
+func (d Driver) SendKeys(
+	ctx context.Context,
+	serverIdentity string,
+	paneID string,
+	keys ...string,
+) error {
+	return SendKeys(ctx, serverIdentity, paneID, keys...)
 }
 
 func (d Driver) WatchProgramStatus(

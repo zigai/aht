@@ -38,6 +38,8 @@ import (
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
+const defaultStopExitTimeout = 2 * time.Second
+
 var (
 	emptyPayloadDefaults harness.PayloadDefaults
 	emptyHookResult      harness.HookResult
@@ -462,6 +464,23 @@ func ProgramStatusApp(id registry.Harness) string {
 	}
 
 	return ""
+}
+
+func StopPolicyFor(id registry.Harness) harness.StopPolicy {
+	var policy harness.StopPolicy
+	if adapter, ok := Find(id); ok {
+		policy = adapter.Definition().Stop
+	}
+
+	if len(policy.Steps) == 0 {
+		policy.Steps = []harness.StopStep{{Keys: []string{"C-c"}}}
+	}
+
+	if policy.ExitTimeout <= 0 {
+		policy.ExitTimeout = defaultStopExitTimeout
+	}
+
+	return policy
 }
 
 func DetailCapabilitiesFor(id registry.Harness) registry.DetailCapabilities {

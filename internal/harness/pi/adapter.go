@@ -65,6 +65,10 @@ func New() piHarness {
 		StateAuthority:     registry.AuthorityHook,
 		ProgramStatusApp:   "pi",
 		ScreenFallback:     true,
+		Stop: harness.StopPolicy{
+			Steps:          []harness.StopStep{{Keys: []string{"C-d"}}},
+			SignalFallback: true,
+		},
 	})}
 }
 

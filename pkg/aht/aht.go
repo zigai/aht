@@ -162,6 +162,9 @@ var (
 
 	// ErrNoRepair means a doctor check has no automatic repair.
 	ErrNoRepair = manage.ErrNoRepair
+
+	ErrStopFailed        = manage.ErrStopFailed
+	ErrProcessDidNotExit = manage.ErrProcessDidNotExit
 )
 
 type (
@@ -284,6 +287,11 @@ type (
 	TrackerOptions = manage.TrackerOptions
 
 	TrackerResult = manage.TrackerResult
+
+	StopOptions        = manage.StopOptions
+	StopPolicyOverride = manage.StopPolicyOverride
+	StopResult         = manage.StopResult
+	StopSessionResult  = manage.StopSessionResult
 )
 
 type (
@@ -374,4 +382,8 @@ func HarnessLocations(harnessID Harness, projectDir string) ([]HarnessLocation, 
 
 func AllHarnessLocations(projectDir string) []HarnessLocation {
 	return harness.AllLocations(projectDir)
+}
+
+func StopSessions(ctx context.Context, sessions []Session, opts StopOptions) (StopResult, error) {
+	return manage.StopSessions(ctx, sessions, opts)
 }

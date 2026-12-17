@@ -58,6 +58,21 @@ type Capabilities struct {
 	ProcessIdentity   bool
 }
 
+const DefaultStopStepDelay = 200 * time.Millisecond
+
+//exhaustruct:optional
+type StopStep struct {
+	Keys  []string
+	Delay time.Duration
+}
+
+//exhaustruct:optional
+type StopPolicy struct {
+	Steps          []StopStep
+	ExitTimeout    time.Duration
+	SignalFallback bool
+}
+
 // Definition describes an adapter. LifecycleEventAttribute names the report
 // attribute that holds the native event when a report has none, and
 // LifecycleSourceAttributes the attributes searched, in order, for the start
@@ -90,6 +105,8 @@ type Definition struct {
 	// HeldTurnEvents names the native events that end a turn but still report
 	// running while background work keeps the turn open.
 	HeldTurnEvents []string
+	// Stop configures how `aht stop` gracefully exits this harness.
+	Stop StopPolicy
 }
 
 type Adapter interface {
@@ -205,6 +222,23 @@ func cloneDefinition(definition Definition) Definition {
 		LifecycleSourceAttributes: slices.Clone(definition.LifecycleSourceAttributes),
 		ProgramStatusApp:          definition.ProgramStatusApp,
 		HeldTurnEvents:            slices.Clone(definition.HeldTurnEvents),
+		Stop:                      cloneStopPolicy(definition.Stop),
+	}
+}
+
+func cloneStopPolicy(policy StopPolicy) StopPolicy {
+	steps := make([]StopStep, len(policy.Steps))
+	for i, step := range policy.Steps {
+		steps[i] = StopStep{
+			Keys:  slices.Clone(step.Keys),
+			Delay: step.Delay,
+		}
+	}
+
+	return StopPolicy{
+		Steps:          steps,
+		ExitTimeout:    policy.ExitTimeout,
+		SignalFallback: policy.SignalFallback,
 	}
 }
 
