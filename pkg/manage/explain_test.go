@@ -87,6 +87,8 @@ func TestExplainFallbackToScreenAuthority(t *testing.T) {
 		Foreground:    true,
 		TTY:           "/dev/pts/1",
 	}
+	previous := process
+	previous.StartIdentity = "boot:1000"
 	running := registry.ActivityRunning
 
 	session := registry.Session{
@@ -102,8 +104,8 @@ func TestExplainFallbackToScreenAuthority(t *testing.T) {
 			Native: &registry.NativeObservation{
 				Event:      "session.status",
 				Activity:   &running,
-				Process:    process,
-				ObservedAt: now.Add(-35 * time.Second), // Stale (exceeds 30s lease)
+				Process:    previous,
+				ObservedAt: now.Add(-5 * time.Second),
 				Reporter:   registry.Reporter{Integration: "opencode-plugin"},
 			},
 		},
@@ -127,12 +129,69 @@ func TestExplainFallbackToScreenAuthority(t *testing.T) {
 		t.Fatalf("SelectedAuthority = %q, want screen", exp.SelectedAuthority)
 	}
 
-	if exp.FallbackReason != "integration_report_stale" {
-		t.Fatalf("FallbackReason = %q, want integration_report_stale", exp.FallbackReason)
+	if exp.FallbackReason != "agent_process_replaced" {
+		t.Fatalf("FallbackReason = %q, want agent_process_replaced", exp.FallbackReason)
 	}
 
 	if exp.Hook.Active {
 		t.Fatalf("Hook.Active = true, want false")
+	}
+}
+
+func TestExplainOpencodeRetainsHookAuthorityPastLease(t *testing.T) {
+	t.Parallel()
+
+	now := time.Date(2026, 9, 19, 20, 0, 0, 0, time.UTC)
+	process := registry.ProcessIdentity{
+		PID:           1001,
+		PPID:          1,
+		StartIdentity: "boot:1001",
+		Executable:    "opencode",
+		Foreground:    true,
+		TTY:           "/dev/pts/1",
+	}
+	running := registry.ActivityRunning
+
+	session := registry.Session{
+		ID:      "s-retained",
+		Harness: registry.Harness("opencode"),
+		Process: &process,
+		Location: registry.Location{
+			Kind:    registry.MultiplexerTmux,
+			PaneID:  "%1",
+			PaneTTY: "/dev/pts/1",
+		},
+		Observations: registry.Observations{
+			Native: &registry.NativeObservation{
+				Event:      "session.status",
+				Activity:   &running,
+				Process:    process,
+				ObservedAt: now.Add(-35 * time.Second),
+				Reporter:   registry.Reporter{Integration: "opencode-plugin"},
+			},
+		},
+		Liveness: registry.NewLiveness(
+			registry.PresenceLive,
+			registry.ActivityValue(&running),
+			nil, time.Time{}, "",
+		),
+	}
+
+	exp, err := manage.ExplainSession(
+		t.Context(),
+		session,
+		manage.ExplainOptions{Now: now},
+	)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	if exp.SelectedAuthority != "hook" {
+		t.Fatalf("SelectedAuthority = %q, want hook", exp.SelectedAuthority)
+	}
+
+	if exp.Hook.FreshnessReason != "integration_report_stale" {
+		t.Fatalf("FreshnessReason = %q, want integration_report_stale", exp.Hook.FreshnessReason)
 	}
 }
 

@@ -224,7 +224,7 @@ func TestObserverTracksOmpScreenStateTransitions(t *testing.T) {
 	}
 }
 
-func TestObserverRecordsUnknownWhenStaleIntegrationHasNoTmuxPane(t *testing.T) {
+func TestObserverRecordsUnknownWhenUnmatchedIntegrationHasNoTmuxPane(t *testing.T) {
 	t.Parallel()
 	store := registry.NewJournal(filepath.Join(t.TempDir(), "state.json"), adapters.Rules{})
 	process, pane := detectionProcessPane(197, "opencode")
@@ -237,10 +237,10 @@ func TestObserverRecordsUnknownWhenStaleIntegrationHasNoTmuxPane(t *testing.T) {
 		context.Background(),
 		registry.Observation{
 			Harness: registry.Harness("opencode"),
-			At:      now.Add(-registry.IntegrationActivityLease - time.Second),
-			Subject: registry.ObservationIdentity{SessionID: "stale-opencode"},
+			At:      now.Add(-time.Second),
+			Subject: registry.ObservationIdentity{SessionID: "unmatched-opencode"},
 			Evidence: &registry.Report{
-				Reporter: registry.Reporter{Integration: "opencode-plugin"},
+				Reporter: registry.Reporter{Integration: "foreign-plugin"},
 				Event:    "session.idle",
 				Claim:    &presence,
 				Activity: &idle,
@@ -277,9 +277,59 @@ func TestObserverRecordsUnknownWhenStaleIntegrationHasNoTmuxPane(t *testing.T) {
 		*sessions[0].Activity() != registry.ActivityUnknown ||
 		sessions[0].Decision() == nil ||
 		sessions[0].Decision().Reason != "screen_not_in_supported_multiplexer" ||
-		sessions[0].Decision().FallbackReason != "integration_report_stale" {
-		t.Fatalf("stale integration without pane state = %#v", sessions)
+		sessions[0].Decision().FallbackReason != "integration_identity_mismatch" {
+		t.Fatalf("unmatched integration without pane state = %#v", sessions)
 	}
+}
+
+func TestObserverRetainsOpencodeActivityWithoutTmuxPaneAfterLease(t *testing.T) {
+	t.Parallel()
+
+	store := registry.NewJournal(filepath.Join(t.TempDir(), "state.json"), adapters.Rules{})
+	process, pane := detectionProcessPane(197, "opencode")
+	identity := observerProcessIdentity(process)
+	presence := registry.PresenceLive
+	idle := registry.ActivityIdle
+	now := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+	reportedAt := now.Add(-registry.IntegrationActivityLease - time.Minute)
+
+	_, err := store.Observe(
+		t.Context(),
+		registry.Observation{
+			Harness: registry.Harness("opencode"),
+			At:      reportedAt,
+			Subject: registry.ObservationIdentity{SessionID: "retained-opencode"},
+			Evidence: &registry.Report{
+				Reporter: registry.Reporter{Integration: "opencode-plugin"},
+				Event:    "session.idle",
+				Claim:    &presence,
+				Activity: &idle,
+				Process:  identity,
+			},
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	options := detectionObserverOptions(store, process, pane, t.TempDir())
+	options.Now = func() time.Time { return now }
+	options.PaneList = func(context.Context) ([]mux.Pane, error) { return nil, nil }
+	captureCalled := false
+
+	options.ScreenCapture = func(context.Context, mux.Pane) (mux.ScreenSnapshot, error) {
+		captureCalled = true
+		return mux.ScreenSnapshot{}, nil
+	}
+	if _, err := New(options).RunOnce(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+
+	if captureCalled {
+		t.Fatal("observer attempted tmux capture without a pane")
+	}
+
+	assertIdleSince(t, store, reportedAt)
 }
 
 func TestObserverPreservesKnownActivityWhenScreenCaptureFails(t *testing.T) {
