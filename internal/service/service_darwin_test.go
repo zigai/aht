@@ -47,6 +47,8 @@ func TestLaunchdStatusClassifiesMissingService(t *testing.T) {
 		{name: "cancellation", output: "Could not find service", cause: context.Canceled},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
 			state, err := backend.running(
 				t.Context(),
 				statusExecutor{output: []byte(test.output), err: test.cause},

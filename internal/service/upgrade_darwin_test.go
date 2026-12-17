@@ -91,6 +91,8 @@ func TestLaunchAgentArgumentParsing(t *testing.T) {
 		"/tmp/with\rampersand&",
 	} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
 			options := Options{Binary: "/bin/aht", StorePath: path, Interval: time.Second}
 
 			content, err := RenderLaunchAgent(options)
