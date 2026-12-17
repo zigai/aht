@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/zigai/aht/v2/internal/harness"
 	"github.com/zigai/aht/v2/internal/harness/adapters"
@@ -330,6 +331,68 @@ func TestHandleHookAgy(t *testing.T) {
 			parentArgs:   nil,
 			wantReport:   false,
 			wantActivity: "",
+			wantResponse: map[string]any{},
+		},
+		{
+			name:  "subagent pre invocation does not report",
+			event: "PreInvocation",
+			payload: map[string]any{
+				"conversationId":     "subagent-session",
+				"rootConversationId": "root-session",
+				"transcriptPath":     "/repo/.gemini/antigravity/subagent.jsonl",
+				"workspacePaths":     []any{"/repo"},
+			},
+			parentArgs:   nil,
+			wantReport:   false,
+			wantActivity: "",
+			wantResponse: map[string]any{},
+		},
+		{
+			name:  "subagent pre tool use still allows tool without reporting",
+			event: "PreToolUse",
+			payload: map[string]any{
+				"conversationId":     "subagent-session",
+				"rootConversationId": "root-session",
+				"transcriptPath":     "/repo/.gemini/antigravity/subagent.jsonl",
+				"workspacePaths":     []any{"/repo"},
+				"toolCall": map[string]any{
+					"name": "run_command",
+					"args": map[string]any{"Cwd": "/repo"},
+				},
+			},
+			parentArgs:   nil,
+			wantReport:   false,
+			wantActivity: "",
+			wantResponse: map[string]any{"decision": "allow"},
+		},
+		{
+			name:  "subagent fully idle stop does not report",
+			event: "Stop",
+			payload: map[string]any{
+				"conversation_id":      "subagent-session",
+				"root_conversation_id": "root-session",
+				"transcript_path":      "/repo/.gemini/antigravity/subagent.jsonl",
+				"workspace_paths":      []any{"/repo"},
+				"termination_reason":   "NO_TOOL_CALL",
+				"fully_idle":           true,
+			},
+			parentArgs:   nil,
+			wantReport:   false,
+			wantActivity: "",
+			wantResponse: map[string]any{},
+		},
+		{
+			name:  "root conversation matching rootConversationId still reports",
+			event: "PreInvocation",
+			payload: map[string]any{
+				"conversationId":     "root-session",
+				"rootConversationId": "root-session",
+				"transcriptPath":     "/repo/.gemini/antigravity/root.jsonl",
+				"workspacePaths":     []any{"/repo"},
+			},
+			parentArgs:   nil,
+			wantReport:   true,
+			wantActivity: registry.ActivityRunning,
 			wantResponse: map[string]any{},
 		},
 	}
@@ -716,6 +779,114 @@ func TestProcessSessionIdentity(t *testing.T) {
 					got.CWD,
 					test.cwd,
 				)
+			}
+		})
+	}
+}
+
+func TestAgyRetainsInterruptedAndHeldTurnAgainstTerminalIdle(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 12, 15, 23, 0, 0, 0, time.UTC)
+	process := registry.ProcessIdentity{
+		PID:           512,
+		StartIdentity: "boot:512",
+		Executable:    "/usr/local/bin/agy",
+	}
+	def := agy.New().Definition()
+
+	hookObs := func(at time.Time, event string, activity registry.Activity) registry.Observation {
+		return registry.Observation{
+			Harness: def.ID,
+			At:      at,
+			Subject: registry.ObservationIdentity{SessionID: "agy-root"},
+			Evidence: &registry.Report{
+				Reporter: registry.Reporter{Integration: def.IntegrationSource},
+				Event:    event,
+				Claim:    new(registry.PresenceLive),
+				Activity: new(activity),
+				Process:  &process,
+			},
+		}
+	}
+	terminalObs := func(at time.Time, activity registry.Activity) registry.Observation {
+		return registry.Observation{
+			Harness: def.ID,
+			At:      at,
+			Evidence: (*registry.Reading)(&registry.ScreenObservation{
+				Activity:   activity,
+				Authority:  registry.AuthorityTerminal,
+				Reason:     "program_status",
+				Process:    process,
+				ObservedAt: at,
+			}),
+		}
+	}
+
+	for _, test := range []struct {
+		name      string
+		stopState registry.Activity
+		wantSince time.Time
+	}{
+		{
+			name:      "interrupted stop survives lease expiry",
+			stopState: registry.ActivityInterrupted,
+			wantSince: base.Add(2 * time.Second),
+		},
+		{
+			name:      "held running stop survives resting terminal past lease",
+			stopState: registry.ActivityRunning,
+			wantSince: base,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			reducer := registry.NewReducer(adapters.Rules{})
+			late := base.Add(2*time.Second + registry.IntegrationActivityLease + time.Minute)
+			observations := []registry.Observation{
+				terminalObs(base, registry.ActivityRunning),
+				hookObs(base.Add(time.Second), "Stop", test.stopState),
+				terminalObs(base.Add(2*time.Second), registry.ActivityIdle),
+				terminalObs(late, registry.ActivityIdle),
+			}
+
+			state := registry.State{}
+
+			for _, observation := range observations {
+				var err error
+
+				state, _, err = reducer.Apply(
+					state,
+					[]registry.Observation{observation},
+					observation.At,
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if len(state.Sessions) != 1 {
+				t.Fatalf("session count = %d, want 1", len(state.Sessions))
+			}
+
+			for _, session := range state.Sessions {
+				if session.Activity() == nil || *session.Activity() != test.stopState {
+					t.Fatalf("activity = %v, want %s", session.Activity(), test.stopState)
+				}
+
+				if session.Decision() == nil ||
+					session.Decision().Authority != registry.AuthorityHook {
+					t.Fatalf("decision = %#v, want hook authority", session.Decision())
+				}
+
+				if !session.ActivityChangedAt.Equal(test.wantSince) {
+					t.Fatalf(
+						"ActivityChangedAt = %s, want %s",
+						session.ActivityChangedAt,
+						test.wantSince,
+					)
+				}
 			}
 		})
 	}

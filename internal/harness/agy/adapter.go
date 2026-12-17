@@ -41,9 +41,10 @@ func New() agyHarness {
 			Native: registry.DetailSupport{Permission: true, Question: true, UsageLimit: false},
 			Screen: registry.DetailSupport{Permission: false, Question: false, UsageLimit: false},
 		},
-		PayloadOmissions: []string{"lastUserInput"},
-		ExclusiveProcess: true,
-		ID:               registry.Harness("agy"),
+		PayloadOmissions:     []string{"lastUserInput"},
+		ExclusiveProcess:     true,
+		RetainNativeActivity: true,
+		ID:                   registry.Harness("agy"),
 		Aliases: []string{
 			"antigravity",
 			"antigravity-cli",
@@ -61,6 +62,7 @@ func New() agyHarness {
 		IntegrationSource:  agyHookSource,
 		StateAuthority:     registry.AuthorityHook,
 		ProgramStatusApp:   "antigravity",
+		HeldTurnEvents:     []string{"Stop"},
 		Stop: harness.StopPolicy{
 			Steps: []harness.StopStep{
 				{Keys: []string{"C-c"}},
@@ -259,6 +261,11 @@ func agyHandleHook(invocation harness.HookInvocation) harness.HookResult {
 }
 
 func agyHookReport(invocation harness.HookInvocation) (registry.Observation, bool) {
+	if agySubagentPayload(invocation.Payload) {
+		var observation registry.Observation
+		return observation, false
+	}
+
 	activity := agyActivityForHook(invocation.Event, invocation.Payload)
 	if activity == nil {
 		var observation registry.Observation
@@ -398,6 +405,17 @@ func agyHookAttributes(defaultAttributes map[string]string, event string) map[st
 	}
 
 	return attributes
+}
+
+func agySubagentPayload(payload map[string]any) bool {
+	conversationID := harness.PayloadStringAny(payload, "conversationId", "conversation_id")
+	rootConversationID := harness.PayloadStringAny(
+		payload,
+		"rootConversationId",
+		"root_conversation_id",
+	)
+
+	return conversationID != "" && rootConversationID != "" && conversationID != rootConversationID
 }
 
 func isAgyInputWaitingTool(payload map[string]any) bool {
