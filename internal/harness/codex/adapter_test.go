@@ -156,6 +156,50 @@ func TestProcessReplacementReturnsToScreenFallback(t *testing.T) {
 	}
 }
 
+func TestTerminalProgramStatusTracksCodexActivityClock(t *testing.T) {
+	t.Parallel()
+
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	process := registry.ProcessIdentity{PID: 125, StartIdentity: "boot:125", Executable: "codex"}
+
+	if got := adapters.ProgramStatusApp(registry.Harness("codex")); got != "codex" {
+		t.Fatalf("ProgramStatusApp = %q, want codex", got)
+	}
+
+	terminalObs := func(observed time.Time, activity registry.Activity) registry.Observation {
+		return registry.Observation{
+			Harness: registry.Harness("codex"),
+			At:      observed,
+			Subject: registry.ObservationIdentity{SessionID: "clock-session"},
+			Evidence: (*registry.Reading)(&registry.ScreenObservation{
+				Activity:   activity,
+				Authority:  registry.AuthorityTerminal,
+				Reason:     "program_status",
+				Process:    process,
+				ObservedAt: observed,
+			}),
+		}
+	}
+
+	state, session := applyClockObservation(
+		t,
+		registry.State{},
+		terminalObs(at, registry.ActivityRunning),
+	)
+	requireClockState(t, session, registry.ActivityRunning, at)
+
+	state, session = applyClockObservation(
+		t,
+		state,
+		clockReport(at.Add(time.Second), process, "Interrupt", registry.ActivityInterrupted),
+	)
+	requireClockState(t, session, registry.ActivityRunning, at)
+
+	late := at.Add(2*time.Second + registry.IntegrationActivityLease + time.Minute)
+	_, session = applyClockObservation(t, state, terminalObs(late, registry.ActivityIdle))
+	requireClockState(t, session, registry.ActivityInterrupted, late)
+}
+
 func TestScreenFallbackWithoutMatchingNativeEvidence(t *testing.T) {
 	t.Parallel()
 
