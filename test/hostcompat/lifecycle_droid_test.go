@@ -68,14 +68,15 @@ func (host *isolatedHost) runDroidRPC(
 }
 
 type droidRPCSession struct {
-	input     *os.File
-	next      func() map[string]any
-	pending   map[string]bool
-	output    bytes.Buffer
-	sessionID string
-	turnID    string
-	completed bool
-	interrupt bool
+	input             *os.File
+	next              func() map[string]any
+	pending           map[string]bool
+	output            bytes.Buffer
+	sessionID         string
+	notifiedSessionID string
+	turnID            string
+	completed         bool
+	interrupt         bool
 }
 
 func (session *droidRPCSession) send(
@@ -121,6 +122,14 @@ func (session *droidRPCSession) open(t *testing.T, work string, previous *regist
 			session.sessionID, _ = result["sessionId"].(string)
 			if session.sessionID == "" {
 				t.Fatal("Droid initialized without native session ID")
+			}
+
+			if session.notifiedSessionID != "" && session.notifiedSessionID != session.sessionID {
+				t.Fatalf(
+					"Droid notification session identity %q does not match initialized session %q",
+					session.notifiedSessionID,
+					session.sessionID,
+				)
 			}
 		}
 
@@ -181,8 +190,21 @@ func (session *droidRPCSession) observeNotification(t *testing.T, frame map[stri
 	}
 
 	params, _ := frame["params"].(map[string]any)
-	if id, present := params["sessionId"]; present && id != session.sessionID {
-		t.Fatalf("Droid notification changed native session identity: %v", frame)
+	if id, present := params["sessionId"]; present {
+		sessionID, ok := id.(string)
+		if !ok || sessionID == "" {
+			t.Fatalf("Droid notification lacks native session identity: %v", frame)
+		}
+
+		if session.sessionID != "" && sessionID != session.sessionID {
+			t.Fatalf("Droid notification changed native session identity: %v", frame)
+		}
+
+		if session.notifiedSessionID != "" && sessionID != session.notifiedSessionID {
+			t.Fatalf("Droid notification changed native session identity: %v", frame)
+		}
+
+		session.notifiedSessionID = sessionID
 	}
 
 	notification, _ := params["notification"].(map[string]any)
@@ -201,6 +223,7 @@ func (session *droidRPCSession) observeNotification(t *testing.T, frame map[stri
 		}
 	case "droid_working_state_changed",
 		"settings_updated",
+		"session_program_status_changed",
 		"session_title_updated",
 		"mcp_status_changed",
 		"assistant_text_delta",

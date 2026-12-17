@@ -86,6 +86,7 @@ func isAbsentProbe(path string) bool {
 	switch path {
 	case "/.well-known/serviceinfo",
 		"/live",
+		"/props",
 		"/v1/cluster/auth",
 		"/v1/system/info",
 		"/version":

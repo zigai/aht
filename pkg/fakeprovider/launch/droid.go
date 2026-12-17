@@ -31,8 +31,6 @@ func droidPlan(
 		Env: []string{
 			"FACTORY_CONFIG_DIR=" + factoryDir,
 			"FACTORY_DROID_AUTO_UPDATE_ENABLED=false",
-			"FACTORY_AIRGAP_ENABLED=true",
-			"FACTORY_API_KEY=" + model.APIKey,
 		},
 		Files: []File{{
 			Path: filepath.Join(factoryDir, "settings.json"),

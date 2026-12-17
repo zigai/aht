@@ -20,6 +20,7 @@ func clinePlan(
 			"CLINE_DIR=" + configDir,
 			"CLINE_DATA_DIR=" + dataDir,
 			"CLINE_DISABLE_CLINE_PASS_NOTICE=1",
+			"CLINE_TRUST_WORKSPACE=1",
 		},
 		Setup: [][]string{{
 			"auth", "-p", openAICompatibleProvider, "-k", model.APIKey, "-m", model.Model,

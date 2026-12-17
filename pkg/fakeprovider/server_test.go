@@ -268,6 +268,7 @@ func TestAbsentEngineProbesReturnNotFoundWithoutError(t *testing.T) {
 	for _, path := range []string{
 		"/.well-known/serviceinfo",
 		"/live",
+		"/props",
 		"/v1/cluster/auth",
 		"/v1/system/info",
 		"/version",
