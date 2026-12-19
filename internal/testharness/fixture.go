@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 	"testing"
 	"time"
 
@@ -52,21 +51,8 @@ func Build(t *testing.T) string {
 		path,
 		"github.com/zigai/aht/v2",
 	)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = time.Second
-
-	cmd.Cancel = func() error {
-		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		if errors.Is(err, syscall.ESRCH) {
-			return os.ErrProcessDone
-		}
-
-		if err != nil {
-			return fmt.Errorf("kill build process group: %w", err)
-		}
-
-		return nil
-	}
+	configureBuildCommand(cmd)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build aht: %v\n%s", err, out)
 	}

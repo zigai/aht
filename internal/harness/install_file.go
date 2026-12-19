@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 )
 
 func WriteFileAtomicMode(
@@ -66,6 +67,11 @@ func WriteFileAtomicMode(
 }
 
 func SyncDir(dir string) error {
+	// Windows does not support FlushFileBuffers on directory handles.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+
 	handle, err := os.Open(dir)
 	if err != nil {
 		return fmt.Errorf("opening directory: %w", err)

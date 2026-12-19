@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -441,6 +442,11 @@ func writeAtomic(path string, content []byte) error {
 }
 
 func syncDirectory(path string) error {
+	// Windows does not support FlushFileBuffers on directory handles.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+
 	directory, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open service directory: %w", err)

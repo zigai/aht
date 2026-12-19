@@ -43,6 +43,7 @@ const (
 	MultiplexerTmux                  MultiplexerKind = registry.MultiplexerTmux
 	MultiplexerZellij                MultiplexerKind = registry.MultiplexerZellij
 	MultiplexerHerdr                 MultiplexerKind = registry.MultiplexerHerdr
+	MultiplexerTern                  MultiplexerKind = registry.MultiplexerTern
 	SummaryGroupByMultiplexerSession SummaryGroupBy  = registry.SummaryGroupByMultiplexerSession
 	SummaryGroupByProject            SummaryGroupBy  = registry.SummaryGroupByProject
 	SummaryGroupByHarness            SummaryGroupBy  = registry.SummaryGroupByHarness

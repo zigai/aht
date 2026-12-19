@@ -7,7 +7,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"syscall"
 )
 
 var errExitedEarly = errors.New("process exited before it was ready")
@@ -114,18 +113,4 @@ func (h *Harness) createLog(name string) (*os.File, error) {
 	return log, nil
 }
 
-func killGroup(cmd *exec.Cmd) error {
-	if cmd.Process == nil {
-		return nil
-	}
 
-	if err := syscall.Kill(
-		-cmd.Process.Pid,
-		syscall.SIGKILL,
-	); err != nil &&
-		!errors.Is(err, syscall.ESRCH) {
-		return fmt.Errorf("kill process group %d: %w", cmd.Process.Pid, err)
-	}
-
-	return nil
-}

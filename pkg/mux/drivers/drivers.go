@@ -8,17 +8,9 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/zigai/aht/v2/pkg/herdr"
 	"github.com/zigai/aht/v2/pkg/mux"
 	"github.com/zigai/aht/v2/pkg/registry"
-	"github.com/zigai/aht/v2/pkg/tmux"
-	"github.com/zigai/aht/v2/pkg/zellij"
 )
-
-// All returns every driver in precedence order.
-func All() []mux.Driver {
-	return []mux.Driver{herdr.NewDriver(), zellij.NewDriver(), tmux.NewDriver()}
-}
 
 func Find(kind registry.MultiplexerKind) (mux.Driver, bool) {
 	for _, driver := range All() {

@@ -33,6 +33,7 @@ const (
 	MultiplexerTmux   MultiplexerKind = "tmux"
 	MultiplexerZellij MultiplexerKind = "zellij"
 	MultiplexerHerdr  MultiplexerKind = "herdr"
+	MultiplexerTern   MultiplexerKind = "tern"
 )
 
 const (
@@ -311,7 +312,7 @@ func (l NativeLifecycle) Valid() bool {
 
 func (k MultiplexerKind) Valid() bool {
 	switch k {
-	case MultiplexerTmux, MultiplexerZellij, MultiplexerHerdr:
+	case MultiplexerTmux, MultiplexerZellij, MultiplexerHerdr, MultiplexerTern:
 		return true
 	}
 

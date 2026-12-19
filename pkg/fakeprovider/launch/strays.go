@@ -48,12 +48,6 @@ func (h *Harness) stopStrays(ctx context.Context) error {
 	return fmt.Errorf("%w: %v", errStraysSurvived, pids)
 }
 
-func signalAll(pids []int, signal syscall.Signal) {
-	for _, pid := range pids {
-		_ = syscall.Kill(pid, signal)
-	}
-}
-
 func waitGone(ctx context.Context, marker []byte, grace time.Duration) (bool, error) {
 	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {

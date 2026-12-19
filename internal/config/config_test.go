@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -435,6 +436,7 @@ func TestSettingsEnvironmentLayer(t *testing.T) {
 	t.Setenv(PathEnv, "")
 	t.Setenv("XDG_CONFIG_DIRS", filepath.Join(dir, "system"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "user"))
+	t.Setenv("APPDATA", filepath.Join(dir, "user"))
 	t.Setenv("AHT_UI_SORT", "created")
 
 	if err := os.MkdirAll(userDir, 0o700); err != nil {
@@ -631,6 +633,10 @@ sort = "created"
 }
 
 func TestLoadWithOptionsFilePrecedence(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("system/user config layering uses XDG directories on Unix")
+	}
+
 	dir := t.TempDir()
 	sysDir := filepath.Join(dir, "system")
 	userDir := filepath.Join(dir, "user")
@@ -791,6 +797,10 @@ func TestUserConfigDirAndDefaultPath(t *testing.T) {
 	})
 
 	t.Run("XDG_CONFIG_HOME takes precedence when AHT_CONFIG unset", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("DefaultPath uses OS-native APPDATA via strata on Windows")
+		}
+
 		t.Setenv(PathEnv, "")
 		t.Setenv("XDG_CONFIG_HOME", xdgDir)
 		t.Setenv("HOME", homeDir)
@@ -806,6 +816,10 @@ func TestUserConfigDirAndDefaultPath(t *testing.T) {
 	})
 
 	t.Run("existing user YAML is ignored", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("DefaultPath uses OS-native APPDATA via strata on Windows")
+		}
+
 		t.Setenv(PathEnv, "")
 		t.Setenv("XDG_CONFIG_HOME", xdgDir)
 
@@ -825,6 +839,10 @@ func TestUserConfigDirAndDefaultPath(t *testing.T) {
 	})
 
 	t.Run("HOME/.config is used when XDG_CONFIG_HOME is unset", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("DefaultPath uses OS-native APPDATA via strata on Windows")
+		}
+
 		t.Setenv(PathEnv, "")
 		t.Setenv("XDG_CONFIG_HOME", "")
 		t.Setenv("HOME", homeDir)
@@ -845,6 +863,7 @@ func TestOnlyTOMLConfigFiles(t *testing.T) {
 	isolateConfigEnv(t)
 	userBase := t.TempDir()
 	t.Setenv("XDG_CONFIG_HOME", userBase)
+	t.Setenv("APPDATA", userBase)
 
 	userDir := filepath.Join(userBase, "aht")
 	if err := os.MkdirAll(userDir, 0o700); err != nil {
@@ -974,6 +993,10 @@ func TestLoadNormalizesUIValues(t *testing.T) {
 func TestLoadPreservesFilesystemError(t *testing.T) {
 	t.Parallel()
 
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows reports ERROR_PATH_NOT_FOUND instead of ENOTDIR for a file parent component")
+	}
+
 	path := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -1037,13 +1060,17 @@ func TestConcurrentEnsurePublishesOneCompleteConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if info.Mode().Perm() != 0o600 {
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
 		t.Errorf("config permissions = %o", info.Mode().Perm())
 	}
 }
 
 func TestWriteConfigReplacesWithoutMutatingExistingInode(t *testing.T) {
 	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows does not allow replacing an open file handle via os.Rename")
+	}
 
 	path := filepath.Join(t.TempDir(), "config.toml")
 	if err := os.WriteFile(path, []byte("old config"), 0o600); err != nil {

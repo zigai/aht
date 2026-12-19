@@ -545,8 +545,8 @@ func TestSourcesSupportLinuxOrDarwin(t *testing.T) {
 		}
 
 		if expr != nil && !constraintSupports(expr, "linux") &&
-			!constraintSupports(expr, "darwin") {
-			t.Errorf("%s has a build constraint excluding linux and darwin: %s", path, expr)
+			!constraintSupports(expr, "darwin") && !constraintSupports(expr, "windows") {
+			t.Errorf("%s has a build constraint excluding linux, darwin, and windows: %s", path, expr)
 		}
 	})
 }

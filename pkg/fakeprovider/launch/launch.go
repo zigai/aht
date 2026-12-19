@@ -13,7 +13,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
@@ -284,7 +283,7 @@ func (h *Harness) prepare(ctx context.Context) error {
 func (h *Harness) configure(cmd *exec.Cmd) *exec.Cmd {
 	cmd.Env = h.Env
 	cmd.Dir = h.Work
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcessGroup(cmd)
 	cmd.Cancel = func() error { return killGroup(cmd) }
 	cmd.WaitDelay = commandWaitDelay
 

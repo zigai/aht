@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/zigai/strata"
@@ -184,6 +185,11 @@ func writeConfigContents(file *os.File) error {
 }
 
 func syncConfigDirectory(path string) error {
+	// Windows does not support FlushFileBuffers on directory handles.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+
 	dir, err := os.Open(path)
 	if err != nil {
 		return fmt.Errorf("open config directory: %w", err)

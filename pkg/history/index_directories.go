@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"golang.org/x/sys/unix"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/internal/harness/transcript"
@@ -498,10 +497,6 @@ func (index *historyIndex) writeDirectory(ctx context.Context, change directoryC
 	}
 
 	return nil
-}
-
-func readable(path string) bool {
-	return unix.Faccessat(unix.AT_FDCWD, path, unix.R_OK, unix.AT_EACCESS) == nil
 }
 
 func (index *historyIndex) forgetDirectories(source Source) {

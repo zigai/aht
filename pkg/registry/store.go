@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"time"
 )
@@ -328,6 +329,11 @@ func writeRegistryAtomic(path string, data []byte) error {
 }
 
 func syncDir(dir string) error {
+	// Windows does not support FlushFileBuffers on directory handles.
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+
 	handle, err := registryFSForDir(dir).Open(dir)
 	if err != nil {
 		return fmt.Errorf("opening state directory: %w", err)
