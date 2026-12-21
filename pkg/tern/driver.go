@@ -2,7 +2,6 @@ package tern
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,7 +78,10 @@ func (d Driver) CapturePane(ctx context.Context, pane mux.Pane) (mux.ScreenSnaps
 	})
 }
 
-func (d Driver) Presence(ctx context.Context, location registry.Location) (registry.Presence, error) {
+func (d Driver) Presence(
+	ctx context.Context,
+	location registry.Location,
+) (registry.Presence, error) {
 	if location.Kind != registry.MultiplexerTern || location.PaneID == "" {
 		return registry.PresenceUnknown, nil
 	}
@@ -115,7 +117,12 @@ func (d Driver) SendInterrupt(ctx context.Context, serverIdentity string, paneID
 	return d.SendKeys(ctx, serverIdentity, paneID, "ctrl+c")
 }
 
-func (d Driver) SendKeys(ctx context.Context, serverIdentity string, paneID string, keys ...string) error {
+func (d Driver) SendKeys(
+	ctx context.Context,
+	serverIdentity string,
+	paneID string,
+	keys ...string,
+) error {
 	if paneID == "" {
 		return errPaneRequired
 	}
@@ -128,10 +135,12 @@ func (d Driver) SendKeys(ctx context.Context, serverIdentity string, paneID stri
 	if expectedServer == "" {
 		expectedServer = DefaultServerID(os.Getenv)
 	}
+
 	if serverIdentity != "" && !registry.PathsEqual(serverIdentity, expectedServer) {
 		return fmt.Errorf(
-			"tern send keys %s: daemon %s does not match active daemon %s",
+			"tern send keys %s: %w (%s != %s)",
 			paneID,
+			errDaemonMismatch,
 			serverIdentity,
 			expectedServer,
 		)
@@ -141,13 +150,14 @@ func (d Driver) SendKeys(ctx context.Context, serverIdentity string, paneID stri
 	if run == nil {
 		bin, ok := FindExecutable(d.ListOptions.LookPath)
 		if !ok {
-			return errors.New("tern executable not found")
+			return errExecutableNotFound
 		}
 
 		run = commandRunner(bin)
 	}
 
 	args := make([]string, 0, len(keys)+3)
+
 	args = append(args, "send", paneID, "keys")
 	for _, key := range keys {
 		args = append(args, NormalizeKey(key))

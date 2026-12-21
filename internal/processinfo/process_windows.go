@@ -282,16 +282,28 @@ func inspectWindowsProcess(
 
 	if hasVMRead {
 		if paramsAddr, ok := readProcessParametersAddress(handle); ok {
-			if cmdLine, err := readUnicodeString(handle, paramsAddr+paramsCommandLineOffset); err == nil && cmdLine != "" {
+			if cmdLine, err := readUnicodeString(
+				handle,
+				paramsAddr+paramsCommandLineOffset,
+			); err == nil &&
+				cmdLine != "" {
 				proc.Args = splitWindowsCommandLine(cmdLine)
 			}
 
-			if cwd, err := readUnicodeString(handle, paramsAddr+paramsCurrentDirOffset); err == nil {
+			if cwd, err := readUnicodeString(
+				handle,
+				paramsAddr+paramsCurrentDirOffset,
+			); err == nil {
 				proc.CWD = cleanWindowsCWD(cwd)
 			}
 
 			if len(envKeys) > 0 && (includeEnv == nil || includeEnv(proc)) {
-				if env, err := readProcessEnv(handle, paramsAddr, envKeys); err == nil && len(env) > 0 {
+				if env, err := readProcessEnv(
+					handle,
+					paramsAddr,
+					envKeys,
+				); err == nil &&
+					len(env) > 0 {
 					proc.Env = env
 				}
 			}
@@ -366,7 +378,13 @@ func readUintptr(handle windows.Handle, address uintptr) (uintptr, error) {
 	var value uintptr
 	var read uintptr
 	buf := unsafe.Slice((*byte)(unsafe.Pointer(&value)), unsafe.Sizeof(value))
-	if err := windows.ReadProcessMemory(handle, address, &buf[0], uintptr(len(buf)), &read); err != nil {
+	if err := windows.ReadProcessMemory(
+		handle,
+		address,
+		&buf[0],
+		uintptr(len(buf)),
+		&read,
+	); err != nil {
 		return 0, err
 	}
 
@@ -381,7 +399,13 @@ func readUnicodeString(handle windows.Handle, address uintptr) (string, error) {
 	var str unicodeString64
 	var read uintptr
 	buf := unsafe.Slice((*byte)(unsafe.Pointer(&str)), unsafe.Sizeof(str))
-	if err := windows.ReadProcessMemory(handle, address, &buf[0], uintptr(len(buf)), &read); err != nil {
+	if err := windows.ReadProcessMemory(
+		handle,
+		address,
+		&buf[0],
+		uintptr(len(buf)),
+		&read,
+	); err != nil {
 		return "", err
 	}
 
@@ -394,7 +418,13 @@ func readUnicodeString(handle windows.Handle, address uintptr) (string, error) {
 	}
 
 	raw := make([]byte, str.Length)
-	if err := windows.ReadProcessMemory(handle, str.Buffer, &raw[0], uintptr(len(raw)), &read); err != nil {
+	if err := windows.ReadProcessMemory(
+		handle,
+		str.Buffer,
+		&raw[0],
+		uintptr(len(raw)),
+		&read,
+	); err != nil {
 		return "", err
 	}
 
@@ -406,7 +436,11 @@ func readUnicodeString(handle windows.Handle, address uintptr) (string, error) {
 	return string(utf16.Decode(units)), nil
 }
 
-func readProcessEnv(handle windows.Handle, paramsAddr uintptr, keys []string) (map[string]string, error) {
+func readProcessEnv(
+	handle windows.Handle,
+	paramsAddr uintptr,
+	keys []string,
+) (map[string]string, error) {
 	envAddr, err := readUintptr(handle, paramsAddr+paramsEnvironmentOffset)
 	if err != nil || envAddr == 0 {
 		return nil, err
@@ -419,14 +453,24 @@ func readProcessEnv(handle windows.Handle, paramsAddr uintptr, keys []string) (m
 
 	raw := make([]byte, envSize)
 	var read uintptr
-	if err := windows.ReadProcessMemory(handle, envAddr, &raw[0], uintptr(len(raw)), &read); err != nil {
+	if err := windows.ReadProcessMemory(
+		handle,
+		envAddr,
+		&raw[0],
+		uintptr(len(raw)),
+		&read,
+	); err != nil {
 		return nil, err
 	}
 
 	return parseUTF16Environment(raw[:read], keys), nil
 }
 
-func readProcessEnvChunked(handle windows.Handle, envAddr uintptr, keys []string) (map[string]string, error) {
+func readProcessEnvChunked(
+	handle windows.Handle,
+	envAddr uintptr,
+	keys []string,
+) (map[string]string, error) {
 	var raw []byte
 	chunk := make([]byte, envChunkBytes)
 	scanFrom := 0

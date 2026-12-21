@@ -44,7 +44,10 @@ func definitionPath() (string, error) {
 }
 
 func installedArguments(_ []byte) ([]string, error) {
-	return nil, fmt.Errorf("background service upgrade is not supported on Windows: %w", errors.ErrUnsupported)
+	return nil, fmt.Errorf(
+		"background service upgrade is not supported on Windows: %w",
+		errors.ErrUnsupported,
+	)
 }
 
 func ObserverLogLocation() LogLocation {
@@ -63,19 +66,31 @@ func (b *windowsBackend) describe() Result {
 func (*windowsBackend) content() string { return "" }
 
 func (*windowsBackend) reload(context.Context, CommandExecutor) error {
-	return fmt.Errorf("background service management is not supported on Windows: %w", errors.ErrUnsupported)
+	return fmt.Errorf(
+		"background service management is not supported on Windows: %w",
+		errors.ErrUnsupported,
+	)
 }
 
 func (*windowsBackend) load(context.Context, CommandExecutor) error {
-	return fmt.Errorf("background service management is not supported on Windows: %w", errors.ErrUnsupported)
+	return fmt.Errorf(
+		"background service management is not supported on Windows: %w",
+		errors.ErrUnsupported,
+	)
 }
 
 func (*windowsBackend) restart(context.Context, CommandExecutor) error {
-	return fmt.Errorf("background service management is not supported on Windows: %w", errors.ErrUnsupported)
+	return fmt.Errorf(
+		"background service management is not supported on Windows: %w",
+		errors.ErrUnsupported,
+	)
 }
 
 func (*windowsBackend) unload(context.Context, CommandExecutor) error {
-	return fmt.Errorf("background service management is not supported on Windows: %w", errors.ErrUnsupported)
+	return fmt.Errorf(
+		"background service management is not supported on Windows: %w",
+		errors.ErrUnsupported,
+	)
 }
 
 func (*windowsBackend) running(context.Context, CommandExecutor) (runtimeState, error) {

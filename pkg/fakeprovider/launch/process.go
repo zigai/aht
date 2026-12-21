@@ -112,5 +112,3 @@ func (h *Harness) createLog(name string) (*os.File, error) {
 
 	return log, nil
 }
-
-

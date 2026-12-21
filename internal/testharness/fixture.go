@@ -53,6 +53,7 @@ func Build(t *testing.T) string {
 	)
 	cmd.WaitDelay = time.Second
 	configureBuildCommand(cmd)
+
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("build aht: %v\n%s", err, out)
 	}

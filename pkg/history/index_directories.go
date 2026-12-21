@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 
-
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/internal/harness/transcript"
 )

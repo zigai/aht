@@ -35,12 +35,16 @@ const (
 var (
 	errPaneRequired       = errors.New("tern pane is required")
 	errInvalidInspectJSON = errors.New("invalid tern inspect output")
+	errExecutableNotFound = errors.New("tern executable not found")
+	errDaemonMismatch     = errors.New("tern daemon does not match active daemon")
 )
 
 // CommandRunner executes a tern CLI invocation and returns stdout.
 type CommandRunner func(ctx context.Context, env map[string]string, args ...string) (string, error)
 
 // ListOptions configures pane enumeration.
+//
+//exhaustruct:optional
 type ListOptions struct {
 	Run      CommandRunner
 	LookPath func(string) (string, error)
@@ -48,6 +52,8 @@ type ListOptions struct {
 }
 
 // CaptureOptions configures pane screen capture.
+//
+//exhaustruct:optional
 type CaptureOptions struct {
 	Run      CommandRunner
 	LookPath func(string) (string, error)
@@ -82,14 +88,14 @@ type blockItem struct {
 }
 
 type inspectPane struct {
-	Pane           json.Number `json:"pane"`
-	Program        string      `json:"program"`
-	CWD            string      `json:"cwd"`
-	Title          string      `json:"title"`
-	Exited         any         `json:"exited"`
-	OMPFile        *string     `json:"omp_session_file"`
-	QuietMS        int64       `json:"quiet_ms"`
-	Working        bool        `json:"working"`
+	Pane    json.Number `json:"pane"`
+	Program string      `json:"program"`
+	CWD     string      `json:"cwd"`
+	Title   string      `json:"title"`
+	Exited  any         `json:"exited"`
+	OMPFile *string     `json:"omp_session_file"`
+	QuietMS int64       `json:"quiet_ms"`
+	Working bool        `json:"working"`
 }
 
 type processPayload struct {
@@ -178,7 +184,10 @@ func DefaultServerID(env func(string) string) string {
 	}
 
 	if runtime.GOOS == "windows" {
-		if user := cmp.Or(strings.TrimSpace(env("USERNAME")), strings.TrimSpace(env("USER"))); user != "" {
+		if user := cmp.Or(
+			strings.TrimSpace(env("USERNAME")),
+			strings.TrimSpace(env("USER")),
+		); user != "" {
 			return `\\.\pipe\tern-` + user
 		}
 	}
@@ -197,9 +206,24 @@ func locationFromEnv(env func(string) string) registry.Location {
 	}
 
 	return registry.Location{
-		Kind:     registry.MultiplexerTern,
-		ServerID: DefaultServerID(env),
-		PaneID:   pane,
+		Kind:            registry.MultiplexerTern,
+		ServerID:        DefaultServerID(env),
+		SessionID:       "",
+		SessionName:     "",
+		WorkspaceID:     "",
+		WorkspaceName:   "",
+		TabID:           "",
+		TabIndex:        "",
+		TabName:         "",
+		WindowID:        "",
+		WindowIndex:     "",
+		WindowName:      "",
+		PaneID:          pane,
+		PaneIndex:       "",
+		PaneCurrentPath: "",
+		PanePID:         0,
+		PaneTTY:         "",
+		ClientTTY:       "",
 	}
 }
 
@@ -209,6 +233,7 @@ func isValidID(value string) bool {
 	}
 
 	_, err := strconv.ParseUint(value, 10, 64)
+
 	return err == nil
 }
 
@@ -256,6 +281,19 @@ func ListPanesWithOptions(ctx context.Context, opts ListOptions) ([]mux.Pane, er
 		return nil, err
 	}
 
+	serverID := opts.ServerID
+	if serverID == "" {
+		serverID = DefaultServerID(os.Getenv)
+	}
+
+	panes := collectInspectPanes(payload, serverID)
+
+	populateProcesses(ctx, run, panes)
+
+	return panes, nil
+}
+
+func collectInspectPanes(payload inspectPayload, serverID string) []mux.Pane {
 	paneDetails := make(map[string]inspectPane, len(payload.Panes))
 	for _, p := range payload.Panes {
 		if id := p.Pane.String(); id != "" {
@@ -263,66 +301,93 @@ func ListPanesWithOptions(ctx context.Context, opts ListOptions) ([]mux.Pane, er
 		}
 	}
 
-	serverID := opts.ServerID
-	if serverID == "" {
-		serverID = DefaultServerID(os.Getenv)
-	}
-
 	var panes []mux.Pane
+
 	for _, session := range payload.Sessions {
-		sid := session.ID.String()
-		for _, tab := range session.Tabs {
-			tid := tab.ID.String()
-			tabName := ""
-			if tab.Name != nil {
-				tabName = *tab.Name
-			}
-
-			tabIndex := ""
-			if tab.Number > 0 {
-				tabIndex = strconv.Itoa(tab.Number)
-			}
-
-			for _, block := range tab.Blocks {
-				if block.Browser != "" || !block.Live || block.Exited != nil {
-					continue
-				}
-
-				bid := block.ID.String()
-				if bid == "" {
-					continue
-				}
-
-				detail := paneDetails[bid]
-				cwd := cmp.Or(block.CWD, detail.CWD)
-				title := cmp.Or(block.Title, detail.Title)
-				program := cmp.Or(block.Program, detail.Program)
-
-				pane := mux.Pane{
-					Location: registry.Location{
-						Kind:            registry.MultiplexerTern,
-						ServerID:        serverID,
-						SessionID:       sid,
-						SessionName:     session.Name,
-						TabID:           tid,
-						TabIndex:        tabIndex,
-						TabName:         tabName,
-						PaneID:          bid,
-						PaneCurrentPath: cwd,
-					},
-					Command: program,
-					CWD:     cwd,
-					Title:   title,
-				}
-
-				panes = append(panes, pane)
-			}
-		}
+		panes = appendSessionPanes(panes, session, serverID, paneDetails)
 	}
 
-	populateProcesses(ctx, run, panes)
+	return panes
+}
 
-	return panes, nil
+func appendSessionPanes(
+	panes []mux.Pane,
+	session sessionItem,
+	serverID string,
+	paneDetails map[string]inspectPane,
+) []mux.Pane {
+	sid := session.ID.String()
+
+	for _, tab := range session.Tabs {
+		panes = appendTabPanes(panes, sid, session.Name, tab, serverID, paneDetails)
+	}
+
+	return panes
+}
+
+func appendTabPanes(
+	panes []mux.Pane,
+	sessionID string,
+	sessionName string,
+	tab tabItem,
+	serverID string,
+	paneDetails map[string]inspectPane,
+) []mux.Pane {
+	tid := tab.ID.String()
+
+	tabName := ""
+	if tab.Name != nil {
+		tabName = *tab.Name
+	}
+
+	tabIndex := ""
+	if tab.Number > 0 {
+		tabIndex = strconv.Itoa(tab.Number)
+	}
+
+	for _, block := range tab.Blocks {
+		if block.Browser != "" || !block.Live || block.Exited != nil {
+			continue
+		}
+
+		bid := block.ID.String()
+		if bid == "" {
+			continue
+		}
+
+		detail := paneDetails[bid]
+		cwd := cmp.Or(block.CWD, detail.CWD)
+		title := cmp.Or(block.Title, detail.Title)
+		program := cmp.Or(block.Program, detail.Program)
+
+		panes = append(panes, mux.Pane{
+			Location: registry.Location{
+				Kind:            registry.MultiplexerTern,
+				ServerID:        serverID,
+				SessionID:       sessionID,
+				SessionName:     sessionName,
+				WorkspaceID:     "",
+				WorkspaceName:   "",
+				TabID:           tid,
+				TabIndex:        tabIndex,
+				TabName:         tabName,
+				WindowID:        "",
+				WindowIndex:     "",
+				WindowName:      "",
+				PaneID:          bid,
+				PaneIndex:       "",
+				PaneCurrentPath: cwd,
+				PanePID:         0,
+				PaneTTY:         "",
+				ClientTTY:       "",
+			},
+			Command: program,
+			CWD:     cwd,
+			Title:   title,
+		})
+	}
+
+	return panes
 }
 
 func populateProcesses(ctx context.Context, run CommandRunner, panes []mux.Pane) {
@@ -335,6 +400,7 @@ func populateProcesses(ctx context.Context, run CommandRunner, panes []mux.Pane)
 		for i := range panes {
 			lookupPaneProcess(ctx, run, &panes[i])
 		}
+
 		return
 	}
 
@@ -342,26 +408,32 @@ func populateProcesses(ctx context.Context, run CommandRunner, panes []mux.Pane)
 	for i := range panes {
 		jobs <- i
 	}
+
 	close(jobs)
 
 	var wg sync.WaitGroup
 	wg.Add(workers)
+
 	for range workers {
 		go func() {
 			defer wg.Done()
+
 			for idx := range jobs {
 				if ctx.Err() != nil {
 					return
 				}
+
 				lookupPaneProcess(ctx, run, &panes[idx])
 			}
 		}()
 	}
+
 	wg.Wait()
 }
 
 func lookupPaneProcess(ctx context.Context, run CommandRunner, pane *mux.Pane) {
 	selector := targetSelector(pane.Location.SessionID, pane.Location.PaneID)
+
 	procRaw, procErr := run(ctx, nil, "process", selector, "--json")
 	if procErr != nil {
 		return
@@ -369,6 +441,7 @@ func lookupPaneProcess(ctx context.Context, run CommandRunner, pane *mux.Pane) {
 
 	if refs, pid, fgCWD := decodeProcess(procRaw); len(refs) > 0 {
 		pane.Processes = refs
+
 		pane.Location.PanePID = pid
 		if fgCWD != "" {
 			pane.CWD = fgCWD
@@ -396,13 +469,14 @@ func CapturePaneWithOptions(
 	if run == nil {
 		bin, ok := FindExecutable(opts.LookPath)
 		if !ok {
-			return mux.ScreenSnapshot{}, errors.New("tern executable not found")
+			return mux.ScreenSnapshot{}, errExecutableNotFound
 		}
 
 		run = commandRunner(bin)
 	}
 
 	target := targetSelector(pane.Location.SessionID, pane.Location.PaneID)
+
 	raw, err := run(ctx, nil, "capture", target, "--surfaces")
 	if err != nil {
 		return mux.ScreenSnapshot{}, fmt.Errorf("tern capture %s: %w", target, err)
@@ -422,8 +496,10 @@ func ExtractSurfaceText(raw string) string {
 	}
 
 	var envelope surfaceCapture
+
 	dec := json.NewDecoder(strings.NewReader(trimmed))
 	dec.UseNumber()
+
 	if err := dec.Decode(&envelope); err != nil || envelope.Text == nil {
 		return raw
 	}
@@ -453,8 +529,10 @@ func NormalizeKey(key string) string {
 
 func decodeInspect(raw string) (inspectPayload, error) {
 	var payload inspectPayload
+
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
+
 	if err := dec.Decode(&payload); err != nil {
 		return inspectPayload{}, fmt.Errorf("%w: %w", errInvalidInspectJSON, err)
 	}
@@ -468,13 +546,16 @@ func decodeInspect(raw string) (inspectPayload, error) {
 
 func decodeProcess(raw string) ([]mux.ProcessRef, int, string) {
 	var payload processPayload
+
 	dec := json.NewDecoder(strings.NewReader(raw))
 	dec.UseNumber()
+
 	if err := dec.Decode(&payload); err != nil {
 		return nil, 0, ""
 	}
 
 	var refs []mux.ProcessRef
+
 	fgCWD := ""
 
 	if payload.Foreground.PID > 0 {
@@ -526,6 +607,7 @@ func commandRunner(bin string) CommandRunner {
 		defer cancel()
 
 		cmd := exec.CommandContext(runCtx, bin, args...)
+
 		cmd.Stdin = nil
 		if len(env) > 0 {
 			cmd.Env = os.Environ()
@@ -535,6 +617,7 @@ func commandRunner(bin string) CommandRunner {
 		}
 
 		var stdout, stderr bytes.Buffer
+
 		cmd.Stdout = &stdout
 		cmd.Stderr = &stderr
 

@@ -245,7 +245,10 @@ func buildFilter(opts listOptions) (registry.Filter, error) {
 	if opts.multiplexerKind != "" {
 		kind := registry.MultiplexerKind(strings.ToLower(strings.TrimSpace(opts.multiplexerKind)))
 		switch kind {
-		case registry.MultiplexerTmux, registry.MultiplexerZellij, registry.MultiplexerHerdr, registry.MultiplexerTern:
+		case registry.MultiplexerTmux,
+			registry.MultiplexerZellij,
+			registry.MultiplexerHerdr,
+			registry.MultiplexerTern:
 			f.MultiplexerKind = kind
 		default:
 			return f, fmt.Errorf("%w: %q", errInvalidMultiplexerKind, opts.multiplexerKind)

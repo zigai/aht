@@ -351,7 +351,6 @@ func (m *Manager) loadConfigWithMetadata() (config.Config, *strata.Metadata, str
 func (m *Manager) readConfigWithMetadata() (config.Config, *strata.Metadata, string, error) {
 	cfg, meta, resolved, err := config.Load(config.Options{
 		Path:     m.config.ConfigPath,
-		Explicit: m.config.ConfigPath != "",
 		NoConfig: m.config.NoConfig,
 		Stdin:    m.config.ConfigStdin,
 	})

@@ -34,6 +34,7 @@ func TestLocationFromEnvAndSamePane(t *testing.T) {
 	}
 
 	different := other
+
 	different.PaneID = "8589934596"
 	if driver.SamePane(loc, different) {
 		t.Fatalf("expected SamePane to reject different pane IDs")
@@ -58,7 +59,15 @@ func TestListPanesPreserves64BitIDsAndProcesses(t *testing.T) {
       "name": "worker",
       "blocks": [
         {"id": 9007199254740993, "title": "codex", "cwd": "/work", "program": "codex", "live": true, "exited": null},
-        {"id": 8589934602, "title": "", "cwd": "/work", "program": "", "browser": "http://127.0.0.1:1420/", "live": false, "exited": null}
+        {
+          "id": 8589934602,
+          "title": "",
+          "cwd": "/work",
+          "program": "",
+          "browser": "http://127.0.0.1:1420/",
+          "live": false,
+          "exited": null
+        }
       ]
     }]
   }],
@@ -70,7 +79,11 @@ func TestListPanesPreserves64BitIDsAndProcesses(t *testing.T) {
 			if args[1] != "4/9007199254740993" {
 				t.Fatalf("unexpected process selector: %v", args)
 			}
-			return `{"pane":9007199254740993,"child":{"pid":100,"name":"pwsh.exe","argv":[],"cwd":null},"group":200,"foreground":{"pid":200,"name":"codex.exe","argv":["codex"],"cwd":"/work/sub"}}`, nil
+
+			return `{"pane":9007199254740993,` +
+				`"child":{"pid":100,"name":"pwsh.exe","argv":[],"cwd":null},` +
+				`"group":200,` +
+				`"foreground":{"pid":200,"name":"codex.exe","argv":["codex"],"cwd":"/work/sub"}}`, nil
 		default:
 			t.Fatalf("unexpected tern command: %v", args)
 			return "", nil
@@ -112,6 +125,7 @@ func TestCapturePaneExtractsSurfaceText(t *testing.T) {
 			if strings.Join(args, " ") != "capture 4/5 --surfaces" {
 				t.Fatalf("unexpected capture args: %v", args)
 			}
+
 			return `{"block":5,"text":"hello from surface\n"}`, nil
 		},
 	})
@@ -126,6 +140,7 @@ func TestCapturePaneExtractsSurfaceText(t *testing.T) {
 
 func TestSendKeysNormalizesSymbols(t *testing.T) {
 	var gotArgs []string
+
 	driver := tern.Driver{
 		ListOptions: tern.ListOptions{
 			Run: func(_ context.Context, _ map[string]string, args ...string) (string, error) {
