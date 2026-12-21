@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1068,5 +1069,78 @@ func TestMemoryStoreCommandSyncFailureKeepsEntry(t *testing.T) {
 
 	if got := nativeSessionIDs(sessions); !maps.Equal(got, want) {
 		t.Fatalf("file List = %v, want %v", got, want)
+	}
+}
+
+func TestObserveReturnsOnCancelWhileFileLockHeld(t *testing.T) {
+	t.Parallel()
+
+	store, err := OpenMemoryStore(filepath.Join(t.TempDir(), "state.json"), fixtureRules{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release := make(chan struct{})
+
+	var releaseOnce sync.Once
+
+	releaseHolder := func() { releaseOnce.Do(func() { close(release) }) }
+
+	defer func() {
+		releaseHolder()
+
+		_ = store.Close()
+	}()
+
+	entered := make(chan struct{})
+
+	var once atomic.Bool
+
+	store.setFilesLockedForTest(func() {
+		if once.CompareAndSwap(false, true) {
+			close(entered)
+			<-release
+		}
+	})
+
+	holderDone := make(chan error, 1)
+
+	go func() {
+		_, err := store.Observe(t.Context(), liveReport("holder"))
+		holderDone <- err
+	}()
+
+	<-entered
+
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+
+	waiterDone := make(chan error, 1)
+
+	go func() {
+		_, err := store.Observe(ctx, liveReport("waiter"))
+		waiterDone <- err
+	}()
+
+	select {
+	case err := <-waiterDone:
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("observe err = %v, want context.DeadlineExceeded", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("observe still blocked after context deadline")
+	}
+
+	flushCtx, flushCancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer flushCancel()
+
+	if err := store.Flush(flushCtx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("flush err = %v, want context.DeadlineExceeded", err)
+	}
+
+	releaseHolder()
+
+	if err := <-holderDone; err != nil {
+		t.Fatalf("holder observe err = %v", err)
 	}
 }

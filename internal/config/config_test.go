@@ -108,22 +108,31 @@ func isolateConfigEnv(t *testing.T) {
 func TestLoadMissingDefaultFile(t *testing.T) {
 	isolateConfigEnv(t)
 	tempDir := t.TempDir()
-	nonExistentPath := filepath.Join(tempDir, "does-not-exist.toml")
 	t.Setenv("XDG_CONFIG_DIRS", filepath.Join(tempDir, "system"))
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(tempDir, "user"))
-	t.Setenv(PathEnv, nonExistentPath)
 
 	cfg, resolved, err := load("")
 	if err != nil {
 		t.Fatalf("Load(\"\") with missing default file returned unexpected error: %v", err)
 	}
 
-	if resolved != nonExistentPath {
-		t.Fatalf("expected resolved path %q, got %q", nonExistentPath, resolved)
+	if want := DefaultPath(); resolved != want {
+		t.Fatalf("expected resolved path %q, got %q", want, resolved)
 	}
 
 	if cfg.UI.DefaultPresence != "all" || cfg.UI.Sort != "updated" {
 		t.Fatalf("expected default config with presence 'all' and sort 'updated', got %+v", cfg)
+	}
+}
+
+func TestLoadEnvMissingFile(t *testing.T) {
+	isolateConfigEnv(t)
+	nonExistentPath := filepath.Join(t.TempDir(), "does-not-exist.toml")
+	t.Setenv(PathEnv, nonExistentPath)
+
+	_, _, err := load("")
+	if !errors.Is(err, ErrConfigNotFound) {
+		t.Fatalf("Load(\"\") with missing %s error = %v, want ErrConfigNotFound", PathEnv, err)
 	}
 }
 
@@ -676,7 +685,7 @@ func TestLoadWithOptionsFilePrecedence(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg, meta, resolved, err := Load(Options{Path: explicitPath, Explicit: true})
+	cfg, meta, resolved, err := Load(Options{Path: explicitPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -732,7 +741,7 @@ func TestProjectFileRequiresExplicitPath(t *testing.T) {
 		)
 	}
 
-	cfg, meta, resolved, err := Load(Options{Path: path, Explicit: true})
+	cfg, meta, resolved, err := Load(Options{Path: path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -994,7 +1003,9 @@ func TestLoadPreservesFilesystemError(t *testing.T) {
 	t.Parallel()
 
 	if runtime.GOOS == "windows" {
-		t.Skip("Windows reports ERROR_PATH_NOT_FOUND instead of ENOTDIR for a file parent component")
+		t.Skip(
+			"Windows reports ERROR_PATH_NOT_FOUND instead of ENOTDIR for a file parent component",
+		)
 	}
 
 	path := filepath.Join(t.TempDir(), "file")
@@ -1095,7 +1106,7 @@ func TestWriteConfigReplacesWithoutMutatingExistingInode(t *testing.T) {
 }
 
 func load(path string) (Config, string, error) {
-	return loadConfig(Options{Path: path, Explicit: path != ""})
+	return loadConfig(Options{Path: path})
 }
 
 func TestConfigValuePreservesDefaultsTypesAndNormalizedKeys(t *testing.T) {

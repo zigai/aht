@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"path/filepath"
 	"strconv"
 	"time"
 
@@ -77,11 +76,10 @@ func (h *Harness) stopTracker() error {
 }
 
 func (h *Harness) trackerSocket() string {
-	if socket, ok := envValue(h.Env, broker.SocketPathEnv); ok {
-		return socket
-	}
-
-	return filepath.Clean(h.Store) + ".sock"
+	return broker.SocketPathWithEnv(h.Store, func(name string) string {
+		value, _ := envValue(h.Env, name)
+		return value
+	})
 }
 
 func waitForAddress(ctx context.Context, p *process, address string) error {

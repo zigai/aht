@@ -57,6 +57,7 @@ var (
 	errBatchTooLarge       = errors.New("observe_batch has too many observations")
 	errRequestTooLarge     = errors.New("broker request exceeds frame limit")
 	errPathNotSocket       = errors.New("broker path is not a socket")
+	errSocketPathTooLong   = errors.New("broker socket path exceeds platform limit")
 	errResponseTooLarge    = errors.New("broker response exceeds frame limit")
 )
 
@@ -67,6 +68,7 @@ type Server struct {
 	maxConnections   int
 	writeTimeout     time.Duration
 	ready            chan<- struct{}
+	readyOnce        sync.Once
 	onConnectionDone func()
 }
 
@@ -100,6 +102,7 @@ func New(opts Options) *Server {
 		maxConnections:   maxConnections,
 		writeTimeout:     wt,
 		ready:            opts.Ready,
+		readyOnce:        sync.Once{},
 		onConnectionDone: opts.OnConnectionDone,
 	}
 }
@@ -145,7 +148,7 @@ func (s *Server) serve(ctx context.Context, listener net.Listener) error {
 	}()
 
 	if s.ready != nil {
-		close(s.ready)
+		s.readyOnce.Do(func() { close(s.ready) })
 	}
 
 	semaphore := make(chan struct{}, s.maxConnections)

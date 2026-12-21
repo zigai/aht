@@ -61,3 +61,28 @@ func TestFormatVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestResolveBuildMetadata(t *testing.T) {
+	t.Parallel()
+
+	info := &debug.BuildInfo{
+		Main: debug.Module{Version: "v2.16.3"},
+		Settings: []debug.BuildSetting{
+			{Key: "vcs.revision", Value: "e5916a30a467"},
+			{Key: "vcs.time", Value: "2026-12-10T22:56:22Z"},
+			{Key: "vcs.modified", Value: "true"},
+		},
+	}
+
+	got := resolveBuildMetadata("dev", "none", "unknown", "", info)
+	if got.version != "v2.16.3" || got.commit != "e5916a3" || got.built != "2026-12-10T22:56:22Z" ||
+		got.modified != "true" {
+		t.Fatalf("resolveBuildMetadata(embedded) = %+v", got)
+	}
+
+	ldflags := resolveBuildMetadata("v2.17.0", "1234567", "2026-12-12T00:00:00Z", "false", info)
+	if ldflags.version != "v2.17.0" || ldflags.commit != "1234567" ||
+		ldflags.built != "2026-12-12T00:00:00Z" || ldflags.modified != "false" {
+		t.Fatalf("resolveBuildMetadata(ldflags) = %+v", ldflags)
+	}
+}

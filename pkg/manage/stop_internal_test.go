@@ -627,3 +627,215 @@ func TestStopTargetUsesProcessForPanesWithoutInterrupter(t *testing.T) {
 		t.Fatalf("herdr pane target = %#v, %t; want process interrupt", target, ok)
 	}
 }
+
+func TestStopSessionsSkipsSignalsAfterCancel(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	signaler := &recordingStopSignaler{
+		validate: func(registry.Session, stopTarget) (stopTargetValidation, error) {
+			cancel()
+			return stopTargetValidation{OK: true}, nil
+		},
+	}
+
+	procSession := liveSessionForStop("proc", registry.Harness("codex"))
+	procSession.Process = &registry.ProcessIdentity{PID: 101}
+
+	muxSession := liveSessionForStop("mux", registry.Harness("claude"))
+	muxSession.Location = registry.Location{
+		Kind:     registry.MultiplexerTmux,
+		ServerID: "-L:custom",
+		PaneID:   "%2",
+	}
+
+	result, err := StopSessions(
+		ctx,
+		[]registry.Session{procSession, muxSession},
+		StopOptions{signaler: signaler, PollInterval: time.Millisecond},
+	)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+
+	if len(signaler.pids) != 0 || len(signaler.panes) != 0 {
+		t.Fatalf("sent signals after cancel: pids=%v panes=%v", signaler.pids, signaler.panes)
+	}
+
+	if result.Stopped != 0 || result.Failed != 1 {
+		t.Fatalf("result = %+v, want 0 stopped and 1 failed", result)
+	}
+}
+
+func TestStopSessionsDoubleCtrlCForAgyAndClaude(t *testing.T) {
+	t.Parallel()
+
+	for _, harnessID := range []registry.Harness{"agy", "claude"} {
+		t.Run(string(harnessID)+"/double C-c exits tracked session", func(t *testing.T) {
+			t.Parallel()
+
+			signaler := &recordingStopSignaler{validation: stopTargetValidation{OK: true}}
+			signaler.alive = func(registry.Session) (bool, error) {
+				return len(signaler.keys) < 2, nil
+			}
+
+			session := liveSessionForStop(string(harnessID)+"-tracked", harnessID)
+			session.Location = registry.Location{
+				Kind:     registry.MultiplexerTmux,
+				ServerID: "/tmp/s",
+				PaneID:   "%10",
+			}
+			session.Process = &registry.ProcessIdentity{
+				PID:           701,
+				StartIdentity: "boot:701",
+				Foreground:    true,
+			}
+
+			result, err := StopSessions(t.Context(), []registry.Session{session}, StopOptions{
+				signaler:     signaler,
+				PollInterval: 5 * time.Millisecond,
+				Policy:       &StopPolicyOverride{ExitTimeout: 100 * time.Millisecond},
+			})
+			if err != nil || result.Stopped != 1 || result.Failed != 0 {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+
+			if len(signaler.keys) != 2 ||
+				!slices.Equal(signaler.keys[0].keys, []string{"C-c"}) ||
+				!slices.Equal(signaler.keys[1].keys, []string{"C-c"}) {
+				t.Fatalf("keys = %#v, want two C-c sends", signaler.keys)
+			}
+
+			if len(signaler.signals) != 0 {
+				t.Fatalf("unexpected fallback signals: %#v", signaler.signals)
+			}
+		})
+
+		t.Run(
+			string(harnessID)+"/untracked tmux pane still sends both C-c keys",
+			func(t *testing.T) {
+				t.Parallel()
+
+				signaler := &recordingStopSignaler{validation: stopTargetValidation{OK: true}}
+
+				session := liveSessionForStop(string(harnessID)+"-untracked", harnessID)
+				session.Location = registry.Location{
+					Kind:     registry.MultiplexerTmux,
+					ServerID: "/tmp/s",
+					PaneID:   "%11",
+				}
+
+				result, err := StopSessions(t.Context(), []registry.Session{session}, StopOptions{
+					signaler:     signaler,
+					PollInterval: 5 * time.Millisecond,
+					Policy:       &StopPolicyOverride{ExitTimeout: 100 * time.Millisecond},
+				})
+				if err != nil || result.Stopped != 1 || result.Failed != 0 {
+					t.Fatalf("result=%+v err=%v", result, err)
+				}
+
+				if len(signaler.keys) != 2 ||
+					!slices.Equal(signaler.keys[0].keys, []string{"C-c"}) ||
+					!slices.Equal(signaler.keys[1].keys, []string{"C-c"}) {
+					t.Fatalf("keys = %#v, want two C-c sends", signaler.keys)
+				}
+			},
+		)
+
+		t.Run(
+			string(harnessID)+"/fallback SIGTERM ignores already-exited race",
+			func(t *testing.T) {
+				t.Parallel()
+
+				signaler := &recordingStopSignaler{
+					validation: stopTargetValidation{OK: true},
+					alive:      func(registry.Session) (bool, error) { return true, nil },
+					sendErr:    nil,
+				}
+
+				// Simulate process exiting right after ProcessAlive returns true before SIGTERM lands.
+				signaler.sendErr = nil
+				fallbackSignaler := &processDoneFallbackSignaler{recordingStopSignaler: signaler}
+
+				session := liveSessionForStop(string(harnessID)+"-race", harnessID)
+				session.Location = registry.Location{
+					Kind:     registry.MultiplexerTmux,
+					ServerID: "/tmp/s",
+					PaneID:   "%12",
+				}
+				session.Process = &registry.ProcessIdentity{
+					PID:           702,
+					StartIdentity: "boot:702",
+					Foreground:    true,
+				}
+
+				result, err := StopSessions(t.Context(), []registry.Session{session}, StopOptions{
+					signaler:     fallbackSignaler,
+					PollInterval: 5 * time.Millisecond,
+					Policy:       &StopPolicyOverride{ExitTimeout: 25 * time.Millisecond},
+				})
+				if err != nil || result.Stopped != 1 || result.Failed != 0 {
+					t.Fatalf("result=%+v err=%v", result, err)
+				}
+
+				if len(signaler.keys) != 2 {
+					t.Fatalf("keys = %#v, want two C-c sends before fallback", signaler.keys)
+				}
+			},
+		)
+
+		t.Run(string(harnessID)+"/reports failure when session stays alive", func(t *testing.T) {
+			t.Parallel()
+
+			signaler := &recordingStopSignaler{
+				validation: stopTargetValidation{OK: true},
+				alive:      func(registry.Session) (bool, error) { return true, nil },
+			}
+
+			session := liveSessionForStop(string(harnessID)+"-stuck", harnessID)
+			session.Location = registry.Location{
+				Kind:     registry.MultiplexerTmux,
+				ServerID: "/tmp/s",
+				PaneID:   "%13",
+			}
+			session.Process = &registry.ProcessIdentity{
+				PID:           703,
+				StartIdentity: "boot:703",
+				Foreground:    true,
+			}
+
+			result, err := StopSessions(t.Context(), []registry.Session{session}, StopOptions{
+				signaler:     signaler,
+				PollInterval: 5 * time.Millisecond,
+				Policy:       &StopPolicyOverride{ExitTimeout: 25 * time.Millisecond},
+			})
+			if !errors.Is(err, ErrStopFailed) || result.Failed != 1 || result.Stopped != 0 {
+				t.Fatalf("result=%+v err=%v, want ErrStopFailed", result, err)
+			}
+
+			if len(signaler.keys) != 2 {
+				t.Fatalf("keys = %#v, want two C-c sends", signaler.keys)
+			}
+
+			if len(signaler.signals) != 1 || signaler.signals[0].sig != syscall.SIGTERM {
+				t.Fatalf("signals = %#v, want SIGTERM fallback", signaler.signals)
+			}
+
+			if len(result.Results) != 1 || result.Results[0].Status != "failed" ||
+				result.Results[0].Error != ErrProcessDidNotExit.Error() {
+				t.Fatalf("results = %+v", result.Results)
+			}
+		})
+	}
+}
+
+type processDoneFallbackSignaler struct {
+	*recordingStopSignaler
+}
+
+func (signaler *processDoneFallbackSignaler) SendProcessSignal(pid int, sig os.Signal) error {
+	signaler.pids = append(signaler.pids, pid)
+	signaler.signals = append(signaler.signals, recordedSignal{pid: pid, sig: sig})
+
+	return os.ErrProcessDone
+}

@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -429,4 +430,89 @@ func responseServer(t *testing.T, respond func(id string) broker.Response) *brok
 	}()
 
 	return broker.NewClient(socketPath)
+}
+
+func TestSocketPathShortensLongStorePath(t *testing.T) {
+	t.Setenv(broker.SocketPathEnv, "")
+
+	xdgDir := testdir.Short(t, "aht-xdg-")
+	t.Setenv("XDG_RUNTIME_DIR", xdgDir)
+
+	long := filepath.Join(t.TempDir(), strings.Repeat("a", 80), "state.json")
+	sock := broker.SocketPath(long)
+
+	if filepath.Dir(sock) != xdgDir {
+		t.Fatalf("SocketPath(%q) = %q, want directory %q", long, sock, xdgDir)
+	}
+
+	if len(sock) > broker.MaxSocketPathBytes {
+		t.Fatalf(
+			"SocketPath(%q) = %q (%d bytes), exceeds %d",
+			long,
+			sock,
+			len(sock),
+			broker.MaxSocketPathBytes,
+		)
+	}
+
+	if got := broker.SocketPath(long); got != sock {
+		t.Fatalf("SocketPath not deterministic: %q vs %q", got, sock)
+	}
+
+	other := filepath.Join(t.TempDir(), strings.Repeat("b", 80), "state.json")
+	if got := broker.SocketPath(other); got == sock {
+		t.Fatalf("distinct long store paths collided on %q", sock)
+	}
+
+	var lc net.ListenConfig
+
+	ln, err := lc.Listen(t.Context(), "unix", sock)
+	if err != nil {
+		t.Fatalf("Listen(%q): %v", sock, err)
+	}
+
+	t.Cleanup(func() {
+		_ = ln.Close()
+		_ = os.Remove(sock)
+	})
+
+	t.Run("unsafe or unavailable XDG_RUNTIME_DIR falls back to user-owned dir", func(t *testing.T) {
+		unsafeDir := testdir.Short(t, "aht-unsafe-")
+		if err := os.Chmod(unsafeDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+
+		linkDir := filepath.Join(t.TempDir(), "xdg-link")
+		if err := os.Symlink(xdgDir, linkDir); err != nil {
+			t.Fatal(err)
+		}
+
+		tooLongDir := "/" + strings.Repeat("r", broker.MaxSocketPathBytes)
+
+		for _, envVal := range []string{"", "relative/xdg", unsafeDir, linkDir, tooLongDir} {
+			t.Setenv("XDG_RUNTIME_DIR", envVal)
+
+			fallback := broker.SocketPath(long)
+			if len(fallback) > broker.MaxSocketPathBytes {
+				t.Fatalf(
+					"fallback SocketPath(%q) with XDG_RUNTIME_DIR=%q = %q (%d bytes), exceeds %d",
+					long,
+					envVal,
+					fallback,
+					len(fallback),
+					broker.MaxSocketPathBytes,
+				)
+			}
+
+			wantDir := fmt.Sprintf("aht-%d", os.Getuid())
+			if filepath.Base(filepath.Dir(fallback)) != wantDir {
+				t.Fatalf(
+					"fallback SocketPath with XDG_RUNTIME_DIR=%q = %q, want parent %q",
+					envVal,
+					fallback,
+					wantDir,
+				)
+			}
+		}
+	})
 }

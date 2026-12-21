@@ -10,6 +10,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -1068,5 +1069,175 @@ func TestServerBusyRejectionDoesNotBlockAccept(t *testing.T) {
 
 	if response.Error == nil || response.Error.Code != broker.CodeBusy {
 		t.Fatalf("response = %#v, want busy", response)
+	}
+}
+
+func TestConcurrentStaleSocketBindsOneBroker(t *testing.T) {
+	t.Parallel()
+
+	dir := testdir.Short(t, "aht-stale-")
+	path := filepath.Join(dir, "b.sock")
+
+	for iter := range 30 {
+		var lc net.ListenConfig
+
+		stale, err := lc.Listen(t.Context(), "unix", path)
+		if err != nil {
+			t.Fatalf("iter %d listen stale: %v", iter, err)
+		}
+
+		if unixListener, ok := stale.(*net.UnixListener); ok {
+			unixListener.SetUnlinkOnClose(false)
+		}
+
+		_ = stale.Close()
+
+		var wg sync.WaitGroup
+
+		errs := make([]error, 2)
+		listeners := make([]net.Listener, 2)
+
+		for idx := range 2 {
+			wg.Go(func() {
+				listeners[idx], _, errs[idx] = listenLocal(t.Context(), path)
+			})
+		}
+
+		wg.Wait()
+
+		winners := 0
+		alreadyRunning := 0
+
+		for idx := range 2 {
+			if listeners[idx] != nil {
+				_ = listeners[idx].Close()
+			}
+
+			switch {
+			case errs[idx] == nil:
+				winners++
+			case errors.Is(errs[idx], ErrAlreadyRunning):
+				alreadyRunning++
+			default:
+				t.Fatalf("iter %d starter %d unexpected error: %v", iter, idx, errs[idx])
+			}
+		}
+
+		_ = os.Remove(path)
+
+		if winners != 1 || alreadyRunning != 1 {
+			t.Fatalf(
+				"iter %d: winners=%d alreadyRunning=%d errs=%v",
+				iter,
+				winners,
+				alreadyRunning,
+				errs,
+			)
+		}
+	}
+}
+
+func TestServerServeTwiceDoesNotPanic(t *testing.T) {
+	t.Parallel()
+
+	path := shortStatePath(t)
+
+	store, err := registry.OpenMemoryStore(path, adapters.Rules{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Cleanup(func() { _ = store.Close() })
+
+	ready := make(chan struct{})
+	srv := New(Options{
+		Store:      store,
+		SocketPath: broker.SocketPath(path),
+		Ready:      ready,
+	})
+
+	for attempt := range 2 {
+		ctx, cancel := context.WithCancel(t.Context())
+		done := make(chan error, 1)
+
+		go func() { done <- srv.Serve(ctx) }()
+
+		if attempt == 0 {
+			select {
+			case <-ready:
+			case err := <-done:
+				t.Fatalf("attempt 0 exited before ready: %v", err)
+			case <-time.After(2 * time.Second):
+				t.Fatal("attempt 0 did not become ready")
+			}
+		} else {
+			client := broker.NewClient(broker.SocketPath(path))
+			deadline := time.Now().Add(2 * time.Second)
+
+			for {
+				if err := client.Ping(t.Context()); err == nil {
+					break
+				}
+
+				if time.Now().After(deadline) {
+					t.Fatal("attempt 1 broker did not become reachable")
+				}
+
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+
+		cancel()
+
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("Serve %d: %v", attempt, err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("Serve %d did not stop", attempt)
+		}
+	}
+}
+
+func TestListenLocalRejectsOversizedSocketPath(t *testing.T) {
+	t.Parallel()
+
+	oversized := "/" + strings.Repeat("a", broker.MaxSocketPathBytes+10) + ".sock"
+
+	_, _, err := listenLocal(t.Context(), oversized)
+	if !errors.Is(err, errSocketPathTooLong) {
+		t.Fatalf("listenLocal error = %v, want errSocketPathTooLong", err)
+	}
+
+	wantLimit := strconv.Itoa(broker.MaxSocketPathBytes + 1)
+	if !strings.Contains(err.Error(), wantLimit) ||
+		!strings.Contains(err.Error(), broker.SocketPathEnv) {
+		t.Fatalf(
+			"error %q should mention limit %s and %s",
+			err.Error(),
+			wantLimit,
+			broker.SocketPathEnv,
+		)
+	}
+}
+
+func TestListenLocalRejectsUnsafeUserSocketDir(t *testing.T) {
+	t.Parallel()
+
+	dir := testdir.Short(t, "aht-unsafe-")
+	userDir := filepath.Join(dir, fmt.Sprintf("aht-%d", os.Getuid()))
+
+	if err := os.MkdirAll(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.Chmod(userDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	_, _, err := listenLocal(t.Context(), filepath.Join(userDir, "b.sock"))
+	if !errors.Is(err, errUnsafeSocketDir) {
+		t.Fatalf("listenLocal error = %v, want errUnsafeSocketDir", err)
 	}
 }

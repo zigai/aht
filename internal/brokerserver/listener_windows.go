@@ -13,11 +13,24 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+
+	"github.com/zigai/aht/v2/pkg/broker"
 )
 
 const staleSocketProbeTimeout = 100 * time.Millisecond
 
 func listenLocal(ctx context.Context, path string) (net.Listener, os.FileInfo, error) {
+	if len(path) > broker.MaxSocketPathBytes {
+		return nil, nil, fmt.Errorf(
+			"%w: %d bytes exceeds %d-byte limit (%d-byte sockaddr_un); set %s to a shorter path",
+			errSocketPathTooLong,
+			len(path),
+			broker.MaxSocketPathBytes,
+			broker.MaxSocketPathBytes+1,
+			broker.SocketPathEnv,
+		)
+	}
+
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, nil, fmt.Errorf("creating broker directory: %w", err)
 	}

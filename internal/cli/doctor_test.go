@@ -333,8 +333,11 @@ func TestDoctorTextReportPipesCleanly(t *testing.T) {
 	path := prepareDoctorEnvironment(t)
 
 	home := filepath.Dir(path)
+	configPath := filepath.Join(home, "config.toml")
+	t.Setenv("AHT_CONFIG", configPath)
+
 	if err := os.WriteFile(
-		filepath.Join(home, "config.toml"),
+		configPath,
 		[]byte(
 			"[ui]\nsrot = \"updated\"\nmisspelled_key_with_a_long_name_that_would_wrap_on_a_narrow_terminal = true\n",
 		),
@@ -391,8 +394,11 @@ func TestDoctorTextReportPipesCleanly(t *testing.T) {
 
 func TestDoctorJSONHeaderNamesLocations(t *testing.T) {
 	path := prepareDoctorEnvironment(t)
+	configPath := filepath.Join(filepath.Dir(path), "config.toml")
+	t.Setenv("AHT_CONFIG", configPath)
+
 	if err := os.WriteFile(
-		filepath.Join(filepath.Dir(path), "config.toml"),
+		configPath,
 		[]byte("[ui]\nsort = \"updated\"\n"),
 		0o600,
 	); err != nil {
@@ -431,8 +437,11 @@ func TestDoctorJSONHeaderNamesLocations(t *testing.T) {
 
 func TestDoctorHeaderDistinguishesAbsentConfigAfterFailedLoad(t *testing.T) {
 	path := prepareDoctorEnvironment(t)
+	configPath := filepath.Join(filepath.Dir(path), "config.toml")
+	t.Setenv("AHT_CONFIG", configPath)
+
 	if err := os.WriteFile(
-		filepath.Join(filepath.Dir(path), "config.toml"),
+		configPath,
 		[]byte("not toml ["),
 		0o600,
 	); err != nil {
@@ -615,8 +624,11 @@ func TestDoctorFixExitsNonZeroWhenRepairFails(t *testing.T) {
 
 func TestEnvironmentErrorsPointToDoctor(t *testing.T) {
 	path := prepareDoctorEnvironment(t)
+	configPath := filepath.Join(filepath.Dir(path), "config.toml")
+	t.Setenv("AHT_CONFIG", configPath)
+
 	if err := os.WriteFile(
-		filepath.Join(filepath.Dir(path), "config.toml"),
+		configPath,
 		[]byte("[ui]\nsrot = \"updated\"\n"),
 		0o600,
 	); err != nil {
@@ -654,7 +666,7 @@ func prepareDoctorEnvironment(t *testing.T) string {
 		t.Setenv(key, filepath.Join(home, key))
 	}
 
-	t.Setenv("AHT_CONFIG", filepath.Join(home, "config.toml"))
+	t.Setenv("AHT_CONFIG", "")
 	t.Setenv(registry.StorePathEnv, "")
 
 	fakeBin := filepath.Join(home, "bin")

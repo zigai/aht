@@ -139,12 +139,28 @@ func StopSessions(
 	seen := make(map[string]bool, len(ordered))
 
 	for _, session := range ordered {
+		if ctx.Err() != nil {
+			break
+		}
+
 		entry := stopOneSession(ctx, session, opts, signaler, pollInterval, seen, &result)
 		result.Results = append(result.Results, entry)
 	}
 
+	return finalizeStopResult(ctx, result)
+}
+
+func finalizeStopResult(ctx context.Context, result StopResult) (StopResult, error) {
 	if result.Failed > 0 {
+		if err := ctx.Err(); err != nil {
+			return result, errors.Join(ErrStopFailed, fmt.Errorf("stop sessions: %w", err))
+		}
+
 		return result, ErrStopFailed
+	}
+
+	if err := ctx.Err(); err != nil {
+		return result, fmt.Errorf("stop sessions: %w", err)
 	}
 
 	return result, nil
@@ -244,6 +260,10 @@ func executeStop(
 	policy harness.StopPolicy,
 	pollInterval time.Duration,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("send stop signal: %w", err)
+	}
+
 	trackable := session.Process != nil && session.Process.Complete()
 
 	if target.Method == stopMethodProcess {
@@ -255,41 +275,72 @@ func executeStop(
 	}
 
 	for index, step := range policy.Steps {
-		if index > 0 && step.Delay > 0 {
-			exited, err := waitForProcessExit(
-				ctx,
-				signaler,
-				session,
-				step.Delay,
-				pollInterval,
-				trackable,
-			)
-			if err != nil {
-				return err
-			}
-
-			if exited {
-				return nil
-			}
-		}
-
-		keys := step.Keys
-		if len(keys) == 0 {
-			keys = []string{stopInterruptKeyToken}
-		}
-
-		if err := signaler.SendMultiplexerKeys(
+		exited, err := runMultiplexerStopStep(
 			ctx,
-			target.Kind,
-			target.ServerIdentity,
-			target.Target,
-			keys...,
-		); err != nil {
-			return fmt.Errorf("send %s stop keys: %w", target.Kind, err)
+			signaler,
+			session,
+			target,
+			step,
+			index > 0,
+			pollInterval,
+			trackable,
+		)
+		if err != nil {
+			return err
+		}
+
+		if exited {
+			return nil
 		}
 	}
 
 	return verifyStopExit(ctx, signaler, session, policy, pollInterval, trackable)
+}
+
+func runMultiplexerStopStep(
+	ctx context.Context,
+	signaler stopSignaler,
+	session registry.Session,
+	target stopTarget,
+	step harness.StopStep,
+	waitBeforeStep bool,
+	pollInterval time.Duration,
+	trackable bool,
+) (bool, error) {
+	if waitBeforeStep && step.Delay > 0 {
+		exited, err := waitForProcessExit(
+			ctx,
+			signaler,
+			session,
+			step.Delay,
+			pollInterval,
+			trackable,
+		)
+		if err != nil || exited {
+			return exited, err
+		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("send stop signal: %w", err)
+	}
+
+	keys := step.Keys
+	if len(keys) == 0 {
+		keys = []string{stopInterruptKeyToken}
+	}
+
+	if err := signaler.SendMultiplexerKeys(
+		ctx,
+		target.Kind,
+		target.ServerIdentity,
+		target.Target,
+		keys...,
+	); err != nil {
+		return false, fmt.Errorf("send %s stop keys: %w", target.Kind, err)
+	}
+
+	return false, nil
 }
 
 func verifyStopExit(
@@ -334,6 +385,10 @@ func signalFallbackStop(
 	exitTimeout time.Duration,
 	pollInterval time.Duration,
 ) error {
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("send stop signal: %w", err)
+	}
+
 	alive, err := signaler.ProcessAlive(ctx, session)
 	if err != nil {
 		return err
@@ -343,7 +398,15 @@ func signalFallbackStop(
 		return nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("send stop signal: %w", err)
+	}
+
 	if err := signaler.SendProcessSignal(session.Process.PID, syscall.SIGTERM); err != nil {
+		if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
+			return nil
+		}
+
 		return fmt.Errorf("send process terminate fallback: %w", err)
 	}
 
@@ -370,19 +433,11 @@ func waitForProcessExit(
 	trackable bool,
 ) (bool, error) {
 	if !trackable {
-		if timeout <= 0 {
-			return false, nil
-		}
+		return false, sleepBetweenStopSteps(ctx, timeout)
+	}
 
-		timer := time.NewTimer(timeout)
-		defer timer.Stop()
-
-		select {
-		case <-ctx.Done():
-			return false, fmt.Errorf("wait between stop steps: %w", ctx.Err())
-		case <-timer.C:
-			return false, nil
-		}
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("wait for process exit: %w", err)
 	}
 
 	alive, err := signaler.ProcessAlive(ctx, session)
@@ -398,6 +453,32 @@ func waitForProcessExit(
 		return false, nil
 	}
 
+	return pollProcessExit(ctx, signaler, session, timeout, pollInterval)
+}
+
+func sleepBetweenStopSteps(ctx context.Context, timeout time.Duration) error {
+	if timeout <= 0 {
+		return nil
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return fmt.Errorf("wait between stop steps: %w", ctx.Err())
+	case <-timer.C:
+		return nil
+	}
+}
+
+func pollProcessExit(
+	ctx context.Context,
+	signaler stopSignaler,
+	session registry.Session,
+	timeout time.Duration,
+	pollInterval time.Duration,
+) (bool, error) {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 

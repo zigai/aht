@@ -101,6 +101,10 @@ func (s *MemoryStore) lockCurrent(ctx context.Context) (func(), error) {
 
 func (s *MemoryStore) lockCurrentExclusive(ctx context.Context) error {
 	for {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("waiting for registry files: %w", err)
+		}
+
 		s.mu.Lock()
 		if s.owner == nil {
 			s.mu.Unlock()
@@ -112,12 +116,12 @@ func (s *MemoryStore) lockCurrentExclusive(ctx context.Context) error {
 			return nil
 		}
 
+		changed := s.currentFilesChanged()
 		// TryLock never waits, so trying it under s.mu keeps the lock order.
 		if s.filesMu.TryLock() {
 			break
 		}
 
-		changed := s.filesChanged
 		s.mu.Unlock()
 
 		select {
@@ -159,9 +163,23 @@ func (s *MemoryStore) drainLocked(ctx context.Context) error {
 }
 
 func (s *MemoryStore) lockFiles(ctx context.Context) (*storeLock, error) {
-	// The mutex lets this process's goroutines hand off without polling the
-	// flock. Both come before s.mu, which is never held across file syncs.
-	s.filesMu.Lock()
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, fmt.Errorf("waiting for registry files: %w", err)
+		}
+
+		changed := s.currentFilesChanged()
+		// Acquire filesMu before s.mu; lockCurrent may hold s.mu across Lstat.
+		if s.filesMu.TryLock() {
+			break
+		}
+
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("waiting for registry files: %w", ctx.Err())
+		case <-changed:
+		}
+	}
 
 	lock, err := openStoreLock(ctx, storeLockPath(s.path), nil)
 	if err != nil {
@@ -178,10 +196,7 @@ func (s *MemoryStore) lockFiles(ctx context.Context) (*storeLock, error) {
 
 func (s *MemoryStore) releaseFiles() {
 	s.filesMu.Unlock()
-
-	s.mu.Lock()
 	s.signalFilesLocked()
-	s.mu.Unlock()
 }
 
 func (s *MemoryStore) unlockFilesLocked(lock *storeLock, err error) error {
@@ -193,9 +208,19 @@ func (s *MemoryStore) unlockFilesLocked(lock *storeLock, err error) error {
 	return err
 }
 
+func (s *MemoryStore) currentFilesChanged() chan struct{} {
+	s.filesNotifyMu.Lock()
+	changed := s.filesChanged
+	s.filesNotifyMu.Unlock()
+
+	return changed
+}
+
 func (s *MemoryStore) signalFilesLocked() {
+	s.filesNotifyMu.Lock()
 	close(s.filesChanged)
 	s.filesChanged = make(chan struct{})
+	s.filesNotifyMu.Unlock()
 }
 
 func (s *MemoryStore) filesUnchangedLocked() bool {
@@ -235,10 +260,7 @@ func (s *MemoryStore) consumeJournalLocked(ctx context.Context) error {
 		return err
 	}
 
-	// A checkpoint ahead of memory replaces what this owner applied so far.
-	entries, position, err := s.unreadJournal(
-		baseline.JournalSequence != s.snapshot.JournalSequence,
-	)
+	entries, position, err := s.readAndValidateJournal(baseline)
 	if err != nil {
 		return err
 	}
@@ -287,6 +309,33 @@ func (s *MemoryStore) consumeJournalLocked(ctx context.Context) error {
 	return nil
 }
 
+func (s *MemoryStore) readAndValidateJournal(
+	baseline snapshot,
+) ([]decodedJournalEntry, journalPosition, error) {
+	// A checkpoint ahead of memory replaces what this owner applied so far.
+	whole := baseline.JournalSequence != s.snapshot.JournalSequence
+
+	entries, position, readFromOffset, err := s.unreadJournal(whole)
+	if err != nil {
+		return nil, journalPosition{}, err
+	}
+
+	if readFromOffset > 0 && len(entries) > 0 && entries[0].Sequence <= baseline.JournalSequence {
+		return nil, journalPosition{}, fmt.Errorf(
+			"%w: journal sequence %d appended after %d",
+			ErrCorruptStore,
+			entries[0].Sequence,
+			baseline.JournalSequence,
+		)
+	}
+
+	if err := validateJournalSequences(baseline.JournalSequence, entries); err != nil {
+		return nil, journalPosition{}, err
+	}
+
+	return entries, position, nil
+}
+
 // acceptSnapshotLocked installs candidate. Only consumer-visible changes
 // advance the public revision and schedule a snapshot write.
 func (s *MemoryStore) acceptSnapshotLocked(candidate snapshot, changes []Change) {
@@ -313,16 +362,18 @@ func (s *MemoryStore) acceptUnjournaledLocked(candidate snapshot, changes []Chan
 	}
 }
 
-func (s *MemoryStore) unreadJournal(whole bool) ([]decodedJournalEntry, journalPosition, error) {
+func (s *MemoryStore) unreadJournal(
+	whole bool,
+) ([]decodedJournalEntry, journalPosition, int64, error) {
 	path := journalPath(s.path)
 
 	info, err := registryFSFor(path).Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, journalPosition{info: nil, offset: 0}, nil
+		return nil, journalPosition{info: nil, offset: 0}, 0, nil
 	}
 
 	if err != nil {
-		return nil, journalPosition{}, fmt.Errorf("stating journal: %w", err)
+		return nil, journalPosition{}, 0, fmt.Errorf("stating journal: %w", err)
 	}
 
 	position := journalPosition{info: info, offset: s.journal.offset}
@@ -333,18 +384,20 @@ func (s *MemoryStore) unreadJournal(whole bool) ([]decodedJournalEntry, journalP
 	}
 
 	if info.Size() == position.offset {
-		return nil, position, nil
+		return nil, position, position.offset, nil
 	}
 
-	data, err := readJournalFrom(path, position.offset)
+	readOffset := position.offset
+
+	data, err := readJournalFrom(path, readOffset)
 	if err != nil {
-		return nil, journalPosition{}, err
+		return nil, journalPosition{}, 0, err
 	}
 
 	entries, length, err := decodeJournal(data)
 	position.offset += int64(length)
 
-	return entries, position, err
+	return entries, position, readOffset, err
 }
 
 func readJournalFrom(path string, offset int64) ([]byte, error) {

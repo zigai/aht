@@ -2,6 +2,7 @@ package registry_test
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -44,5 +45,28 @@ func TestProjectSubtreeAllowsDotPrefixedChild(t *testing.T) {
 
 	if registry.PathWithinOrEqual(filepath.Join(root, "..", "sibling"), root) {
 		t.Fatal("sibling accepted")
+	}
+}
+
+func TestCanonicalPathPreservesWhitespaceDirectories(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{" ", "\t"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Chdir(dir)
+
+	if registry.PathsEqual(" ", "\t") {
+		t.Fatal("distinct whitespace-only relative paths compared equal")
+	}
+
+	if got, want := registry.CanonicalPath(" "), filepath.Join(dir, " "); got != want {
+		t.Fatalf("CanonicalPath(%q) = %q, want %q", " ", got, want)
+	}
+
+	if !registry.PathWithinOrEqual(" ", " ") {
+		t.Fatal("PathWithinOrEqual(\" \", \" \") = false, want true")
 	}
 }

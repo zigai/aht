@@ -163,10 +163,12 @@ func (app *application) newRootCommand() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if showVersion {
 				if app.outputJSON {
+					meta := currentBuildMetadata()
+
 					return app.writeJSON(map[string]string{
-						"version": version,
-						"commit":  commit,
-						"built":   date,
+						"version": meta.version,
+						"commit":  meta.commit,
+						"built":   meta.built,
 					})
 				}
 

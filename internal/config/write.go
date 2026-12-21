@@ -22,7 +22,7 @@ func EditPath(path string) (string, error) {
 	if path != "" {
 		options = append(options, strata.WithPath(path))
 	} else if env := strings.TrimSpace(os.Getenv(PathEnv)); env != "" {
-		options = append(options, strata.WithOptionalPath(env))
+		options = append(options, strata.WithPath(env))
 	} else {
 		options = append(options, strata.WithAppName("aht"))
 	}

@@ -1535,6 +1535,7 @@ func dedupeSources(sources []Source) []Source {
 
 	seen := make(map[Source]struct{}, len(sources))
 	for _, source := range sources {
+		key := source
 		if source.Path != "" {
 			absolute, err := filepath.Abs(source.Path)
 			if err != nil {
@@ -1542,13 +1543,15 @@ func dedupeSources(sources []Source) []Source {
 			}
 
 			source.Path = absolute
+			key.Path = registry.CanonicalPath(absolute)
 		}
 
-		if _, ok := seen[source]; ok {
+		if _, ok := seen[key]; ok {
 			continue
 		}
 
-		seen[source] = struct{}{}
+		seen[key] = struct{}{}
+
 		unique = append(unique, source)
 	}
 

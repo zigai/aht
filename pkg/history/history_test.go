@@ -1268,6 +1268,32 @@ func TestDuplicateSourcesAreDeduplicated(t *testing.T) {
 	}
 }
 
+func TestSymlinkedAliasSourcesAreDeduplicated(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	writeHistory(t, root, "session.jsonl", treeHistory)
+
+	alias := filepath.Join(t.TempDir(), "linked")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	catalog := history.Catalog{
+		IndexPath: filepath.Join(t.TempDir(), "index.sqlite"),
+		Sources: []history.Source{
+			{Harness: registry.Harness("pi"), Path: root},
+			{Harness: registry.Harness("pi"), Path: alias},
+		},
+	}
+
+	result, err := catalog.Search(t.Context(), history.Query{Terms: []string{"refresh"}})
+	requireMatches(t, result, err, 1)
+
+	if len(result.Sources) != 1 || result.Sources[0].Status != "searched" {
+		t.Fatalf("symlinked alias coverage = %#v", result.Sources)
+	}
+}
+
 func TestSkippedSourcesReportIncompleteCoverage(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()

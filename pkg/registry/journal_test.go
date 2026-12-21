@@ -1,6 +1,8 @@
 package registry
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -706,4 +708,170 @@ func TestJournalReplayMatchesMemoryFoldForMixedAbsentAndNativeBatch(t *testing.T
 			)
 		}
 	}
+}
+
+func TestJournalRejectsDamagedSequences(t *testing.T) {
+	t.Parallel()
+
+	entry := func(seq uint64, id string) journalEntry {
+		return journalEntry{
+			Sequence:   seq,
+			ReceivedAt: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC),
+			Observations: []Observation{{
+				Harness:  harnessPrimary,
+				Subject:  ObservationIdentity{SessionID: id},
+				Evidence: &Report{Activity: new(ActivityIdle)},
+			}},
+		}
+	}
+
+	encode := func(t *testing.T, entries ...journalEntry) []byte {
+		t.Helper()
+
+		var data []byte
+
+		for _, e := range entries {
+			line, err := json.Marshal(e)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			data = append(data, line...)
+			data = append(data, '\n')
+		}
+
+		return data
+	}
+
+	tests := []struct {
+		name        string
+		snapshotSeq uint64
+		entries     []journalEntry
+	}{
+		{
+			name:        "out of order",
+			snapshotSeq: 0,
+			entries:     []journalEntry{entry(2, "second"), entry(1, "first")},
+		},
+		{
+			name:        "missing first entry",
+			snapshotSeq: 0,
+			entries:     []journalEntry{entry(2, "second")},
+		},
+		{
+			name:        "gap between entries",
+			snapshotSeq: 0,
+			entries:     []journalEntry{entry(1, "first"), entry(3, "third")},
+		},
+		{
+			name:        "duplicate entry",
+			snapshotSeq: 0,
+			entries:     []journalEntry{entry(1, "first"), entry(1, "dup")},
+		},
+		{
+			name:        "duplicate below snapshot sequence",
+			snapshotSeq: 2,
+			entries:     []journalEntry{entry(2, "a"), entry(2, "b")},
+		},
+		{
+			name:        "zero sequence",
+			snapshotSeq: 0,
+			entries:     []journalEntry{entry(0, "zero")},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := filepath.Join(t.TempDir(), "state.json")
+			snap := newSnapshot()
+			snap.JournalSequence = tc.snapshotSeq
+
+			if err := writeSnapshotAtomic(path, snap); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(journalPath(path), encode(t, tc.entries...), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			_, listErr := NewJournal(path, fixtureRules{}).List(context.Background(), Filter{})
+			if !errors.Is(listErr, ErrCorruptStore) {
+				t.Fatalf("Journal.List error = %v, want ErrCorruptStore", listErr)
+			}
+
+			memory, err := OpenMemoryStore(path, fixtureRules{})
+			if !errors.Is(err, ErrCorruptStore) {
+				if memory != nil {
+					_ = memory.Close()
+				}
+
+				t.Fatalf("OpenMemoryStore error = %v, want ErrCorruptStore", err)
+			}
+		})
+	}
+
+	t.Run("live memory store detects damaged journal", func(t *testing.T) {
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "state.json")
+
+		memory, err := OpenMemoryStore(path, fixtureRules{})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		t.Cleanup(func() { _ = memory.Close() })
+
+		if _, err := memory.Observe(t.Context(), Observation{
+			Harness:  harnessPrimary,
+			Subject:  ObservationIdentity{SessionID: "initial"},
+			Evidence: &Report{Activity: new(ActivityIdle)},
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := memory.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := os.WriteFile(
+			journalPath(path),
+			encode(t, entry(2, "second"), entry(1, "first")),
+			0o600,
+		); err != nil {
+			t.Fatal(err)
+		}
+
+		if _, err := memory.List(t.Context(), Filter{}); !errors.Is(err, ErrCorruptStore) {
+			t.Fatalf("MemoryStore.List error = %v, want ErrCorruptStore", err)
+		}
+	})
+
+	t.Run("reset entry skipping sequences remains valid", func(t *testing.T) {
+		t.Parallel()
+
+		path := filepath.Join(t.TempDir(), "state.json")
+		snap := newSnapshot()
+		snap.JournalSequence = 2
+
+		if err := writeSnapshotAtomic(path, snap); err != nil {
+			t.Fatal(err)
+		}
+
+		resetEntry := journalEntry{
+			Sequence:   5,
+			ReceivedAt: time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC),
+			Reset:      true,
+		}
+		if err := os.WriteFile(journalPath(path), encode(t, resetEntry), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		sessions, err := NewJournal(path, fixtureRules{}).List(context.Background(), Filter{})
+		if err != nil || len(sessions) != 0 {
+			t.Fatalf("List after reset = %v, %v; want empty, nil", sessions, err)
+		}
+	})
 }

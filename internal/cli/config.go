@@ -45,7 +45,6 @@ func (app *application) loadConfig() (config.Config, error) {
 
 	cfg, meta, resolved, err := config.Load(config.Options{
 		Path:     app.configPath,
-		Explicit: app.configPath != "",
 		NoConfig: app.noConfig,
 		Stdin:    app.stdin,
 	})

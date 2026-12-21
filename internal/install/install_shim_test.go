@@ -403,6 +403,28 @@ func TestInstallShimRejectsRelativeManagedShimTarget(t *testing.T) {
 	}
 }
 
+func TestInstallShimRejectsSymlinkedAliasManagedShimTarget(t *testing.T) {
+	realDir := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "alias")
+
+	if err := os.Symlink(realDir, alias); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv(registry.StateDirEnv, realDir)
+
+	_, err := Run(t.Context(), Options{
+		Harness:      registry.Harness("opencode"),
+		Binary:       defaultBinary,
+		TargetBinary: filepath.Join(alias, "shims", "opencode"),
+		DryRun:       true,
+		UseShim:      true,
+	})
+	if !errors.Is(err, errRecursiveShimTarget) {
+		t.Fatalf("expected errRecursiveShimTarget, got %v", err)
+	}
+}
+
 func writeExecutableTestFile(path string, data []byte) error {
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		return fmt.Errorf("writing executable test file: %w", err)

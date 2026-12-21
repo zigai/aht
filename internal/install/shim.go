@@ -235,8 +235,8 @@ func isExecutable(path string) bool {
 }
 
 func pathInDir(path string, dir string) bool {
-	path = canonicalPath(path)
-	dir = canonicalPath(dir)
+	path = registry.CanonicalPath(path)
+	dir = registry.CanonicalPath(dir)
 
 	relative, err := filepath.Rel(dir, path)
 	if err != nil {
@@ -248,24 +248,7 @@ func pathInDir(path string, dir string) bool {
 }
 
 func samePath(left string, right string) bool {
-	left = canonicalPath(left)
-	right = canonicalPath(right)
-
-	return left == right
-}
-
-func canonicalPath(path string) string {
-	absolute, err := filepath.Abs(path)
-	if err == nil {
-		path = absolute
-	}
-
-	evaluated, err := filepath.EvalSymlinks(path)
-	if err == nil {
-		path = evaluated
-	}
-
-	return filepath.Clean(path)
+	return registry.PathsEqual(left, right)
 }
 
 func shimScript(binary string, harnessID registry.Harness, target string, version int) string {

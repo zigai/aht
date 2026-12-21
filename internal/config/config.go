@@ -148,7 +148,6 @@ type DetectionConfig struct {
 //exhaustruct:optional
 type Options struct {
 	Path     string
-	Explicit bool
 	NoConfig bool
 	Stdin    io.Reader
 }
@@ -641,7 +640,7 @@ func Load(opts Options) (Config, *strata.Metadata, string, error) {
 
 	resolvedPath := resolveConfigPath(opts, targetPath, meta)
 	if err != nil {
-		return Config{}, nil, resolvedPath, classifyLoadError(err, opts, targetPath, resolvedPath)
+		return Config{}, nil, resolvedPath, classifyLoadError(err, targetPath, resolvedPath)
 	}
 
 	return cfg, meta, resolvedPath, nil
@@ -668,11 +667,7 @@ func strataLoadOptions(opts Options) ([]strata.Option, string) {
 		return strataOpts, ""
 	}
 
-	if opts.Explicit {
-		strataOpts = append(strataOpts, strata.WithPath(targetPath))
-	} else {
-		strataOpts = append(strataOpts, strata.WithOptionalPath(targetPath))
-	}
+	strataOpts = append(strataOpts, strata.WithPath(targetPath))
 
 	if targetPath == "-" && opts.Stdin != nil {
 		strataOpts = append(strataOpts, strata.WithStdin(opts.Stdin))
@@ -709,12 +704,12 @@ func resolveConfigPath(opts Options, targetPath string, meta *strata.Metadata) s
 	return resolvedPath
 }
 
-func classifyLoadError(err error, opts Options, targetPath string, resolvedPath string) error {
+func classifyLoadError(err error, targetPath string, resolvedPath string) error {
 	if errors.Is(err, strata.ErrFileTooLarge) {
 		return fmt.Errorf("%w: %s", ErrConfigFileTooLarge, resolvedPath)
 	}
 
-	if errors.Is(err, os.ErrNotExist) && opts.Explicit {
+	if errors.Is(err, os.ErrNotExist) && targetPath != "" {
 		return fmt.Errorf("%w %s: %w", ErrConfigNotFound, targetPath, err)
 	}
 

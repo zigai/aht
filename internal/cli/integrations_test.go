@@ -268,6 +268,8 @@ func TestSetupRejectsBrokenConfigBeforeInstalling(t *testing.T) {
 	store := prepareDoctorEnvironment(t)
 
 	path := filepath.Join(filepath.Dir(store), "config.toml")
+	t.Setenv("AHT_CONFIG", path)
+
 	if err := os.WriteFile(path, []byte("[broken"), 0o600); err != nil {
 		t.Fatal(err)
 	}

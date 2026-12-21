@@ -2,7 +2,10 @@ package broker
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"time"
@@ -59,6 +62,8 @@ const (
 
 // SocketPathEnv overrides the broker socket used by clients and integrations.
 const SocketPathEnv = "AHT_SOCKET"
+
+const shortSocketHexBytes = 8
 
 var (
 	ErrUnavailable = errors.New("aht broker unavailable")
@@ -135,7 +140,16 @@ type Error struct {
 
 // SocketPath returns the local socket for one registry snapshot path.
 func SocketPath(storePath string) string {
-	if override := os.Getenv(SocketPathEnv); override != "" {
+	return SocketPathWithEnv(storePath, os.Getenv)
+}
+
+// SocketPathWithEnv resolves the local socket path using getenv for environment overrides.
+func SocketPathWithEnv(storePath string, getenv func(string) string) string {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+
+	if override := getenv(SocketPathEnv); override != "" {
 		return override
 	}
 
@@ -143,7 +157,22 @@ func SocketPath(storePath string) string {
 		storePath = registry.DefaultStorePath()
 	}
 
-	return filepath.Clean(storePath) + ".sock"
+	cleaned := filepath.Clean(storePath)
+
+	candidate := cleaned + ".sock"
+	if len(candidate) <= MaxSocketPathBytes {
+		return candidate
+	}
+
+	canonical := cleaned
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		canonical = abs
+	}
+
+	sum := sha256.Sum256([]byte(canonical))
+	name := fmt.Sprintf("aht-%s.sock", hex.EncodeToString(sum[:shortSocketHexBytes]))
+
+	return filepath.Join(shortSocketDir(name, getenv), name)
 }
 
 func DefaultSocketPath() string {

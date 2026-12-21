@@ -28,7 +28,7 @@ func SessionCWD(session Session) string {
 
 // CanonicalPath returns an absolute, symlink-resolved, cleaned path for p.
 func CanonicalPath(p string) string {
-	if strings.TrimSpace(p) == "" {
+	if p == "" {
 		return ""
 	}
 

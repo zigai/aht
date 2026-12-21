@@ -526,7 +526,9 @@ func TestCLIConfigDoctorWithNoConfigFile(t *testing.T) {
 	t.Cleanup(func() {
 		_ = os.Chmod(readOnlyDir, 0o755)
 	})
-	t.Setenv(config.PathEnv, filepath.Join(readOnlyDir, "does-not-exist.toml"))
+	t.Setenv(config.PathEnv, "")
+	t.Setenv("XDG_CONFIG_HOME", readOnlyDir)
+	t.Setenv("XDG_CONFIG_DIRS", filepath.Join(tempDir, "system"))
 
 	var stdout bytes.Buffer
 
@@ -628,8 +630,12 @@ func TestProtocolCommandIsolationWithBrokenConfig(t *testing.T) {
 func TestCLIFirstRunDoesNotCreateConfig(t *testing.T) {
 	tempDir := t.TempDir()
 	storePath := filepath.Join(tempDir, "store.json")
-	targetConfigPath := filepath.Join(tempDir, "config", "config.toml")
-	t.Setenv(config.PathEnv, targetConfigPath)
+	xdgHome := filepath.Join(tempDir, "xdg")
+	targetConfigPath := filepath.Join(xdgHome, "aht", "config.toml")
+
+	t.Setenv(config.PathEnv, "")
+	t.Setenv("XDG_CONFIG_HOME", xdgHome)
+	t.Setenv("XDG_CONFIG_DIRS", filepath.Join(tempDir, "system"))
 
 	var stdout bytes.Buffer
 	if err := runTestCLI(
@@ -669,6 +675,29 @@ func TestCLIExplicitConfigNonCreation(t *testing.T) {
 
 	if _, err := os.Stat(nonExistentPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected explicit missing config to NOT be created, but stat returned: %v", err)
+	}
+}
+
+func TestCLIMissingEnvConfigFailsLikeFlag(t *testing.T) {
+	tempDir := t.TempDir()
+	nonExistentPath := filepath.Join(tempDir, "missing", "env-config.toml")
+	t.Setenv(config.PathEnv, nonExistentPath)
+
+	var stdout, stderr bytes.Buffer
+
+	code := executeCLI(
+		t.Context(),
+		[]string{"manage", "config", "get", "ui.sort"},
+		nil,
+		&stdout,
+		&stderr,
+	)
+	if code != exitCodeUsage {
+		t.Fatalf("exit code = %d, want %d; stderr=%s", code, exitCodeUsage, stderr.String())
+	}
+
+	if !strings.Contains(stderr.String(), "config file not found") {
+		t.Fatalf("stderr = %q, want config file not found", stderr.String())
 	}
 }
 

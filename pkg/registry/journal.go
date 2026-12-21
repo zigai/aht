@@ -282,6 +282,10 @@ func (r Reducer) foldJournal(
 	snap *snapshot,
 	entries []decodedJournalEntry,
 ) error {
+	if err := validateJournalSequences(snap.JournalSequence, entries); err != nil {
+		return err
+	}
+
 	for _, entry := range entries {
 		if entry.Sequence <= snap.JournalSequence {
 			continue
@@ -514,6 +518,10 @@ func (r Reducer) replayJournal(
 	previous snapshot,
 	entries []decodedJournalEntry,
 ) (snapshot, []error, error) {
+	if err := validateJournalSequences(previous.JournalSequence, entries); err != nil {
+		return snapshot{}, nil, err
+	}
+
 	candidate := cloneRegistrySnapshotForMutation(previous)
 
 	var rejected []error
@@ -705,4 +713,40 @@ func resetJournalPosition(path string, sequence uint64, cleared int) (uint64, in
 	}
 
 	return sequence, cleared, nil
+}
+
+func validateJournalSequences(snapshotSeq uint64, entries []decodedJournalEntry) error {
+	for index, entry := range entries {
+		if entry.Sequence == 0 {
+			return fmt.Errorf("%w: journal entry %d has zero sequence", ErrCorruptStore, index)
+		}
+
+		if index > 0 && entry.Sequence != entries[index-1].Sequence+1 {
+			return fmt.Errorf(
+				"%w: journal sequence %d after %d",
+				ErrCorruptStore,
+				entry.Sequence,
+				entries[index-1].Sequence,
+			)
+		}
+	}
+
+	for _, entry := range entries {
+		if entry.Sequence <= snapshotSeq {
+			continue
+		}
+
+		if entry.Sequence != snapshotSeq+1 && !entry.Reset {
+			return fmt.Errorf(
+				"%w: journal sequence %d skips expected %d",
+				ErrCorruptStore,
+				entry.Sequence,
+				snapshotSeq+1,
+			)
+		}
+
+		break
+	}
+
+	return nil
 }

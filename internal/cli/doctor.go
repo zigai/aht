@@ -244,12 +244,13 @@ func (app *application) newDoctorReport(
 ) doctorReport {
 	home := homeDir()
 	executable := defaultInstallBinary()
+	meta := currentBuildMetadata()
 
 	report := doctorReport{
-		Version: version,
+		Version: meta.version,
 		Build: doctorBuild{
-			Commit: commit,
-			Date:   date,
+			Commit: meta.commit,
+			Date:   meta.built,
 			Target: runtime.GOOS + "/" + runtime.GOARCH,
 		},
 		Install: doctorInstall{

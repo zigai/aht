@@ -64,6 +64,8 @@ type MemoryStore struct {
 	//exhaustruct:optional
 	filesMu sync.Mutex
 	//exhaustruct:optional
+	filesNotifyMu sync.Mutex
+	//exhaustruct:optional
 	filesDrained bool
 	filesChanged chan struct{}
 
@@ -183,7 +185,10 @@ func (s *MemoryStore) Close() error {
 	err := s.Flush(context.Background())
 
 	s.filesMu.Lock()
-	defer s.filesMu.Unlock()
+	defer func() {
+		s.filesMu.Unlock()
+		s.signalFilesLocked()
+	}()
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -192,8 +197,6 @@ func (s *MemoryStore) Close() error {
 		err = closeStoreLock(s.owner, err)
 		s.owner = nil
 	}
-
-	s.signalFilesLocked()
 
 	return err
 }

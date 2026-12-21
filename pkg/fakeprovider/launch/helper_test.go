@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/zigai/aht/v2/internal/testdir"
+	"github.com/zigai/aht/v2/pkg/broker"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
@@ -156,7 +157,12 @@ func runTracker(store string) int {
 		return 1
 	}
 
-	return reportHelperError(listen("unix", store+".sock"))
+	sock := broker.SocketPath(store)
+	if err := os.MkdirAll(filepath.Dir(sock), 0o700); err != nil {
+		return reportHelperError(err)
+	}
+
+	return reportHelperError(listen("unix", sock))
 }
 
 func listSessions() int {

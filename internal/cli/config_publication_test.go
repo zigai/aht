@@ -275,10 +275,13 @@ func TestCLIFirstRunResolvesLayersWithoutWritingConfig(t *testing.T) {
 func configureFirstRunTest(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
-	configPath := filepath.Join(dir, "config", "config.toml")
-	t.Setenv(config.PathEnv, configPath)
+	xdgConfig := filepath.Join(dir, ".config")
+	configPath := filepath.Join(xdgConfig, "aht", "config.toml")
+
+	t.Setenv(config.PathEnv, "")
 	t.Setenv("HOME", dir)
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, ".config"))
+	t.Setenv("XDG_CONFIG_HOME", xdgConfig)
+	t.Setenv("XDG_CONFIG_DIRS", filepath.Join(dir, "system"))
 	t.Setenv("CODEX_HOME", filepath.Join(dir, ".codex"))
 
 	return configPath, filepath.Join(dir, "store.json")
