@@ -206,7 +206,14 @@ func validateArtifactInventory(t *testing.T, manifest releaseManifest) {
 		t,
 		"archive targets",
 		inventory.archives,
-		setOf("darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64"),
+		setOf(
+			"darwin/amd64",
+			"darwin/arm64",
+			"linux/amd64",
+			"linux/arm64",
+			"windows/amd64",
+			"windows/arm64",
+		),
 	)
 	requireExactSet(
 		t,
@@ -231,8 +238,18 @@ func (inventory *releaseInventory) add(t *testing.T, artifact releaseArtifact) {
 
 	switch artifact.Type {
 	case "Archive":
-		if artifact.Extra.Format != "tar.gz" {
-			t.Fatalf("archive %q uses format %q, want tar.gz", artifact.Name, artifact.Extra.Format)
+		format := "tar.gz"
+		if artifact.GOOS == "windows" {
+			format = "zip"
+		}
+
+		if artifact.Extra.Format != format {
+			t.Fatalf(
+				"archive %q uses format %q, want %s",
+				artifact.Name,
+				artifact.Extra.Format,
+				format,
+			)
 		}
 
 		addUniqueTarget(t, inventory.archives, artifact.GOOS+"/"+artifact.GOARCH, "archive")
