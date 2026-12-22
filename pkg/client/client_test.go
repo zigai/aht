@@ -216,7 +216,8 @@ func shortStatePath(t *testing.T) string {
 func TestClientSummaryModesParity(t *testing.T) {
 	t.Parallel()
 
-	ctx, cancel := context.WithCancel(t.Context())
+	// A caller deadline replaces the broker dial timeout, which a loaded race run can exceed.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
 	storePath := shortStatePath(t)

@@ -62,7 +62,12 @@ func TestCanonicalPathPreservesWhitespaceDirectories(t *testing.T) {
 		t.Fatal("distinct whitespace-only relative paths compared equal")
 	}
 
-	if got, want := registry.CanonicalPath(" "), filepath.Join(dir, " "); got != want {
+	resolvedDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got, want := registry.CanonicalPath(" "), filepath.Join(resolvedDir, " "); got != want {
 		t.Fatalf("CanonicalPath(%q) = %q, want %q", " ", got, want)
 	}
 
