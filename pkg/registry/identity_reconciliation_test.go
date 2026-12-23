@@ -433,6 +433,35 @@ func TestMultiplexerObservationRetiresDifferentHarnessWithoutProcessIdentity(t *
 			},
 			replace: false,
 		},
+		{
+			name: "tern same server and pane",
+			prior: registry.Location{
+				Kind:     registry.MultiplexerTern,
+				PaneID:   "8589934595",
+				ServerID: "/run/user/1000/tern/daemon.sock",
+			},
+			next: registry.Location{
+				Kind:        registry.MultiplexerTern,
+				PaneID:      "8589934595",
+				ServerID:    "/run/user/1000/tern/../tern/daemon.sock",
+				WorkspaceID: "2",
+			},
+			replace: true,
+		},
+		{
+			name: "tern different server",
+			prior: registry.Location{
+				Kind:     registry.MultiplexerTern,
+				PaneID:   "8589934595",
+				ServerID: "/run/user/1000/tern/a.sock",
+			},
+			next: registry.Location{
+				Kind:     registry.MultiplexerTern,
+				PaneID:   "8589934595",
+				ServerID: "/run/user/1000/tern/b.sock",
+			},
+			replace: false,
+		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {

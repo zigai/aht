@@ -2,6 +2,7 @@ package tern_test
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -11,16 +12,19 @@ import (
 )
 
 func TestLocationFromEnvAndSamePane(t *testing.T) {
+	t.Parallel()
+
 	driver := tern.NewDriver()
 	env := map[string]string{
 		"TERM_PROGRAM":     "tern",
 		"TERN_PANE":        "8589934595",
 		"TERN_PANE_SOCKET": `\\.\pipe\tern-user`,
+		"TERN_WINDOW_KEY":  "2",
 	}
 
 	loc := driver.LocationFromEnv(func(k string) string { return env[k] })
 	if loc.Kind != registry.MultiplexerTern || loc.PaneID != "8589934595" ||
-		loc.ServerID != `\\.\pipe\tern-user` {
+		loc.ServerID != `\\.\pipe\tern-user` || loc.WorkspaceID != "2" {
 		t.Fatalf("unexpected location: %+v", loc)
 	}
 
@@ -46,6 +50,8 @@ func TestLocationFromEnvAndSamePane(t *testing.T) {
 }
 
 func TestListPanesPreserves64BitIDsAndProcesses(t *testing.T) {
+	t.Parallel()
+
 	run := func(_ context.Context, _ map[string]string, args ...string) (string, error) {
 		switch args[0] {
 		case "inspect":
@@ -58,7 +64,8 @@ func TestListPanesPreserves64BitIDsAndProcesses(t *testing.T) {
       "number": 2,
       "name": "worker",
       "blocks": [
-        {"id": 9007199254740993, "title": "codex", "cwd": "/work", "program": "codex", "live": true, "exited": null},
+        {"id": 9007199254740993, "title": "codex", "cwd": "/work", "program": "codex", "live": true, "exited": false},
+        {"id": 9007199254740994, "title": "done", "cwd": "/work", "program": "codex", "live": true, "exited": 0},
         {
           "id": 8589934602,
           "title": "",
@@ -72,7 +79,7 @@ func TestListPanesPreserves64BitIDsAndProcesses(t *testing.T) {
     }]
   }],
   "panes": [
-    {"pane": 9007199254740993, "program": "codex", "cwd": "/work", "title": "codex", "working": true}
+    {"pane": 9007199254740993, "program": "codex", "cwd": "/work", "title": "codex"}
   ]
 }`, nil
 		case "process":
@@ -96,7 +103,7 @@ func TestListPanesPreserves64BitIDsAndProcesses(t *testing.T) {
 	}
 
 	if len(panes) != 1 {
-		t.Fatalf("expected 1 terminal pane (browser skipped), got %d", len(panes))
+		t.Fatalf("expected 1 terminal pane (exited and browser skipped), got %d", len(panes))
 	}
 
 	pane := panes[0]
@@ -110,57 +117,177 @@ func TestListPanesPreserves64BitIDsAndProcesses(t *testing.T) {
 	}
 }
 
-func TestCapturePaneExtractsSurfaceText(t *testing.T) {
+func TestListPanesMultiWindowAndCustomDaemonSocket(t *testing.T) {
+	t.Parallel()
+
+	var seenSockets []string
+
+	run := func(_ context.Context, env map[string]string, args ...string) (string, error) {
+		seenSockets = append(seenSockets, env["TERN_DAEMON_SOCKET"])
+
+		switch args[0] {
+		case "inspect":
+			if len(args) == 2 {
+				return `{
+					"sessions": [],
+					"clients": [
+						{"kind": "window", "window": ""},
+						{"kind": "window", "window": "2"},
+						{"kind": "cli", "window": ""}
+					]
+				}`, nil
+			}
+
+			win := args[2]
+			if win == "" {
+				return `{"sessions":[{"id":1,"name":"s1","tabs":[` +
+					`{"id":10,"number":1,"name":"t1","blocks":[` +
+					`{"id":100,"live":true,"exited":null}]}]}]}`, nil
+			}
+
+			return `{"sessions":[{"id":2,"name":"s2","tabs":[` +
+				`{"id":20,"number":1,"name":"t2","blocks":[` +
+				`{"id":200,"live":true,"exited":false}]}]}]}`, nil
+		case "process":
+			return `{"pane":` + args[1] +
+				`,"child":{"pid":500,"name":"zsh","argv":["zsh"],"cwd":"/tmp"}` +
+				`,"group":500` +
+				`,"foreground":{"pid":500,"name":"zsh","argv":["zsh"],"cwd":"/tmp"}}`, nil
+		default:
+			t.Fatalf("unexpected args: %v", args)
+			return "", nil
+		}
+	}
+
+	panes, err := tern.ListPanesWithOptions(t.Context(), tern.ListOptions{
+		Run:      run,
+		ServerID: "/custom/tern.sock",
+	})
+	if err != nil {
+		t.Fatalf("ListPanesWithOptions failed: %v", err)
+	}
+
+	if len(panes) != 2 {
+		t.Fatalf("expected 2 panes across 2 windows, got %d: %+v", len(panes), panes)
+	}
+
+	if panes[0].Location.WorkspaceID != "" || panes[1].Location.WorkspaceID != "2" {
+		t.Fatalf(
+			"unexpected window keys: %q, %q",
+			panes[0].Location.WorkspaceID,
+			panes[1].Location.WorkspaceID,
+		)
+	}
+
+	for _, s := range seenSockets {
+		if s != "/custom/tern.sock" {
+			t.Fatalf("expected TERN_DAEMON_SOCKET=/custom/tern.sock, got %q", s)
+		}
+	}
+}
+
+func TestCapturePaneUsesJSONAndBatchCaptures(t *testing.T) {
+	t.Parallel()
+
 	pane := mux.Pane{
 		Location: registry.Location{
-			Kind:      registry.MultiplexerTern,
-			SessionID: "4",
-			PaneID:    "5",
+			Kind:        registry.MultiplexerTern,
+			ServerID:    "/custom/tern.sock",
+			SessionID:   "4",
+			WorkspaceID: "2",
+			PaneID:      "5",
 		},
 		Title: "omp",
 	}
 
-	snapshot, err := tern.CapturePaneWithOptions(t.Context(), pane, tern.CaptureOptions{
-		Run: func(_ context.Context, _ map[string]string, args ...string) (string, error) {
-			if strings.Join(args, " ") != "capture 4/5 --surfaces" {
-				t.Fatalf("unexpected capture args: %v", args)
-			}
-
-			return `{"block":5,"text":"hello from surface\n"}`, nil
-		},
-	})
-	if err != nil {
-		t.Fatalf("CapturePaneWithOptions failed: %v", err)
-	}
-
-	if snapshot.Text != "hello from surface\n" || snapshot.Title != "omp" {
-		t.Fatalf("unexpected snapshot: %+v", snapshot)
-	}
-}
-
-func TestSendKeysNormalizesSymbols(t *testing.T) {
-	var gotArgs []string
-
 	driver := tern.Driver{
 		ListOptions: tern.ListOptions{
-			Run: func(_ context.Context, _ map[string]string, args ...string) (string, error) {
-				gotArgs = args
-				return "", nil
+			Run: func(_ context.Context, env map[string]string, args ...string) (string, error) {
+				if env["TERN_DAEMON_SOCKET"] != "/custom/tern.sock" {
+					t.Fatalf("expected socket env, got %v", env)
+				}
+
+				want := "capture 4/5 --window 2 --surfaces --json"
+				if strings.Join(args, " ") != want {
+					t.Fatalf("got %q, want %q", strings.Join(args, " "), want)
+				}
+
+				return `{"block":5,"text":"hello from surface\n"}`, nil
 			},
 		},
 	}
 
-	if err := driver.SendKeys(t.Context(), "", "4/5", "C-c", "Enter", "Esc"); err != nil {
+	captures := driver.CapturePanes(t.Context(), []mux.Pane{pane})
+	if len(captures) != 1 || captures[0].Err != nil {
+		t.Fatalf("unexpected batch captures: %+v", captures)
+	}
+
+	if captures[0].Snapshot.Text != "hello from surface\n" || captures[0].Snapshot.Title != "omp" {
+		t.Fatalf("unexpected snapshot: %+v", captures[0].Snapshot)
+	}
+
+	badDriver := tern.Driver{
+		ListOptions: tern.ListOptions{
+			Run: func(_ context.Context, _ map[string]string, _ ...string) (string, error) {
+				return `not json`, nil
+			},
+		},
+	}
+	if _, err := badDriver.CapturePane(t.Context(), pane); err == nil {
+		t.Fatal("expected error for invalid capture JSON")
+	}
+}
+
+func TestSendKeysRoutesDaemonEnvAndRetriesSecondaryWindow(t *testing.T) {
+	t.Parallel()
+
+	var (
+		calls  []string
+		gotEnv map[string]string
+	)
+
+	driver := tern.Driver{
+		ListOptions: tern.ListOptions{
+			ServerID: "/active.sock",
+			Run: func(_ context.Context, env map[string]string, args ...string) (string, error) {
+				gotEnv = env
+				joined := strings.Join(args, " ")
+
+				calls = append(calls, joined)
+				switch joined {
+				case "send 4/5 keys ctrl+c enter escape":
+					return "", errors.New("tern send: no block is called `4/5`")
+				case "inspect --json":
+					return `{"sessions":[],"clients":[` +
+						`{"kind":"window","window":""},{"kind":"window","window":"2"}]}`, nil
+				case "send 4/5 --window  keys ctrl+c enter escape":
+					return "", errors.New("tern send: no block is called `4/5`")
+				case "send 4/5 --window 2 keys ctrl+c enter escape":
+					return "", nil
+				default:
+					t.Fatalf("unexpected call: %s", joined)
+					return "", nil
+				}
+			},
+		},
+	}
+
+	if err := driver.SendKeys(
+		t.Context(),
+		"/other.sock",
+		"4/5",
+		"C-c",
+		"Enter",
+		"Esc",
+	); err != nil {
 		t.Fatalf("SendKeys failed: %v", err)
 	}
 
-	want := "send 4/5 keys ctrl+c enter escape"
-	if strings.Join(gotArgs, " ") != want {
-		t.Fatalf("got %q, want %q", strings.Join(gotArgs, " "), want)
+	if gotEnv["TERN_DAEMON_SOCKET"] != "/other.sock" {
+		t.Fatalf("expected TERN_DAEMON_SOCKET=/other.sock, got %v", gotEnv)
 	}
 
-	driver.ListOptions.ServerID = `\\.\pipe\tern-active`
-	if err := driver.SendKeys(t.Context(), `\\.\pipe\tern-other`, "4/5", "Enter"); err == nil {
-		t.Fatal("expected SendKeys to reject mismatched serverIdentity")
+	if len(calls) != 4 {
+		t.Fatalf("expected retry on secondary window, got calls: %v", calls)
 	}
 }

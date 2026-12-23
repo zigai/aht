@@ -146,7 +146,7 @@ func configureSessionFilterFlags(f *pflag.FlagSet, opts *listOptions) {
 		&opts.multiplexerKind,
 		"multiplexer",
 		"",
-		"filter by multiplexer `<kind>`: tmux, zellij, herdr",
+		"filter by multiplexer `<kind>`: tmux, zellij, herdr, tern",
 	)
 	f.StringVar(&opts.multiplexerServer, "server", "", "filter by multiplexer server `<id>`")
 	f.StringVar(&opts.multiplexerPane, "pane", "", "filter by multiplexer pane `<id>`")

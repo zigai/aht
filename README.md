@@ -10,7 +10,7 @@ find their terminal panes, and search past conversations.
 [![reference](https://img.shields.io/badge/reference-007d9c?logo=go&logoColor=white&labelColor=30363d)](https://pkg.go.dev/github.com/zigai/aht/v2/pkg/aht)
 [![license](https://img.shields.io/github/license/zigai/aht?label=license&labelColor=30363d)](LICENSE)
 
-- **Live tracking:** Follow session activity and locations across tmux, Zellij, and herdr.
+- **Live tracking:** Follow session activity and locations across tmux, Zellij, herdr, and Tern.
 - **Conversation search:** Find past conversations, including sessions created before AHT was installed.
 - **Go API and JSON output:** Build tools that query session state and subscribe to changes.
 
@@ -38,7 +38,7 @@ Supported harnesses: [`claude`](https://code.claude.com/docs/en/overview),
 go install github.com/zigai/aht/v2@latest
 ```
 
-Requires Linux or macOS, and Go 1.27.4 or newer.
+Requires Linux, macOS, or Windows, and Go 1.27.4 or newer.
 
 ## Quick start
 

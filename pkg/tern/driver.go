@@ -4,17 +4,17 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
+	"sync"
 
 	"github.com/zigai/aht/v2/pkg/mux"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
 var (
-	_ mux.Driver      = (*Driver)(nil)
-	_ mux.Interrupter = (*Driver)(nil)
-	_ mux.KeySender   = (*Driver)(nil)
+	_ mux.Driver        = (*Driver)(nil)
+	_ mux.Interrupter   = (*Driver)(nil)
+	_ mux.KeySender     = (*Driver)(nil)
+	_ mux.BatchCapturer = (*Driver)(nil)
 )
 
 // Driver integrates Stencil Tern with AHT's multiplexer abstraction.
@@ -53,17 +53,21 @@ func (d Driver) ListPanes(ctx context.Context, processes []mux.Process) ([]mux.P
 		return nil, nil
 	}
 
-	return ListPanesWithOptions(ctx, d.ListOptions)
+	opts := d.ListOptions
+	if opts.Processes == nil {
+		opts.Processes = processes
+	}
+
+	return ListPanesWithOptions(ctx, opts)
 }
 
 func hasTernProcess(processes []mux.Process) bool {
 	for _, process := range processes {
-		if strings.Contains(strings.ToLower(process.Name), "tern") {
+		if isTernBinary(process.Name) {
 			return true
 		}
 
-		if len(process.Args) > 0 &&
-			strings.Contains(strings.ToLower(filepath.Base(process.Args[0])), "tern") {
+		if len(process.Args) > 0 && isTernBinary(process.Args[0]) {
 			return true
 		}
 	}
@@ -78,6 +82,51 @@ func (d Driver) CapturePane(ctx context.Context, pane mux.Pane) (mux.ScreenSnaps
 	})
 }
 
+func (d Driver) CapturePanes(ctx context.Context, panes []mux.Pane) []mux.ScreenCapture {
+	captures := make([]mux.ScreenCapture, len(panes))
+	if len(panes) == 0 {
+		return captures
+	}
+
+	workers := min(maxConcurrentCaptures, len(panes))
+	if workers <= 1 {
+		for i, pane := range panes {
+			captures[i].Snapshot, captures[i].Err = d.CapturePane(ctx, pane)
+		}
+
+		return captures
+	}
+
+	jobs := make(chan int, len(panes))
+	for i := range panes {
+		jobs <- i
+	}
+
+	close(jobs)
+
+	var wg sync.WaitGroup
+	wg.Add(workers)
+
+	for range workers {
+		go func() {
+			defer wg.Done()
+
+			for idx := range jobs {
+				if ctx.Err() != nil {
+					captures[idx].Err = ctx.Err()
+					continue
+				}
+
+				captures[idx].Snapshot, captures[idx].Err = d.CapturePane(ctx, panes[idx])
+			}
+		}()
+	}
+
+	wg.Wait()
+
+	return captures
+}
+
 func (d Driver) Presence(
 	ctx context.Context,
 	location registry.Location,
@@ -86,7 +135,12 @@ func (d Driver) Presence(
 		return registry.PresenceUnknown, nil
 	}
 
-	panes, err := ListPanesWithOptions(ctx, d.ListOptions)
+	opts := d.ListOptions
+	if location.ServerID != "" {
+		opts.ServerID = location.ServerID
+	}
+
+	panes, err := ListPanesWithOptions(ctx, opts)
 	if err != nil {
 		return registry.PresenceUnknown, err
 	}
@@ -131,21 +185,6 @@ func (d Driver) SendKeys(
 		return nil
 	}
 
-	expectedServer := d.ListOptions.ServerID
-	if expectedServer == "" {
-		expectedServer = DefaultServerID(os.Getenv)
-	}
-
-	if serverIdentity != "" && !registry.PathsEqual(serverIdentity, expectedServer) {
-		return fmt.Errorf(
-			"tern send keys %s: %w (%s != %s)",
-			paneID,
-			errDaemonMismatch,
-			serverIdentity,
-			expectedServer,
-		)
-	}
-
 	run := d.ListOptions.Run
 	if run == nil {
 		bin, ok := FindExecutable(d.ListOptions.LookPath)
@@ -156,17 +195,51 @@ func (d Driver) SendKeys(
 		run = commandRunner(bin)
 	}
 
-	args := make([]string, 0, len(keys)+3)
-
-	args = append(args, "send", paneID, "keys")
-	for _, key := range keys {
-		args = append(args, NormalizeKey(key))
+	server := serverIdentity
+	if server == "" {
+		server = d.ListOptions.ServerID
 	}
 
-	_, err := run(ctx, nil, args...)
-	if err != nil {
+	env := envForServer(server)
+
+	normalized := make([]string, len(keys))
+	for i, key := range keys {
+		normalized[i] = NormalizeKey(key)
+	}
+
+	args := make([]string, 0, len(normalized)+3)
+	args = append(args, "send", paneID, "keys")
+	args = append(args, normalized...)
+
+	_, err := run(ctx, env, args...)
+	if err == nil {
+		return nil
+	}
+
+	if !isMissingBlockError(err) {
 		return fmt.Errorf("tern send keys %s: %w", paneID, err)
 	}
 
-	return nil
+	// The pane may live in a secondary Tern window; check other window keys.
+	inspectRaw, inspectErr := run(ctx, env, "inspect", "--json")
+	if inspectErr != nil {
+		return fmt.Errorf("tern send keys %s: %w", paneID, err)
+	}
+
+	payload, decErr := decodeInspect(inspectRaw)
+	if decErr != nil {
+		return fmt.Errorf("tern send keys %s: %w", paneID, err)
+	}
+
+	for _, windowKey := range distinctWindowKeys(payload.Clients) {
+		winArgs := make([]string, 0, len(normalized)+5)
+		winArgs = append(winArgs, "send", paneID, "--window", windowKey, "keys")
+		winArgs = append(winArgs, normalized...)
+
+		if _, retryErr := run(ctx, env, winArgs...); retryErr == nil {
+			return nil
+		}
+	}
+
+	return fmt.Errorf("tern send keys %s: %w", paneID, err)
 }

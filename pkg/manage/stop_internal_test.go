@@ -628,6 +628,25 @@ func TestStopTargetUsesProcessForPanesWithoutInterrupter(t *testing.T) {
 	}
 }
 
+func TestStopTargetUsesTernInterrupter(t *testing.T) {
+	t.Parallel()
+
+	session := registry.Session{
+		Harness: registry.Harness("codex"),
+		Location: registry.Location{
+			Kind:     registry.MultiplexerTern,
+			ServerID: "/run/user/1000/tern/daemon.sock",
+			PaneID:   "8589934595",
+		},
+		Process: &registry.ProcessIdentity{PID: 42, StartIdentity: "boot:42"},
+	}
+
+	target, ok := stopTargetForSession(session)
+	if !ok || target.Method != "tern-interrupt" || target.Kind != registry.MultiplexerTern {
+		t.Fatalf("tern pane target = %#v, %t; want tern-interrupt", target, ok)
+	}
+}
+
 func TestStopSessionsSkipsSignalsAfterCancel(t *testing.T) {
 	t.Parallel()
 

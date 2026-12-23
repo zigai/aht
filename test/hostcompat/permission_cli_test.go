@@ -257,6 +257,22 @@ func cliString(t *testing.T, data json.RawMessage) string {
 	return value
 }
 
+func cliOptionalString(t *testing.T, data json.RawMessage, key string) string {
+	t.Helper()
+
+	var object map[string]json.RawMessage
+	if err := json.Unmarshal(data, &object); err != nil {
+		t.Fatalf("decoding native %s: %v: %s", key, err, data)
+	}
+
+	value, ok := object[key]
+	if !ok {
+		return ""
+	}
+
+	return cliString(t, value)
+}
+
 func (wire *cliPermissionWire) call(
 	t *testing.T,
 	id int,
@@ -452,14 +468,33 @@ func runCodexPermission(t *testing.T, host *isolatedHost, env []string, allow bo
 
 	var waiting registry.Session
 
-	approved := false
+	approvalCount := 0
+
+	var itemID string
 
 	for {
 		message := wire.receive(t)
 		switch string(message["method"]) {
 		case `"item/commandExecution/requestApproval"`:
-			if approved || cliString(t, cliField(t, message["params"], "threadId")) != threadID {
+			params := message["params"]
+			if cliString(t, cliField(t, params, "threadId")) != threadID {
 				t.Fatal("unexpected Codex approval request")
+			}
+
+			approvalID := cliOptionalString(t, params, "approvalId")
+			if approvalCount > 0 {
+				// Codex asks again, under a distinct approval ID, before retrying a
+				// sandbox-denied command without sandbox restrictions.
+				if !allow || approvalCount > 1 ||
+					!strings.HasPrefix(approvalID, "sandbox-retry:") ||
+					cliString(t, cliField(t, params, "itemId")) != itemID {
+					t.Fatal("unexpected Codex approval request")
+				}
+			} else {
+				itemID = cliString(t, cliField(t, params, "itemId"))
+				if strings.HasPrefix(approvalID, "sandbox-retry:") {
+					t.Fatal("unexpected Codex approval request")
+				}
 			}
 
 			waiting = assertPermissionWaiting(t, host)
@@ -471,9 +506,9 @@ func runCodexPermission(t *testing.T, host *isolatedHost, env []string, allow bo
 				},
 			)
 
-			approved = true
+			approvalCount++
 		case `"turn/completed"`:
-			if !approved ||
+			if approvalCount == 0 ||
 				cliString(
 					t,
 					cliField(t, cliField(t, message["params"], "turn"), "status"),

@@ -28,15 +28,16 @@ const (
 	envWindowKey    = "TERN_WINDOW_KEY"
 	envDaemonSocket = "TERN_DAEMON_SOCKET"
 
-	commandTimeout    = 5 * time.Second
-	maxProcessLookups = 4
+	commandTimeout        = 5 * time.Second
+	maxProcessLookups     = 4
+	maxConcurrentCaptures = 4
 )
 
 var (
 	errPaneRequired       = errors.New("tern pane is required")
 	errInvalidInspectJSON = errors.New("invalid tern inspect output")
+	errInvalidCaptureJSON = errors.New("invalid tern capture output")
 	errExecutableNotFound = errors.New("tern executable not found")
-	errDaemonMismatch     = errors.New("tern daemon does not match active daemon")
 )
 
 // CommandRunner executes a tern CLI invocation and returns stdout.
@@ -46,9 +47,10 @@ type CommandRunner func(ctx context.Context, env map[string]string, args ...stri
 //
 //exhaustruct:optional
 type ListOptions struct {
-	Run      CommandRunner
-	LookPath func(string) (string, error)
-	ServerID string
+	Run       CommandRunner
+	LookPath  func(string) (string, error)
+	ServerID  string
+	Processes []mux.Process
 }
 
 // CaptureOptions configures pane screen capture.
@@ -60,8 +62,14 @@ type CaptureOptions struct {
 }
 
 type inspectPayload struct {
-	Sessions []sessionItem `json:"sessions"`
-	Panes    []inspectPane `json:"panes"`
+	Sessions []sessionItem   `json:"sessions"`
+	Panes    []inspectPane   `json:"panes"`
+	Clients  []inspectClient `json:"clients"`
+}
+
+type inspectClient struct {
+	Kind   string `json:"kind"`
+	Window string `json:"window"`
 }
 
 type sessionItem struct {
@@ -93,9 +101,6 @@ type inspectPane struct {
 	CWD     string      `json:"cwd"`
 	Title   string      `json:"title"`
 	Exited  any         `json:"exited"`
-	OMPFile *string     `json:"omp_session_file"`
-	QuietMS int64       `json:"quiet_ms"`
-	Working bool        `json:"working"`
 }
 
 type processPayload struct {
@@ -163,7 +168,10 @@ func wellKnownPaths() []string {
 	}
 
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		return []string{filepath.Join(home, ".local", "bin", "tern")}
+		return []string{
+			filepath.Join(home, ".local", "bin", "tern"),
+			filepath.Join(home, ".local", "opt", "tern", "tern"),
+		}
 	}
 
 	return nil
@@ -196,6 +204,19 @@ func DefaultServerID(env func(string) string) string {
 		return filepath.Join(runtimeDir, "tern", "daemon.sock")
 	}
 
+	if runtime.GOOS == "darwin" {
+		home := strings.TrimSpace(env("HOME"))
+		if home == "" {
+			if resolved, err := os.UserHomeDir(); err == nil {
+				home = resolved
+			}
+		}
+
+		if home != "" {
+			return filepath.Join(home, "Library", "Application Support", "Tern", "daemon.sock")
+		}
+	}
+
 	return "default"
 }
 
@@ -210,7 +231,7 @@ func locationFromEnv(env func(string) string) registry.Location {
 		ServerID:        DefaultServerID(env),
 		SessionID:       "",
 		SessionName:     "",
-		WorkspaceID:     "",
+		WorkspaceID:     strings.TrimSpace(env(envWindowKey)),
 		WorkspaceName:   "",
 		TabID:           "",
 		TabIndex:        "",
@@ -237,12 +258,89 @@ func isValidID(value string) bool {
 	return err == nil
 }
 
+func isBlockExited(exited any) bool {
+	switch v := exited.(type) {
+	case nil:
+		return false
+	case bool:
+		return v
+	default:
+		return true
+	}
+}
+
 func targetSelector(sessionID string, paneID string) string {
 	if sessionID != "" {
 		return sessionID + "/" + paneID
 	}
 
 	return paneID
+}
+
+func isTernBinary(name string) bool {
+	base := strings.ToLower(filepath.Base(name))
+	return base == "tern" || base == "tern.exe" || base == "tern.com"
+}
+
+func discoverServers(explicit string, processes []mux.Process) []string {
+	var servers []string
+
+	add := func(socket string) {
+		socket = strings.TrimSpace(socket)
+		if socket == "" {
+			return
+		}
+
+		for _, existing := range servers {
+			if registry.PathsEqual(existing, socket) {
+				return
+			}
+		}
+
+		servers = append(servers, socket)
+	}
+
+	if explicit != "" {
+		add(explicit)
+		return servers
+	}
+
+	add(DefaultServerID(os.Getenv))
+
+	for _, process := range processes {
+		if socket, ok := daemonSocketFromArgs(process.Args); ok {
+			add(socket)
+		}
+	}
+
+	return servers
+}
+
+func daemonSocketFromArgs(args []string) (string, bool) {
+	if len(args) < 3 || !isTernBinary(args[0]) || args[1] != "daemon" {
+		return "", false
+	}
+
+	for i := 2; i < len(args); i++ {
+		if args[i] == "--socket" && i+1 < len(args) {
+			return args[i+1], true
+		}
+
+		if val, ok := strings.CutPrefix(args[i], "--socket="); ok {
+			return val, true
+		}
+	}
+
+	return "", false
+}
+
+func envForServer(serverID string) map[string]string {
+	serverID = strings.TrimSpace(serverID)
+	if serverID == "" || serverID == "default" {
+		return nil
+	}
+
+	return map[string]string{envDaemonSocket: serverID}
 }
 
 // ListPanes enumerates live Tern terminal blocks.
@@ -262,14 +360,56 @@ func ListPanesWithOptions(ctx context.Context, opts ListOptions) ([]mux.Pane, er
 		run = commandRunner(bin)
 	}
 
-	raw, err := run(ctx, nil, "inspect", "--json")
+	servers := discoverServers(opts.ServerID, opts.Processes)
+	defaultServer := DefaultServerID(os.Getenv)
+
+	var (
+		allPanes []mux.Pane
+		listErrs []error
+	)
+
+	for _, serverID := range servers {
+		var env map[string]string
+		if opts.ServerID != "" || !registry.PathsEqual(serverID, defaultServer) {
+			env = envForServer(serverID)
+		}
+
+		panes, err := listServerPanes(ctx, run, env, serverID, opts.Run == nil)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
+
+			listErrs = append(listErrs, err)
+
+			continue
+		}
+
+		allPanes = append(allPanes, panes...)
+	}
+
+	if len(allPanes) == 0 && len(listErrs) > 0 {
+		return nil, errors.Join(listErrs...)
+	}
+
+	return allPanes, errors.Join(listErrs...)
+}
+
+func listServerPanes(
+	ctx context.Context,
+	run CommandRunner,
+	env map[string]string,
+	serverID string,
+	ignoreUnavailable bool,
+) ([]mux.Pane, error) {
+	raw, err := run(ctx, env, "inspect", "--json")
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
 
 		// When no Tern daemon is running, report no panes instead of failing discovery.
-		if opts.Run == nil {
+		if ignoreUnavailable {
 			return nil, nil
 		}
 
@@ -281,19 +421,90 @@ func ListPanesWithOptions(ctx context.Context, opts ListOptions) ([]mux.Pane, er
 		return nil, err
 	}
 
-	serverID := opts.ServerID
-	if serverID == "" {
-		serverID = DefaultServerID(os.Getenv)
+	windowKeys := distinctWindowKeys(payload.Clients)
+
+	var panes []mux.Pane
+
+	if len(windowKeys) <= 1 {
+		windowKey := ""
+		if len(windowKeys) == 1 {
+			windowKey = windowKeys[0]
+		}
+
+		panes = collectInspectPanes(payload, serverID, windowKey)
+	} else {
+		panes, err = listWindowPanes(ctx, run, env, serverID, windowKeys)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	panes := collectInspectPanes(payload, serverID)
-
-	populateProcesses(ctx, run, panes)
+	populateProcesses(ctx, run, env, panes)
 
 	return panes, nil
 }
 
-func collectInspectPanes(payload inspectPayload, serverID string) []mux.Pane {
+func listWindowPanes(
+	ctx context.Context,
+	run CommandRunner,
+	env map[string]string,
+	serverID string,
+	windowKeys []string,
+) ([]mux.Pane, error) {
+	var panes []mux.Pane
+
+	seen := make(map[string]struct{})
+
+	for _, windowKey := range windowKeys {
+		winRaw, winErr := run(ctx, env, "inspect", "--window", windowKey, "--json")
+		if winErr != nil {
+			if errors.Is(winErr, context.Canceled) || errors.Is(winErr, context.DeadlineExceeded) {
+				return nil, winErr
+			}
+
+			continue
+		}
+
+		winPayload, decErr := decodeInspect(winRaw)
+		if decErr != nil {
+			continue
+		}
+
+		for _, pane := range collectInspectPanes(winPayload, serverID, windowKey) {
+			if _, exists := seen[pane.Location.PaneID]; exists {
+				continue
+			}
+
+			seen[pane.Location.PaneID] = struct{}{}
+			panes = append(panes, pane)
+		}
+	}
+
+	return panes, nil
+}
+
+func distinctWindowKeys(clients []inspectClient) []string {
+	var keys []string
+
+	seen := make(map[string]struct{})
+
+	for _, client := range clients {
+		if client.Kind != "window" {
+			continue
+		}
+
+		if _, exists := seen[client.Window]; exists {
+			continue
+		}
+
+		seen[client.Window] = struct{}{}
+		keys = append(keys, client.Window)
+	}
+
+	return keys
+}
+
+func collectInspectPanes(payload inspectPayload, serverID string, windowKey string) []mux.Pane {
 	paneDetails := make(map[string]inspectPane, len(payload.Panes))
 	for _, p := range payload.Panes {
 		if id := p.Pane.String(); id != "" {
@@ -304,7 +515,7 @@ func collectInspectPanes(payload inspectPayload, serverID string) []mux.Pane {
 	var panes []mux.Pane
 
 	for _, session := range payload.Sessions {
-		panes = appendSessionPanes(panes, session, serverID, paneDetails)
+		panes = appendSessionPanes(panes, session, serverID, windowKey, paneDetails)
 	}
 
 	return panes
@@ -314,12 +525,13 @@ func appendSessionPanes(
 	panes []mux.Pane,
 	session sessionItem,
 	serverID string,
+	windowKey string,
 	paneDetails map[string]inspectPane,
 ) []mux.Pane {
 	sid := session.ID.String()
 
 	for _, tab := range session.Tabs {
-		panes = appendTabPanes(panes, sid, session.Name, tab, serverID, paneDetails)
+		panes = appendTabPanes(panes, sid, session.Name, tab, serverID, windowKey, paneDetails)
 	}
 
 	return panes
@@ -331,6 +543,7 @@ func appendTabPanes(
 	sessionName string,
 	tab tabItem,
 	serverID string,
+	windowKey string,
 	paneDetails map[string]inspectPane,
 ) []mux.Pane {
 	tid := tab.ID.String()
@@ -346,7 +559,7 @@ func appendTabPanes(
 	}
 
 	for _, block := range tab.Blocks {
-		if block.Browser != "" || !block.Live || block.Exited != nil {
+		if block.Browser != "" || !block.Live || isBlockExited(block.Exited) {
 			continue
 		}
 
@@ -366,7 +579,7 @@ func appendTabPanes(
 				ServerID:        serverID,
 				SessionID:       sessionID,
 				SessionName:     sessionName,
-				WorkspaceID:     "",
+				WorkspaceID:     windowKey,
 				WorkspaceName:   "",
 				TabID:           tid,
 				TabIndex:        tabIndex,
@@ -390,7 +603,12 @@ func appendTabPanes(
 	return panes
 }
 
-func populateProcesses(ctx context.Context, run CommandRunner, panes []mux.Pane) {
+func populateProcesses(
+	ctx context.Context,
+	run CommandRunner,
+	env map[string]string,
+	panes []mux.Pane,
+) {
 	if len(panes) == 0 {
 		return
 	}
@@ -398,7 +616,7 @@ func populateProcesses(ctx context.Context, run CommandRunner, panes []mux.Pane)
 	workers := min(maxProcessLookups, len(panes))
 	if workers <= 1 {
 		for i := range panes {
-			lookupPaneProcess(ctx, run, &panes[i])
+			lookupPaneProcess(ctx, run, env, &panes[i])
 		}
 
 		return
@@ -423,7 +641,7 @@ func populateProcesses(ctx context.Context, run CommandRunner, panes []mux.Pane)
 					return
 				}
 
-				lookupPaneProcess(ctx, run, &panes[idx])
+				lookupPaneProcess(ctx, run, env, &panes[idx])
 			}
 		}()
 	}
@@ -431,10 +649,22 @@ func populateProcesses(ctx context.Context, run CommandRunner, panes []mux.Pane)
 	wg.Wait()
 }
 
-func lookupPaneProcess(ctx context.Context, run CommandRunner, pane *mux.Pane) {
+func lookupPaneProcess(
+	ctx context.Context,
+	run CommandRunner,
+	env map[string]string,
+	pane *mux.Pane,
+) {
 	selector := targetSelector(pane.Location.SessionID, pane.Location.PaneID)
 
-	procRaw, procErr := run(ctx, nil, "process", selector, "--json")
+	args := []string{"process", selector}
+	if pane.Location.WorkspaceID != "" {
+		args = append(args, "--window", pane.Location.WorkspaceID)
+	}
+
+	args = append(args, "--json")
+
+	procRaw, procErr := run(ctx, env, args...)
 	if procErr != nil {
 		return
 	}
@@ -476,35 +706,47 @@ func CapturePaneWithOptions(
 	}
 
 	target := targetSelector(pane.Location.SessionID, pane.Location.PaneID)
+	env := envForServer(pane.Location.ServerID)
+	args := []string{
+		"capture",
+		target,
+		"--window",
+		pane.Location.WorkspaceID,
+		"--surfaces",
+		"--json",
+	}
 
-	raw, err := run(ctx, nil, "capture", target, "--surfaces")
+	raw, err := run(ctx, env, args...)
+	if err != nil {
+		return mux.ScreenSnapshot{}, fmt.Errorf("tern capture %s: %w", target, err)
+	}
+
+	text, err := decodeSurfaceCapture(raw)
 	if err != nil {
 		return mux.ScreenSnapshot{}, fmt.Errorf("tern capture %s: %w", target, err)
 	}
 
 	return mux.ScreenSnapshot{
-		Text:  ExtractSurfaceText(raw),
+		Text:  text,
 		Title: pane.Title,
 	}, nil
 }
 
-// ExtractSurfaceText unwraps Tern's `--surfaces` JSON envelope when present.
-func ExtractSurfaceText(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if !strings.HasPrefix(trimmed, "{") {
-		return raw
-	}
-
+func decodeSurfaceCapture(raw string) (string, error) {
 	var envelope surfaceCapture
 
-	dec := json.NewDecoder(strings.NewReader(trimmed))
+	dec := json.NewDecoder(strings.NewReader(strings.TrimSpace(raw)))
 	dec.UseNumber()
 
-	if err := dec.Decode(&envelope); err != nil || envelope.Text == nil {
-		return raw
+	if err := dec.Decode(&envelope); err != nil {
+		return "", fmt.Errorf("%w: %w", errInvalidCaptureJSON, err)
 	}
 
-	return *envelope.Text
+	if envelope.Text == nil {
+		return "", nil
+	}
+
+	return *envelope.Text, nil
 }
 
 // NormalizeKey maps common key names (e.g. tmux symbols) to Tern `send keys` chords.
@@ -601,19 +843,26 @@ func processCommand(item processItem) string {
 	return item.Name
 }
 
+func isMissingBlockError(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	lower := strings.ToLower(err.Error())
+
+	return strings.Contains(lower, "no block") || strings.Contains(lower, "not found")
+}
+
 func commandRunner(bin string) CommandRunner {
 	return func(ctx context.Context, env map[string]string, args ...string) (string, error) {
 		runCtx, cancel := context.WithTimeout(ctx, commandTimeout)
 		defer cancel()
 
 		cmd := exec.CommandContext(runCtx, bin, args...)
-
 		cmd.Stdin = nil
+
 		if len(env) > 0 {
-			cmd.Env = os.Environ()
-			for k, v := range env {
-				cmd.Env = append(cmd.Env, k+"="+v)
-			}
+			cmd.Env = mergeEnv(os.Environ(), env)
 		}
 
 		var stdout, stderr bytes.Buffer
@@ -632,4 +881,61 @@ func commandRunner(bin string) CommandRunner {
 
 		return stdout.String(), nil
 	}
+}
+
+func mergeEnv(base []string, overrides map[string]string) []string {
+	_, overridingSocket := overrides[envDaemonSocket]
+
+	out := make([]string, 0, len(base)+len(overrides))
+	for _, entry := range base {
+		k, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			out = append(out, entry)
+			continue
+		}
+
+		if overridingSocket && isTernScopeEnv(k) {
+			continue
+		}
+
+		if envMapHasKey(overrides, k) {
+			continue
+		}
+
+		out = append(out, entry)
+	}
+
+	for k, v := range overrides {
+		out = append(out, k+"="+v)
+	}
+
+	return out
+}
+
+func isTernScopeEnv(key string) bool {
+	for _, scoped := range []string{envPane, envPaneSocket, envWindowKey} {
+		if key == scoped || (runtime.GOOS == "windows" && strings.EqualFold(key, scoped)) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func envMapHasKey(values map[string]string, key string) bool {
+	if _, ok := values[key]; ok {
+		return true
+	}
+
+	if runtime.GOOS != "windows" {
+		return false
+	}
+
+	for k := range values {
+		if strings.EqualFold(k, key) {
+			return true
+		}
+	}
+
+	return false
 }

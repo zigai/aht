@@ -65,7 +65,7 @@ const (
 
 	doctorCoreCheckCount = 9
 	executableName       = "aht"
-	supportedPlatforms   = "aht runs on Linux and macOS"
+	supportedPlatforms   = "aht runs on Linux, macOS, and Windows"
 	issuesURL            = "https://github.com/zigai/aht/issues"
 )
 
@@ -647,9 +647,9 @@ func checkPlatform() DoctorCheck {
 	check := newDoctorCheck(doctorGroupObserver, "platform")
 
 	target := runtime.GOOS + "/" + runtime.GOARCH
-	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
 		check.Status, check.Message = DoctorStatusFail, target+" is not supported"
-		check.Fix = manualFix("Use Linux or macOS; " + supportedPlatforms)
+		check.Fix = manualFix("Use Linux, macOS, or Windows; " + supportedPlatforms)
 
 		return check
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"syscall"
@@ -649,7 +650,7 @@ func revalidatePaneForegroundProcess(
 		return validation, nil
 	}
 
-	if !proc.Foreground {
+	if runtime.GOOS != "windows" && !proc.Foreground {
 		return stopTargetValidation{OK: false, Reason: "process is not in foreground"}, nil
 	}
 
@@ -657,7 +658,7 @@ func revalidatePaneForegroundProcess(
 }
 
 func paneStopTargetValidation(session registry.Session, panes []mux.Pane) stopTargetValidation {
-	if session.Process != nil && !session.Process.Foreground {
+	if runtime.GOOS != "windows" && session.Process != nil && !session.Process.Foreground {
 		return stopTargetValidation{OK: false, Reason: "tracked process is not in foreground"}
 	}
 
@@ -715,7 +716,7 @@ func stopProcessValidation(
 }
 
 func paneTargetMatchesSession(a registry.Location, b registry.Location) bool {
-	if a.ServerID == "" || b.ServerID == "" || a.ServerID != b.ServerID {
+	if a.ServerID == "" || b.ServerID == "" || !registry.PathsEqual(a.ServerID, b.ServerID) {
 		return false
 	}
 

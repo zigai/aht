@@ -23,11 +23,14 @@ type fxHarness struct{ harness.BaseAdapter }
 func New() fxHarness {
 	return fxHarness{BaseAdapter: harness.NewBaseAdapter(harness.Definition{
 		Distribution: harness.Distribution{
-			Source:    harness.DistributionGitHub,
-			Repo:      "vercel-labs/fx",
-			Asset:     fxReleaseAsset(),
-			Directory: "fx",
-			Install:   distributionInstall,
+			Source: harness.DistributionGitHub,
+			Repo:   "vercel-labs/fx",
+			Asset:  fxReleaseAsset(),
+			// v0.0.21 removed the fx hook CLI from stable builds:
+			// https://github.com/vercel-labs/fx/releases/tag/v0.0.21
+			MaxVersion: "v0.0.20",
+			Directory:  "fx",
+			Install:    distributionInstall,
 		},
 		DetailCapabilities: registry.DetailCapabilities{
 			Native: registry.DetailSupport{Permission: true, Question: true, UsageLimit: false},

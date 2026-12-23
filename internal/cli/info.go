@@ -132,7 +132,7 @@ func (app *application) newInfoCommand() *cobra.Command {
 	command.Flags().StringVar(&options.paneID, "pane", "", "multiplexer pane `<id>`")
 	command.Flags().StringVar(&options.serverID, "server", "", "multiplexer server `<id>`")
 	command.Flags().
-		StringVar(&options.multiplexerKind, "multiplexer", "", "multiplexer `<kind>`: tmux, zellij, herdr")
+		StringVar(&options.multiplexerKind, "multiplexer", "", "multiplexer `<kind>`: tmux, zellij, herdr, tern")
 	command.Flags().
 		StringVar(&options.configDir, "config-dir", "", "detection manifest override `<dir>`")
 	command.Flags().
