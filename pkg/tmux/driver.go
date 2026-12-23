@@ -16,12 +16,13 @@ var (
 	_ mux.Driver               = (*Driver)(nil)
 	_ mux.Interrupter          = (*Driver)(nil)
 	_ mux.KeySender            = (*Driver)(nil)
+	_ mux.Submitter            = (*Driver)(nil)
 	_ mux.BatchCapturer        = (*Driver)(nil)
 	_ mux.ProgramStatusWatcher = (*Driver)(nil)
 )
 
-// Driver implements [mux.Driver], [mux.Interrupter], [mux.BatchCapturer], and
-// [mux.ProgramStatusWatcher] for tmux.
+// Driver implements [mux.Driver], [mux.Interrupter], [mux.KeySender],
+// [mux.Submitter], [mux.BatchCapturer], and [mux.ProgramStatusWatcher] for tmux.
 type Driver struct {
 	LookPath func(string) (string, error)
 }
@@ -153,6 +154,15 @@ func (d Driver) SendKeys(
 	keys ...string,
 ) error {
 	return SendKeys(ctx, serverIdentity, paneID, keys...)
+}
+
+func (d Driver) SubmitText(
+	ctx context.Context,
+	serverIdentity string,
+	paneID string,
+	text string,
+) error {
+	return SubmitText(ctx, serverIdentity, paneID, text)
 }
 
 func (d Driver) WatchProgramStatus(

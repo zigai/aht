@@ -165,19 +165,9 @@ func SendKeys(ctx context.Context, serverIdentity string, paneID string, keys ..
 		return nil
 	}
 
-	cfg, err := gotmuxConfigForIdentity(serverIdentity)
+	pane, err := resolvePaneHandle(serverIdentity, paneID)
 	if err != nil {
 		return err
-	}
-
-	server, err := gotmux.New(cfg)
-	if err != nil {
-		return fmt.Errorf("init tmux server: %w", err)
-	}
-
-	pane, err := server.PaneHandle(gotmux.PaneID(paneID))
-	if err != nil {
-		return fmt.Errorf("resolve tmux pane %s: %w", paneID, err)
 	}
 
 	tmuxKeys := make([]gotmux.Key, len(keys))
@@ -190,6 +180,46 @@ func SendKeys(ctx context.Context, serverIdentity string, paneID string, keys ..
 	}
 
 	return nil
+}
+
+func SubmitText(ctx context.Context, serverIdentity string, paneID string, text string) error {
+	if strings.TrimSpace(paneID) == "" {
+		return errMissingTmuxPaneID
+	}
+
+	if text == "" {
+		return SendKeys(ctx, serverIdentity, paneID, string(gotmux.KeyEnter))
+	}
+
+	pane, err := resolvePaneHandle(serverIdentity, paneID)
+	if err != nil {
+		return err
+	}
+
+	if err := pane.Submit(ctx, text); err != nil {
+		return fmt.Errorf("submit tmux text: %w", err)
+	}
+
+	return nil
+}
+
+func resolvePaneHandle(serverIdentity string, paneID string) (gotmux.Pane, error) {
+	cfg, err := gotmuxConfigForIdentity(serverIdentity)
+	if err != nil {
+		return gotmux.Pane{}, err
+	}
+
+	server, err := gotmux.New(cfg)
+	if err != nil {
+		return gotmux.Pane{}, fmt.Errorf("init tmux server: %w", err)
+	}
+
+	pane, err := server.PaneHandle(gotmux.PaneID(paneID))
+	if err != nil {
+		return gotmux.Pane{}, fmt.Errorf("resolve tmux pane %s: %w", paneID, err)
+	}
+
+	return pane, nil
 }
 
 func listPanesWithOptions(

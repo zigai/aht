@@ -70,6 +70,27 @@ func TestSendInterruptRejectsInvalidServerIdentity(t *testing.T) {
 	}
 }
 
+func TestSubmitTextValidation(t *testing.T) {
+	t.Parallel()
+
+	if err := SubmitText(context.Background(), "default", "", "continue"); !errors.Is(
+		err,
+		errMissingTmuxPaneID,
+	) {
+		t.Fatalf("SubmitText with empty pane ID error = %v, want errMissingTmuxPaneID", err)
+	}
+
+	if err := SubmitText(context.Background(), "-L:", "%1", "continue"); !errors.Is(
+		err,
+		errInvalidServerIdentity,
+	) {
+		t.Fatalf(
+			"SubmitText with invalid server identity error = %v, want errInvalidServerIdentity",
+			err,
+		)
+	}
+}
+
 func TestServerSpecFromArgs(t *testing.T) {
 	t.Parallel()
 

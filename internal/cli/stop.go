@@ -92,44 +92,55 @@ func (app *application) confirmStopAll(ctx context.Context, in io.Reader) (bool,
 	return app.confirmAction(ctx, in, "Stop all live sessions? [y/N]: ", "--yes")
 }
 
-func (app *application) writeManageStopAllResult(r manage.StopResult) error {
+type sessionActionRow struct {
+	id       string
+	harness  registry.Harness
+	presence registry.Presence
+	activity *registry.Activity
+	status   string
+	method   string
+	target   string
+	reason   string
+	errText  string
+}
+
+func (app *application) writeSessionActionTable(
+	items []sessionActionRow,
+	summaryLine string,
+) error {
 	const (
-		stopIDWidth       = 16
-		stopAgentWidth    = 12
-		stopPresenceWidth = 8
-		stopActivityWidth = 8
-		stopStatusWidth   = 10
-		stopMethodWidth   = 14
-		stopTargetWidth   = 12
-		stopDetailWidth   = 28
+		actionIDWidth       = 16
+		actionAgentWidth    = 12
+		actionPresenceWidth = 8
+		actionActivityWidth = 8
+		actionStatusWidth   = 12
+		actionMethodWidth   = 14
+		actionTargetWidth   = 12
+		actionDetailWidth   = 28
 	)
 
-	if app.outputJSON {
-		return app.writeJSON(r)
-	}
+	rows := make([][]string, 0, len(items))
 
-	rows := make([][]string, 0, len(r.Results))
+	idWidth, targetWidth := actionIDWidth, actionTargetWidth
+	for _, item := range items {
+		idWidth = max(idWidth, text.StringWidth(item.id))
+		targetWidth = max(targetWidth, text.StringWidth(item.target))
 
-	idWidth, targetWidth := stopIDWidth, stopTargetWidth
-	for _, result := range r.Results {
-		idWidth = max(idWidth, text.StringWidth(result.ID))
-		targetWidth = max(targetWidth, text.StringWidth(result.Target))
-
-		detail := result.Reason
-		if result.Error != "" {
-			detail = result.Error
+		detail := item.reason
+		if item.errText != "" {
+			detail = item.errText
 		}
 
 		rows = append(
 			rows,
 			[]string{
-				result.ID,
-				string(result.Harness),
-				string(result.Presence),
-				formatActivity(result.Activity),
-				result.Status,
-				result.Method,
-				result.Target,
+				item.id,
+				string(item.harness),
+				string(item.presence),
+				formatActivity(item.activity),
+				item.status,
+				item.method,
+				item.target,
 				detail,
 			},
 		)
@@ -138,13 +149,13 @@ func (app *application) writeManageStopAllResult(r manage.StopResult) error {
 	if err := app.writeWrappedHumanTable(
 		[]humanColumn{
 			{heading: "ID", width: idWidth, wrap: wrapHumanIdentifier},
-			{heading: "Agent", width: stopAgentWidth},
-			{heading: "Presence", width: stopPresenceWidth},
-			{heading: "Activity", width: stopActivityWidth},
-			{heading: "Status", width: stopStatusWidth},
-			{heading: "Method", width: stopMethodWidth},
+			{heading: "Agent", width: actionAgentWidth},
+			{heading: "Presence", width: actionPresenceWidth},
+			{heading: "Activity", width: actionActivityWidth},
+			{heading: "Status", width: actionStatusWidth},
+			{heading: "Method", width: actionMethodWidth},
 			{heading: "Target", width: targetWidth, wrap: wrapHumanIdentifier},
-			{heading: "Detail", width: stopDetailWidth},
+			{heading: "Detail", width: actionDetailWidth},
 		},
 		rows,
 	); err != nil {
@@ -160,13 +171,38 @@ func (app *application) writeManageStopAllResult(r manage.StopResult) error {
 		return err
 	}
 
-	return app.writef(
-		"Summary: stoppable=%d stopped=%d skipped=%d failed=%d\n",
+	return app.writeln(summaryLine)
+}
+
+func (app *application) writeManageStopAllResult(r manage.StopResult) error {
+	if app.outputJSON {
+		return app.writeJSON(r)
+	}
+
+	items := make([]sessionActionRow, 0, len(r.Results))
+	for _, result := range r.Results {
+		items = append(items, sessionActionRow{
+			id:       result.ID,
+			harness:  result.Harness,
+			presence: result.Presence,
+			activity: result.Activity,
+			status:   result.Status,
+			method:   result.Method,
+			target:   result.Target,
+			reason:   result.Reason,
+			errText:  result.Error,
+		})
+	}
+
+	summary := fmt.Sprintf(
+		"Summary: stoppable=%d stopped=%d skipped=%d failed=%d",
 		r.Stoppable,
 		r.Stopped,
 		r.Skipped,
 		r.Failed,
 	)
+
+	return app.writeSessionActionTable(items, summary)
 }
 
 func (app *application) newStopCommand() *cobra.Command {

@@ -212,6 +212,8 @@ func (app *application) newRootCommand() *cobra.Command {
 		app.newWaitCommand(),
 		app.newInfoCommand(),
 		app.newCurrentCommand(),
+		app.newPauseCommand(),
+		app.newResumeCommand(),
 		app.newStopCommand(),
 		app.newManageCommand(),
 		app.newHookCommand(),

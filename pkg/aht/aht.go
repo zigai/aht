@@ -86,6 +86,8 @@ const (
 	DoctorActionUpgrade            = manage.DoctorActionUpgrade
 	DoctorActionUpgradeIntegration = manage.DoctorActionUpgradeIntegration
 	DoctorActionInitConfig         = manage.DoctorActionInitConfig
+
+	DefaultResumeMessage = manage.DefaultResumeMessage
 )
 
 var (
@@ -166,6 +168,10 @@ var (
 
 	ErrStopFailed        = manage.ErrStopFailed
 	ErrProcessDidNotExit = manage.ErrProcessDidNotExit
+
+	ErrPauseFailed       = manage.ErrPauseFailed
+	ErrResumeFailed      = manage.ErrResumeFailed
+	ErrPauseStateCorrupt = manage.ErrPauseStateCorrupt
 )
 
 type (
@@ -293,6 +299,15 @@ type (
 	StopPolicyOverride = manage.StopPolicyOverride
 	StopResult         = manage.StopResult
 	StopSessionResult  = manage.StopSessionResult
+
+	PausedSession       = manage.PausedSession
+	PauseState          = manage.PauseState
+	PauseOptions        = manage.PauseOptions
+	PauseResult         = manage.PauseResult
+	PauseSessionResult  = manage.PauseSessionResult
+	ResumeOptions       = manage.ResumeOptions
+	ResumeResult        = manage.ResumeResult
+	ResumeSessionResult = manage.ResumeSessionResult
 )
 
 type (
@@ -387,4 +402,28 @@ func AllHarnessLocations(projectDir string) []HarnessLocation {
 
 func StopSessions(ctx context.Context, sessions []Session, opts StopOptions) (StopResult, error) {
 	return manage.StopSessions(ctx, sessions, opts)
+}
+
+func PauseStatePath(storePath string) string {
+	return manage.PauseStatePath(storePath)
+}
+
+func ReadPauseState(path string) (PauseState, error) {
+	return manage.ReadPauseState(path)
+}
+
+func PauseSessions(
+	ctx context.Context,
+	sessions []Session,
+	opts PauseOptions,
+) (PauseResult, error) {
+	return manage.PauseSessions(ctx, sessions, opts)
+}
+
+func ResumeSessions(
+	ctx context.Context,
+	sessions []Session,
+	opts ResumeOptions,
+) (ResumeResult, error) {
+	return manage.ResumeSessions(ctx, sessions, opts)
 }

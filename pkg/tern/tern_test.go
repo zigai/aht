@@ -291,3 +291,73 @@ func TestSendKeysRoutesDaemonEnvAndRetriesSecondaryWindow(t *testing.T) {
 		t.Fatalf("expected retry on secondary window, got calls: %v", calls)
 	}
 }
+
+func TestSubmitTextSendsTextThenEnter(t *testing.T) {
+	var calls []string
+
+	driver := tern.Driver{
+		ListOptions: tern.ListOptions{
+			Run: func(_ context.Context, _ map[string]string, args ...string) (string, error) {
+				calls = append(calls, strings.Join(args, " "))
+				return "", nil
+			},
+		},
+	}
+
+	if err := driver.SubmitText(t.Context(), "", "4/5", "continue"); err != nil {
+		t.Fatalf("SubmitText failed: %v", err)
+	}
+
+	if len(calls) != 2 || calls[0] != "send 4/5 text continue" ||
+		calls[1] != "send 4/5 keys enter" {
+		t.Fatalf("calls = %q, want text then enter", calls)
+	}
+
+	calls = nil
+
+	if err := driver.SubmitText(t.Context(), "", "4/5", ""); err != nil {
+		t.Fatalf("SubmitText empty failed: %v", err)
+	}
+
+	if len(calls) != 1 || calls[0] != "send 4/5 keys enter" {
+		t.Fatalf("empty text calls = %q, want enter only", calls)
+	}
+
+	if err := driver.SubmitText(t.Context(), "", "", "continue"); err == nil {
+		t.Fatal("expected SubmitText to reject empty pane ID")
+	}
+
+	var gotEnv map[string]string
+
+	calls = nil
+	driver.ListOptions.ServerID = `\\.\pipe\tern-active`
+	driver.ListOptions.Run = func(
+		_ context.Context,
+		env map[string]string,
+		args ...string,
+	) (string, error) {
+		gotEnv = env
+
+		calls = append(calls, strings.Join(args, " "))
+
+		return "", nil
+	}
+
+	if err := driver.SubmitText(
+		t.Context(),
+		`\\.\pipe\tern-other`,
+		"4/5",
+		"Continue.",
+	); err != nil {
+		t.Fatalf("SubmitText routed to other daemon failed: %v", err)
+	}
+
+	if gotEnv["TERN_DAEMON_SOCKET"] != `\\.\pipe\tern-other` {
+		t.Fatalf("expected TERN_DAEMON_SOCKET=\\\\.\\pipe\\tern-other, got %v", gotEnv)
+	}
+
+	if len(calls) != 2 || calls[0] != "send 4/5 text Continue." ||
+		calls[1] != "send 4/5 keys enter" {
+		t.Fatalf("routed calls = %q, want text then enter", calls)
+	}
+}

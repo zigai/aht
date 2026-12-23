@@ -14,6 +14,7 @@ var (
 	_ mux.Driver        = (*Driver)(nil)
 	_ mux.Interrupter   = (*Driver)(nil)
 	_ mux.KeySender     = (*Driver)(nil)
+	_ mux.Submitter     = (*Driver)(nil)
 	_ mux.BatchCapturer = (*Driver)(nil)
 )
 
@@ -185,6 +186,50 @@ func (d Driver) SendKeys(
 		return nil
 	}
 
+	normalized := make([]string, len(keys))
+	for i, key := range keys {
+		normalized[i] = NormalizeKey(key)
+	}
+
+	tail := make([]string, 0, len(normalized)+1)
+	tail = append(tail, "keys")
+	tail = append(tail, normalized...)
+
+	return d.runSend(ctx, serverIdentity, paneID, "send keys", tail)
+}
+
+func (d Driver) SubmitText(
+	ctx context.Context,
+	serverIdentity string,
+	paneID string,
+	text string,
+) error {
+	if paneID == "" {
+		return errPaneRequired
+	}
+
+	if text != "" {
+		if err := d.runSend(
+			ctx,
+			serverIdentity,
+			paneID,
+			"submit text",
+			[]string{"text", text},
+		); err != nil {
+			return err
+		}
+	}
+
+	return d.runSend(ctx, serverIdentity, paneID, "submit enter", []string{"keys", "enter"})
+}
+
+func (d Driver) runSend(
+	ctx context.Context,
+	serverIdentity string,
+	paneID string,
+	action string,
+	tail []string,
+) error {
 	run := d.ListOptions.Run
 	if run == nil {
 		bin, ok := FindExecutable(d.ListOptions.LookPath)
@@ -202,14 +247,9 @@ func (d Driver) SendKeys(
 
 	env := envForServer(server)
 
-	normalized := make([]string, len(keys))
-	for i, key := range keys {
-		normalized[i] = NormalizeKey(key)
-	}
-
-	args := make([]string, 0, len(normalized)+3)
-	args = append(args, "send", paneID, "keys")
-	args = append(args, normalized...)
+	args := make([]string, 0, len(tail)+2)
+	args = append(args, "send", paneID)
+	args = append(args, tail...)
 
 	_, err := run(ctx, env, args...)
 	if err == nil {
@@ -217,29 +257,29 @@ func (d Driver) SendKeys(
 	}
 
 	if !isMissingBlockError(err) {
-		return fmt.Errorf("tern send keys %s: %w", paneID, err)
+		return fmt.Errorf("tern %s %s: %w", action, paneID, err)
 	}
 
 	// The pane may live in a secondary Tern window; check other window keys.
 	inspectRaw, inspectErr := run(ctx, env, "inspect", "--json")
 	if inspectErr != nil {
-		return fmt.Errorf("tern send keys %s: %w", paneID, err)
+		return fmt.Errorf("tern %s %s: %w", action, paneID, err)
 	}
 
 	payload, decErr := decodeInspect(inspectRaw)
 	if decErr != nil {
-		return fmt.Errorf("tern send keys %s: %w", paneID, err)
+		return fmt.Errorf("tern %s %s: %w", action, paneID, err)
 	}
 
 	for _, windowKey := range distinctWindowKeys(payload.Clients) {
-		winArgs := make([]string, 0, len(normalized)+5)
-		winArgs = append(winArgs, "send", paneID, "--window", windowKey, "keys")
-		winArgs = append(winArgs, normalized...)
+		winArgs := make([]string, 0, len(tail)+4)
+		winArgs = append(winArgs, "send", paneID, "--window", windowKey)
+		winArgs = append(winArgs, tail...)
 
 		if _, retryErr := run(ctx, env, winArgs...); retryErr == nil {
 			return nil
 		}
 	}
 
-	return fmt.Errorf("tern send keys %s: %w", paneID, err)
+	return fmt.Errorf("tern %s %s: %w", action, paneID, err)
 }

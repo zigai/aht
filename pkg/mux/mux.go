@@ -47,7 +47,13 @@ type Interrupter interface {
 // KeySender is an optional capability interface for multiplexers that
 // support sending named key sequences directly to a multiplexer pane.
 type KeySender interface {
-	SendKeys(ctx context.Context, serverIdentity, paneID string, keys ...string) error
+	SendKeys(ctx context.Context, serverIdentity string, paneID string, keys ...string) error
+}
+
+// Submitter is an optional capability interface for multiplexers that
+// support submitting literal text followed by Enter to a multiplexer pane.
+type Submitter interface {
+	SubmitText(ctx context.Context, serverIdentity string, paneID string, text string) error
 }
 
 // BatchCapturer is an optional capability interface for multiplexers that
