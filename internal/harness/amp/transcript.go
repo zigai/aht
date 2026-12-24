@@ -102,8 +102,11 @@ func ampMessageID(msg transcript.Record) string {
 		return id
 	}
 
-	if rawID, ok := msg["messageId"]; ok && len(rawID) > 0 {
-		return strings.Trim(string(rawID), `"`)
+	if rawID, ok := msg["messageId"]; ok {
+		trimmed := strings.TrimSpace(string(rawID))
+		if trimmed != "" && trimmed != "null" {
+			return strings.Trim(trimmed, `"`)
+		}
 	}
 
 	return ""

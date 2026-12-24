@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"time"
@@ -29,9 +30,16 @@ func (message Message) Capture(
 		decoder.Capture(ctx, part.Role, part.Text, id, line, timestamp)
 	}
 
-	if len(message.ToolCalls) > 0 {
+	if hasToolPayload(message.ToolCalls) {
 		decoder.Capture(ctx, ToolCallRole, string(message.ToolCalls), id, line, timestamp)
 	}
+}
+
+func hasToolPayload(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) &&
+		!bytes.Equal(trimmed, []byte("[]"))
 }
 
 func (message Message) CaptureModel(decoder *Decoder) {

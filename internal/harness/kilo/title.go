@@ -108,7 +108,7 @@ func (lookup *kiloTitleLookup) readTitles(
 			continue
 		}
 
-		var title string
+		var title sql.NullString
 
 		err := db.QueryRowContext(ctx, "SELECT title FROM session WHERE id=?", identity.SessionID).
 			Scan(&title)
@@ -125,7 +125,7 @@ func (lookup *kiloTitleLookup) readTitles(
 			return
 		}
 
-		lookup.recordTitle(i, identity.SessionID, title)
+		lookup.recordTitle(i, identity.SessionID, title.String)
 	}
 }
 

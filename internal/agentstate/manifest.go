@@ -96,19 +96,23 @@ func (l Loader) Load(harnessID registry.Harness) (Manifest, error) {
 	key := string(harnessID) + "\x00" + path
 
 	fingerprint := manifestFileFingerprint(path)
-	if cached, ok := manifestCache.Load(key); ok {
-		if entry, valid := cached.(manifestCacheEntry); valid &&
-			entry.fingerprint == fingerprint {
-			return entry.manifest, entry.err
+	if fingerprint != "" {
+		if cached, ok := manifestCache.Load(key); ok {
+			if entry, valid := cached.(manifestCacheEntry); valid &&
+				entry.fingerprint == fingerprint {
+				return entry.manifest, entry.err
+			}
 		}
 	}
 
 	manifest, err := loadUncached(harnessID, path)
-	manifestCache.Store(key, manifestCacheEntry{
-		fingerprint: fingerprint,
-		manifest:    manifest,
-		err:         err,
-	})
+	if fingerprint != "" && err == nil {
+		manifestCache.Store(key, manifestCacheEntry{
+			fingerprint: fingerprint,
+			manifest:    manifest,
+			err:         nil,
+		})
+	}
 
 	return manifest, err
 }
@@ -288,7 +292,7 @@ func manifestFileFingerprint(path string) string {
 			return "missing"
 		}
 
-		return "error:" + err.Error()
+		return ""
 	}
 
 	return fmt.Sprintf("%d:%d:%d", info.ModTime().UnixNano(), info.Size(), info.Mode())

@@ -65,7 +65,7 @@ func (agyHarness) SessionTitles(
 			continue
 		}
 
-		var title string
+		var title sql.NullString
 
 		err := statement.QueryRowContext(ctx, identity.SessionID).Scan(&title)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -77,7 +77,7 @@ func (agyHarness) SessionTitles(
 			continue
 		}
 
-		titles[i] = strings.TrimSpace(title)
+		titles[i] = strings.TrimSpace(title.String)
 	}
 
 	return titles, errors.Join(failures...)

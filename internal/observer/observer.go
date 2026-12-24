@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/zigai/aht/v2/internal/agentstate"
+	"github.com/zigai/aht/v2/internal/harness"
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/internal/processinfo"
 	"github.com/zigai/aht/v2/pkg/mux"
@@ -288,27 +289,13 @@ func (h *healthTracker) write(health Health) error {
 		return fmt.Errorf("encoding observer health: %w", marshalErr)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(h.path), 0o700); err != nil {
-		return fmt.Errorf("creating observer health directory: %w", err)
-	}
-
-	temp := h.path + ".tmp"
-	if err := os.WriteFile(temp, append(data, '\n'), 0o600); err != nil {
-		return fmt.Errorf("writing observer health: %w", err)
-	}
-
-	if err := os.Rename(temp, h.path); err != nil {
-		cleanupErr := os.Remove(temp)
-		if cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
-			cleanupErr = fmt.Errorf("removing temporary observer health file: %w", cleanupErr)
-		} else {
-			cleanupErr = nil
-		}
-
-		return errors.Join(fmt.Errorf("publishing observer health: %w", err), cleanupErr)
-	}
-
-	return nil
+	return harness.WriteFileAtomicMode(
+		h.path,
+		append(data, '\n'),
+		0o600,
+		"creating observer health directory",
+		"writing observer health",
+	)
 }
 
 type pollScheduler struct {
@@ -659,6 +646,10 @@ func (o *Observer) run(ctx context.Context, handle func(Result) error) (err erro
 	}()
 
 	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+
 		result, err := o.runCycle(ctx)
 		watchers.sync(watchCtx, o.statusServers)
 
@@ -668,23 +659,34 @@ func (o *Observer) run(ctx context.Context, handle func(Result) error) (err erro
 			}
 		}
 
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil
-			}
-
-			if !o.quiet && o.errorWriter != nil {
-				_, _ = fmt.Fprintf(o.errorWriter, "observer cycle failed: %v\n", err)
-			}
-		}
-
-		timer := time.NewTimer(o.nextInterval(&schedule, err))
-		select {
-		case <-ctx.Done():
-			timer.Stop()
+		if !o.waitNextCycle(ctx, &schedule, err) {
 			return nil
-		case <-timer.C:
 		}
+	}
+}
+
+func (o *Observer) waitNextCycle(
+	ctx context.Context,
+	schedule *pollSchedule,
+	err error,
+) bool {
+	if err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
+
+		if !o.quiet && o.errorWriter != nil {
+			_, _ = fmt.Fprintf(o.errorWriter, "observer cycle failed: %v\n", err)
+		}
+	}
+
+	timer := time.NewTimer(o.nextInterval(schedule, err))
+	select {
+	case <-ctx.Done():
+		timer.Stop()
+		return false
+	case <-timer.C:
+		return true
 	}
 }
 
@@ -1831,8 +1833,6 @@ func observationsForUnlocatedProcesses(
 		session := sessionForProcessMap(inventory.sessionsByProcess, harnessID, identity)
 		if cleared, ok := clearedProgramStatusReading(session, identity, inventory.panesAt); ok {
 			observations = append(observations, cleared)
-
-			continue
 		}
 
 		if !inspectScreen {

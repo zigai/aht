@@ -19,7 +19,7 @@ import (
 // reads it back from the same bounded tail and head windows.
 const titleWindowBytes = 64 << 10
 
-var titleRecordMarker = []byte(`"subtype":"custom_title"`)
+var titleSubtypeMarker = []byte(`"custom_title"`)
 
 //nolint:tagliatelle // Native Qwen Code session records use camelCase field names.
 type titleRecordLine struct {
@@ -61,7 +61,8 @@ func (qwenHarness) SessionTitles(
 }
 
 func sessionPath(identity registry.ObservationIdentity) string {
-	if identity.SessionID == "" || filepath.Base(identity.SessionID) != identity.SessionID {
+	if identity.SessionID == "" || identity.SessionID == "." || identity.SessionID == ".." ||
+		filepath.Base(identity.SessionID) != identity.SessionID {
 		return ""
 	}
 
@@ -123,7 +124,7 @@ func scanTitleWindow(file *os.File, offset int64, sessionID string) (string, err
 	title := ""
 
 	for line := range bytes.SplitSeq(buffer[:count], []byte{'\n'}) {
-		if !bytes.Contains(line, titleRecordMarker) {
+		if !bytes.Contains(line, titleSubtypeMarker) {
 			continue
 		}
 

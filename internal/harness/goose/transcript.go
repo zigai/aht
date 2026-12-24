@@ -14,5 +14,10 @@ func (gooseHarness) Transcript() transcript.Reader {
 }
 
 func transcriptSources(home string) ([]string, error) {
-	return []string{sessionDatabasePath(home)}, nil
+	path := sessionDatabasePath(home)
+	if path == "" {
+		return nil, nil
+	}
+
+	return []string{path}, nil
 }

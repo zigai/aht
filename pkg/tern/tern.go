@@ -714,14 +714,13 @@ func CapturePaneWithOptions(
 
 	target := targetSelector(pane.Location.SessionID, pane.Location.PaneID)
 	env := envForServer(pane.Location.ServerID)
-	args := []string{
-		"capture",
-		target,
-		"--window",
-		pane.Location.WorkspaceID,
-		"--surfaces",
-		"--json",
+
+	args := []string{"capture", target}
+	if pane.Location.WorkspaceID != "" {
+		args = append(args, "--window", pane.Location.WorkspaceID)
 	}
+
+	args = append(args, "--surfaces", "--json")
 
 	raw, err := run(ctx, env, args...)
 	if err != nil {
@@ -868,9 +867,7 @@ func commandRunner(bin string) CommandRunner {
 		cmd := exec.CommandContext(runCtx, bin, args...)
 		cmd.Stdin = nil
 
-		if len(env) > 0 {
-			cmd.Env = mergeEnv(os.Environ(), env)
-		}
+		cmd.Env = mergeEnv(os.Environ(), env)
 
 		var stdout, stderr bytes.Buffer
 
@@ -891,8 +888,6 @@ func commandRunner(bin string) CommandRunner {
 }
 
 func mergeEnv(base []string, overrides map[string]string) []string {
-	_, overridingSocket := overrides[envDaemonSocket]
-
 	out := make([]string, 0, len(base)+len(overrides))
 	for _, entry := range base {
 		k, _, ok := strings.Cut(entry, "=")
@@ -901,7 +896,7 @@ func mergeEnv(base []string, overrides map[string]string) []string {
 			continue
 		}
 
-		if overridingSocket && isScopeEnv(k) {
+		if isScopeEnv(k) {
 			continue
 		}
 

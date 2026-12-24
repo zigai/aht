@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -114,16 +113,23 @@ func (entry importEntry) withPlan(
 		changed = true
 	}
 
-	components := slices.Clone(entry.components())
-	for _, component := range plan.Components {
-		if !slices.Contains(components, component) {
-			components = append(components, component)
-			changed = true
+	components, validComponents := entry.components()
+	componentsChanged := false
+
+	if validComponents {
+		components = slices.Clone(components)
+		for _, component := range plan.Components {
+			if !slices.Contains(components, component) {
+				components = append(components, component)
+				componentsChanged = true
+			}
 		}
 	}
 
-	if changed {
+	if componentsChanged {
 		next.set("components", components)
+
+		changed = true
 	}
 
 	return next, changed
@@ -133,13 +139,18 @@ func (entry importEntry) name() string       { return entry.stringField("name") 
 func (entry importEntry) source() string     { return entry.stringField("source") }
 func (entry importEntry) importedAt() string { return entry.stringField("importedAt") }
 
-func (entry importEntry) components() []string {
-	var components []string
-	if err := json.Unmarshal(entry.fields["components"], &components); err != nil {
-		return nil
+func (entry importEntry) components() ([]string, bool) {
+	raw, exists := entry.fields["components"]
+	if !exists {
+		return nil, true
 	}
 
-	return components
+	var components []string
+	if err := json.Unmarshal(raw, &components); err != nil {
+		return nil, false
+	}
+
+	return components, true
 }
 
 func (entry importEntry) stringField(key string) string {
@@ -237,45 +248,11 @@ func removeImport(manifest importManifest, name string) (importManifest, bool) {
 }
 
 func replaceImportManifest(path string, data []byte) error {
-	previous, err := os.ReadFile(path)
-	existed := err == nil
-
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("reading import manifest rollback state: %w", err)
-	}
-
-	const createError = "creating config directory"
-	if err := harness.WriteFileAtomicMode(
+	return harness.WriteFileAtomicMode(
 		path,
 		data,
 		0o600,
-		createError,
+		"creating config directory",
 		"writing import manifest",
-	); err != nil {
-		return errors.Join(err, restoreImportManifest(path, previous, existed))
-	}
-
-	return nil
-}
-
-func restoreImportManifest(path string, previous []byte, existed bool) error {
-	if existed {
-		return harness.WriteFileAtomicMode(
-			path,
-			previous,
-			0o600,
-			"creating config directory",
-			"restoring import manifest",
-		)
-	}
-
-	if err := os.Remove(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-
-		return fmt.Errorf("removing newly created import manifest: %w", err)
-	}
-
-	return harness.SyncDir(filepath.Dir(path))
+	)
 }

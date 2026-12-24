@@ -215,13 +215,19 @@ func emitToolCallRecord(
 	name := transcript.FirstString(toolCall, "tool_name", "name")
 
 	args := transcript.FirstString(toolCall, "arguments_json", "arguments")
-	if args == "" && len(toolCall["arguments"]) > 0 {
+	if args == "" && len(toolCall["arguments"]) > 0 &&
+		strings.TrimSpace(string(toolCall["arguments"])) != "null" {
 		args = string(toolCall["arguments"])
+	}
+
+	call := strings.TrimSpace(name + " " + args)
+	if call == "" {
+		return
 	}
 
 	dec.CaptureTool(
 		ctx,
-		transcript.ToolText{Call: strings.TrimSpace(name + " " + args), Output: ""},
+		transcript.ToolText{Call: call, Output: ""},
 		id,
 		line,
 		at,

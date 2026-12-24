@@ -3,6 +3,7 @@ package kimi
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/zigai/aht/v2/internal/harness/transcript"
@@ -65,8 +66,13 @@ func readTranscriptMessage(
 		}
 	}
 
-	decoder.Message(ctx, message, transcript.Str(message, "id"), line, timestamp)
-	decoder.Capture(ctx, transcript.ToolCallRole, string(message["toolCalls"]), "", line, timestamp)
+	id := transcript.Str(message, "id")
+	decoder.Message(ctx, message, id, line, timestamp)
+
+	if raw := strings.TrimSpace(string(message["toolCalls"])); raw != "" &&
+		raw != "null" && raw != "[]" {
+		decoder.Capture(ctx, transcript.ToolCallRole, raw, id, line, timestamp)
+	}
 }
 
 func readTranscriptLoopEvent(

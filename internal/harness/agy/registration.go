@@ -37,8 +37,9 @@ func (registration importRegistration) Inspect(
 			return harness.PluginRegistrationStale, nil
 		}
 
+		components, _ := entry.components()
 		for _, component := range registration.Components {
-			if !slices.Contains(entry.components(), component) {
+			if !slices.Contains(components, component) {
 				return harness.PluginRegistrationStale, nil
 			}
 		}

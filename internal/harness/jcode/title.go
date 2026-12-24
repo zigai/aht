@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
+	"github.com/zigai/aht/v2/internal/harness/titlefile"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
@@ -22,9 +24,13 @@ func (jcodeHarness) SessionTitles(
 ) ([]string, error) {
 	titles := make([]string, len(identities))
 
+	var failures []error
+
 	for i, identity := range identities {
 		if err := ctx.Err(); err != nil {
-			return titles, fmt.Errorf("lookup jcode session titles: %w", err)
+			return titles, errors.Join(
+				append(failures, fmt.Errorf("lookup jcode session titles: %w", err))...,
+			)
 		}
 
 		path := identity.SessionPath
@@ -38,22 +44,29 @@ func (jcodeHarness) SessionTitles(
 
 		title, err := readSessionTitle(path)
 		if err != nil {
+			failures = append(failures, err)
 			continue
 		}
 
 		titles[i] = title
 	}
 
-	return titles, nil
+	return titles, errors.Join(failures...)
 }
 
 func readSessionTitle(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	file, err := titlefile.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return "", nil
 		}
 
+		return "", fmt.Errorf("opening jcode session %s: %w", path, err)
+	}
+	defer func() { _ = file.Close() }()
+
+	data, err := io.ReadAll(file)
+	if err != nil {
 		return "", fmt.Errorf("reading jcode session %s: %w", path, err)
 	}
 

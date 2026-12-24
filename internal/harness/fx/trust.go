@@ -19,7 +19,6 @@ const (
 	hookCommandTimeout = 10 * time.Second
 	hookOutputLimit    = 1 << 20
 	privateFileMode    = 0o600
-	privateDirMode     = 0o700
 	fxHookExtraEnv     = 2
 )
 
@@ -132,8 +131,10 @@ func evaluateProfileHooks(
 
 	allTrusted := true
 
+	resolvedTarget := resolveHookPath(absPath)
+
 	for _, entry := range entries {
-		if entry.Layer != "profile" || entry.File != absPath {
+		if entry.Layer != "profile" || resolveHookPath(entry.File) != resolvedTarget {
 			continue
 		}
 
@@ -155,6 +156,14 @@ func evaluateProfileHooks(
 	}
 
 	return allTrusted, true
+}
+
+func resolveHookPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+
+	return filepath.Clean(path)
 }
 
 func (fxHarness) InstallNextStep(_ bool, _ bool) string {
@@ -195,7 +204,7 @@ func ensureExperimentalHooksEnabled(home string) error {
 	experimental["hooks"] = true
 	settings["experimental"] = experimental
 
-	return writeSettingsObject(home, settingsPath, settings)
+	return writeSettingsObject(settingsPath, settings)
 }
 
 func readSettingsObject(settingsPath string) (map[string]any, error) {
@@ -218,10 +227,14 @@ func readSettingsObject(settingsPath string) (map[string]any, error) {
 		return nil, fmt.Errorf("decoding %s: %w", settingsPath, err)
 	}
 
+	if settings == nil {
+		return nil, fmt.Errorf("%w: root is null", errSettingsShape)
+	}
+
 	return settings, nil
 }
 
-func writeSettingsObject(home string, settingsPath string, settings map[string]any) error {
+func writeSettingsObject(settingsPath string, settings map[string]any) error {
 	encoded, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
 		return fmt.Errorf("encoding %s: %w", settingsPath, err)
@@ -229,21 +242,13 @@ func writeSettingsObject(home string, settingsPath string, settings map[string]a
 
 	encoded = append(encoded, '\n')
 
-	if err := os.MkdirAll(home, privateDirMode); err != nil {
-		return fmt.Errorf("creating %s: %w", home, err)
-	}
-
-	tempPath := settingsPath + ".aht-tmp"
-	if err := os.WriteFile(tempPath, encoded, privateFileMode); err != nil {
-		return fmt.Errorf("writing %s: %w", settingsPath, err)
-	}
-
-	if err := os.Rename(tempPath, settingsPath); err != nil {
-		_ = os.Remove(tempPath)
-		return fmt.Errorf("replacing %s: %w", settingsPath, err)
-	}
-
-	return nil
+	return harness.WriteFileAtomicMode(
+		settingsPath,
+		encoded,
+		privateFileMode,
+		"creating "+filepath.Dir(settingsPath),
+		"writing "+settingsPath,
+	)
 }
 
 func runFxHookCommand(ctx context.Context, home string, args ...string) ([]byte, error) {

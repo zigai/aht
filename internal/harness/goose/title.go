@@ -99,15 +99,16 @@ func gooseSessionTitleQuery(columns map[string]bool) (string, error) {
 		return "", errGooseSessionColumnsUnsupported
 	}
 
-	if columns["description"] {
-		return "SELECT COALESCE(description,'') FROM sessions WHERE id=?", nil
-	}
-
-	if columns["name"] {
+	switch {
+	case columns["name"] && columns["description"]:
+		return "SELECT COALESCE(NULLIF(name, ''), description, '') FROM sessions WHERE id=?", nil
+	case columns["name"]:
 		return "SELECT COALESCE(name,'') FROM sessions WHERE id=?", nil
+	case columns["description"]:
+		return "SELECT COALESCE(description,'') FROM sessions WHERE id=?", nil
+	default:
+		return "", errGooseSessionColumnsUnsupported
 	}
-
-	return "", errGooseSessionColumnsUnsupported
 }
 
 func gooseSessionColumns(ctx context.Context, db *sql.DB) (map[string]bool, error) {

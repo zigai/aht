@@ -129,19 +129,19 @@ func readSummaries(
 	defer func() { _ = rows.Close() }()
 
 	for rows.Next() {
-		var id, uris, title, parent string
+		var id, uris, title, parent sql.NullString
 		if err := rows.Scan(&id, &uris, &title, &parent); err != nil {
 			return fmt.Errorf("read Antigravity conversation summary: %w", err)
 		}
 
 		conversation := conversationMetadata{
-			Workspace: firstWorkspace(uris),
-			Title:     strings.TrimSpace(title),
-			Parent:    strings.TrimSpace(parent),
+			Workspace: firstWorkspace(uris.String),
+			Title:     strings.TrimSpace(title.String),
+			Parent:    strings.TrimSpace(parent.String),
 		}
-		if id != "" &&
+		if id.String != "" &&
 			(conversation.Workspace != "" || conversation.Title != "" || conversation.Parent != "") {
-			conversations[id] = conversation
+			conversations[id.String] = conversation
 		}
 	}
 

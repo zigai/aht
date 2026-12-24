@@ -12,13 +12,13 @@ import (
 
 const nativeQuery = `SELECT s.id AS session_id, s.title AS title, '' AS cwd,
  s.started_at AS created, COALESCE(s.ended_at,s.started_at) AS updated,
- CAST(m.id AS TEXT) AS message_id, CAST(m.id AS TEXT) AS message_order,
+ CAST(m.id AS TEXT) AS message_id, m.id AS message_order,
  m.role AS role, m.content AS body, m.timestamp AS timestamp
  FROM sessions s JOIN messages m ON m.session_id=s.id`
 
 const currentQueryFormat = `SELECT s.id AS session_id, s.title AS title, s.cwd AS cwd,
  s.started_at AS created, COALESCE(s.ended_at,s.started_at) AS updated,
- CAST(m.id AS TEXT) AS message_id, CAST(m.id AS TEXT) AS message_order,
+ CAST(m.id AS TEXT) AS message_id, m.id AS message_order,
  m.role AS role, json_object('content',m.content,'tool_calls',m.tool_calls,
  'codex_message_items',m.codex_message_items,'project_root',s.git_repo_root%s) AS body,
  m.timestamp AS timestamp FROM sessions s JOIN messages m ON m.session_id=s.id`
@@ -77,14 +77,10 @@ func readDatabaseRow(ctx context.Context, t *transcript.Decoder, row transcript.
 	}
 
 	t.Capture(ctx, role, body, row.MessageID, 0, timestamp)
-	t.Capture(
-		ctx,
-		transcript.ToolCallRole,
-		transcript.Str(r, "tool_calls"),
-		row.MessageID,
-		0,
-		timestamp,
-	)
+
+	if toolCalls := transcript.Str(r, "tool_calls"); strings.TrimSpace(toolCalls) != "" {
+		t.Capture(ctx, transcript.ToolCallRole, toolCalls, row.MessageID, 0, timestamp)
+	}
 
 	return nil
 }

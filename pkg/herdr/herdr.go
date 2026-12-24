@@ -192,13 +192,9 @@ func CapturePaneWithOptions(
 		run = runHerdr
 	}
 
-	env := make(map[string]string)
-	if pane.Location.SessionName != "" {
-		env[envSessionName] = pane.Location.SessionName
-	}
-
-	if pane.Location.ServerID != "" {
-		env[envSocketPath] = pane.Location.ServerID
+	env := map[string]string{
+		envSessionName: pane.Location.SessionName,
+		envSocketPath:  pane.Location.ServerID,
 	}
 
 	output, err := run(ctx, env, "pane", "read", pane.Location.PaneID, "--source", "detection")

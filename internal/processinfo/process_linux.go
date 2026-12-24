@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -521,7 +522,12 @@ func parsePositivePID(name string) (int, bool) {
 			return 0, false
 		}
 
-		pid = pid*decimalBase + int(c-'0')
+		digit := int(c - '0')
+		if pid > (math.MaxInt-digit)/decimalBase {
+			return 0, false
+		}
+
+		pid = pid*decimalBase + digit
 	}
 
 	return pid, pid > 0

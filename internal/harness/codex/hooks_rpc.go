@@ -12,7 +12,26 @@ import (
 	"strings"
 )
 
+const maxHookServerStderrBytes = 64 << 10
+
 var errHookRPC = errors.New("hook RPC failed in Codex")
+
+type cappedBuffer struct {
+	bytes.Buffer
+}
+
+func (b *cappedBuffer) Write(data []byte) (int, error) {
+	remaining := maxHookServerStderrBytes - b.Len()
+	if remaining > 0 {
+		if len(data) > remaining {
+			_, _ = b.Buffer.Write(data[:remaining])
+		} else {
+			_, _ = b.Buffer.Write(data)
+		}
+	}
+
+	return len(data), nil
+}
 
 type appServerClient struct {
 	encoder  *json.Encoder
@@ -34,7 +53,7 @@ func runHookServer(ctx context.Context, home string, action func(*appServerClien
 	cmd.Dir = home
 	cmd.Env = append(os.Environ(), "CODEX_HOME="+home)
 
-	var stderr bytes.Buffer
+	var stderr cappedBuffer
 
 	cmd.Stderr = &stderr
 

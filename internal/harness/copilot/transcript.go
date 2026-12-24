@@ -3,6 +3,7 @@ package copilot
 import (
 	"context"
 	"path/filepath"
+	"strings"
 
 	"github.com/zigai/aht/v2/internal/harness/transcript"
 )
@@ -48,14 +49,18 @@ func readTranscriptRecord(
 			line,
 			timestamp,
 		)
-		t.Capture(
-			ctx,
-			transcript.ToolCallRole,
-			string(data["toolRequests"]),
-			transcript.Str(r, "id"),
-			line,
-			timestamp,
-		)
+
+		if raw := strings.TrimSpace(string(data["toolRequests"])); raw != "" &&
+			raw != "null" && raw != "[]" {
+			t.Capture(
+				ctx,
+				transcript.ToolCallRole,
+				raw,
+				transcript.Str(r, "id"),
+				line,
+				timestamp,
+			)
+		}
 	case "tool.execution_complete":
 		setModel(t, transcript.Str(data, "model"))
 		t.Capture(

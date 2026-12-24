@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,27 +32,41 @@ func (fxHarness) SessionTitles(
 	titles := make([]string, len(identities))
 	indexCache := make(map[string]map[string]string)
 
+	var failures []error
+
 	for i, identity := range identities {
 		if err := ctx.Err(); err != nil {
-			return titles, fmt.Errorf("lookup fx session titles: %w", err)
+			return titles, errors.Join(
+				append(failures, fmt.Errorf("lookup fx session titles: %w", err))...,
+			)
 		}
 
 		sessionID := sessionIDForIdentity(identity)
 		indexPath := indexPathForIdentity(identity)
 
 		if sessionID != "" && indexPath != "" {
-			if title := indexTitle(indexCache, indexPath, sessionID); title != "" {
+			title, err := indexTitle(indexCache, indexPath, sessionID)
+			if err != nil {
+				failures = append(failures, err)
+			}
+
+			if title != "" {
 				titles[i] = title
 				continue
 			}
 		}
 
 		if logPath := logPathForIdentity(identity); logPath != "" {
-			titles[i] = readTitleFromLog(logPath)
+			title, err := readTitleFromLog(logPath)
+			titles[i] = title
+
+			if err != nil {
+				failures = append(failures, err)
+			}
 		}
 	}
 
-	return titles, nil
+	return titles, errors.Join(failures...)
 }
 
 func sessionIDForIdentity(identity registry.ObservationIdentity) string {
@@ -94,20 +109,30 @@ func indexTitle(
 	cache map[string]map[string]string,
 	indexPath string,
 	sessionID string,
-) string {
+) (string, error) {
 	entries, loaded := cache[indexPath]
 	if !loaded {
-		entries = readIndexTitles(indexPath)
+		var err error
+
+		entries, err = readIndexTitles(indexPath)
+		if err != nil {
+			return "", err
+		}
+
 		cache[indexPath] = entries
 	}
 
-	return entries[sessionID]
+	return entries[sessionID], nil
 }
 
-func readIndexTitles(path string) map[string]string {
+func readIndexTitles(path string) (map[string]string, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return nil
+		if errors.Is(err, os.ErrNotExist) {
+			return map[string]string{}, nil
+		}
+
+		return nil, fmt.Errorf("open fx title index %s: %w", path, err)
 	}
 	defer func() { _ = file.Close() }()
 
@@ -136,13 +161,21 @@ func readIndexTitles(path string) map[string]string {
 		}
 	}
 
-	return titles
+	if err := scanner.Err(); err != nil {
+		return titles, fmt.Errorf("scan fx title index %s: %w", path, err)
+	}
+
+	return titles, nil
 }
 
-func readTitleFromLog(path string) string {
+func readTitleFromLog(path string) (string, error) {
 	file, err := os.Open(path)
 	if err != nil {
-		return ""
+		if errors.Is(err, os.ErrNotExist) {
+			return "", nil
+		}
+
+		return "", fmt.Errorf("open fx session log %s: %w", path, err)
 	}
 	defer func() { _ = file.Close() }()
 
@@ -165,24 +198,33 @@ func readTitleFromLog(path string) string {
 			continue
 		}
 
-		switch transcript.Str(record, "kind") {
-		case "set":
-			if transcript.Str(record, "key") == "title" {
-				if value := strings.TrimSpace(transcript.Str(record, "value")); value != "" {
-					title = value
-				}
-			}
-		case "item":
-			if firstUser == "" && transcript.Str(record, "type") == "user" {
-				data := transcript.Obj(record, "data")
-				firstUser = strings.TrimSpace(transcript.Str(data, "text"))
+		updateLogTitle(record, &title, &firstUser)
+	}
+
+	resolved := firstUser
+	if title != "" {
+		resolved = title
+	}
+
+	if err := scanner.Err(); err != nil {
+		return resolved, fmt.Errorf("scan fx session log %s: %w", path, err)
+	}
+
+	return resolved, nil
+}
+
+func updateLogTitle(record transcript.Record, title *string, firstUser *string) {
+	switch transcript.Str(record, "kind") {
+	case "set":
+		if transcript.Str(record, "key") == "title" {
+			if value := strings.TrimSpace(transcript.Str(record, "value")); value != "" {
+				*title = value
 			}
 		}
+	case "item":
+		if *firstUser == "" && transcript.Str(record, "type") == "user" {
+			data := transcript.Obj(record, "data")
+			*firstUser = strings.TrimSpace(transcript.Str(data, "text"))
+		}
 	}
-
-	if title != "" {
-		return title
-	}
-
-	return firstUser
 }

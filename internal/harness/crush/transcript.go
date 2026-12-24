@@ -124,12 +124,17 @@ func extractMessageContent(parts []transcript.Record) (string, transcript.ToolTe
 				text = append(text, body)
 			}
 		case "tool_call":
-			calls = append(calls, transcript.Str(data, "name")+" "+transcript.Str(data, "input"))
+			if call := strings.TrimSpace(
+				transcript.Str(data, "name") + " " + transcript.Str(data, "input"),
+			); call != "" {
+				calls = append(calls, call)
+			}
 		case "tool_result":
-			outputs = append(
-				outputs,
-				transcript.Str(data, "name")+" "+transcript.Str(data, "content"),
-			)
+			if output := strings.TrimSpace(
+				transcript.Str(data, "name") + " " + transcript.Str(data, "content"),
+			); output != "" {
+				outputs = append(outputs, output)
+			}
 		case "shell_command":
 			if command := transcript.Str(data, "command"); command != "" {
 				calls = append(calls, command)

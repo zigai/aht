@@ -10,7 +10,7 @@ import (
 
 const nativeQuery = `SELECT s.session_id AS session_id, s.display_name AS title, '' AS cwd,
  s.created_at AS created, s.updated_at AS updated,
- CAST(m.seq AS TEXT) AS message_id, CAST(m.seq AS TEXT) AS message_order,
+ CAST(m.seq AS TEXT) AS message_id, m.seq AS message_order,
  '' AS role, m.event_json AS body, m.created_at AS timestamp
  FROM session_windows s JOIN transcript_events m ON m.session_id=s.session_id`
 

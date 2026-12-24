@@ -426,7 +426,10 @@ func (state *databaseSourceState) close() {
 		return
 	}
 
-	if err := state.db.Close(); err != nil {
+	err := state.db.Close()
+	state.db = nil
+
+	if err != nil {
 		state.buffer.issue(state.source, state.path, err)
 	}
 }
@@ -596,6 +599,8 @@ func (index *historyIndex) storeDatabase(
 	if err := ctx.Err(); err != nil {
 		return empty, errors.Join(fmt.Errorf("refresh history: %w", err), index.rollbackWrite(ctx))
 	}
+
+	dbState.close()
 
 	saved, err := index.finishDatabaseRefresh(ctx, current, dbState, modeResult)
 	if err != nil {

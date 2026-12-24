@@ -296,50 +296,16 @@ func writeSettings(path string, config map[string]any) error {
 		return fmt.Errorf("encoding %s: %w", path, err)
 	}
 
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return fmt.Errorf("creating %s: %w", filepath.Dir(path), err)
-	}
-
-	temp, err := os.CreateTemp(filepath.Dir(path), ".settings-*.json")
-	if err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
-	}
-
-	defer func() {
-		_ = os.Remove(temp.Name())
-	}()
-
-	if _, err := temp.Write(append(data, '\n')); err != nil {
-		_ = temp.Close()
-
-		return fmt.Errorf("writing %s: %w", path, err)
-	}
-
+	mode := os.FileMode(0o600)
 	if info, err := os.Stat(path); err == nil {
-		if err := temp.Chmod(info.Mode().Perm()); err != nil {
-			_ = temp.Close()
-
-			return fmt.Errorf("writing %s: %w", path, err)
-		}
+		mode = info.Mode().Perm()
 	}
 
-	if err := temp.Sync(); err != nil {
-		_ = temp.Close()
-
-		return fmt.Errorf("syncing %s: %w", path, err)
-	}
-
-	if err := temp.Close(); err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
-	}
-
-	if err := os.Rename(temp.Name(), path); err != nil {
-		return fmt.Errorf("writing %s: %w", path, err)
-	}
-
-	if err := harness.SyncDir(filepath.Dir(path)); err != nil {
-		return fmt.Errorf("syncing settings directory for %s: %w", path, err)
-	}
-
-	return nil
+	return harness.WriteFileAtomicMode(
+		path,
+		append(data, '\n'),
+		mode,
+		"creating "+filepath.Dir(path),
+		"writing "+path,
+	)
 }

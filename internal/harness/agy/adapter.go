@@ -22,7 +22,7 @@ const (
 	agyImportSource                = "antigravity"
 	agyImportComponent             = "hooks"
 	agyHookSource                  = "agy-hook"
-	agyHookAdditionalAttributeKeys = 3
+	agyHookAdditionalAttributeKeys = 1
 	integrationVersion             = 13
 )
 

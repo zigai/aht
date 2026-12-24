@@ -41,10 +41,12 @@ func ResolveProcess(process processinfo.Process) (registry.Harness, bool) {
 // manager, or interpreter that commonly runs an agent. An agent can itself
 // look like a wrapper (pi runs as node).
 func IsWrapper(process processinfo.Process) bool {
-	command := filepath.Base(process.Executable)
+	command := process.Executable
 	if command == "" && len(process.Args) > 0 {
-		command = filepath.Base(process.Args[0])
+		command = process.Args[0]
 	}
+
+	command = filepath.Base(command)
 
 	switch command {
 	case "env",

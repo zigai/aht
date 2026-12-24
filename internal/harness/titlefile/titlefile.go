@@ -21,21 +21,7 @@ var (
 
 // Open rejects directories and special files before reading metadata.
 func Open(path string) (*os.File, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return nil, fmt.Errorf("inspect title source: %w", err)
-	}
-
-	if !info.Mode().IsRegular() {
-		return nil, errSourceNotRegular
-	}
-
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, fmt.Errorf("open title source: %w", err)
-	}
-
-	return file, nil
+	return openRegularFile(path)
 }
 
 func ReadLine(ctx context.Context, reader *bufio.Reader) ([]byte, error) {

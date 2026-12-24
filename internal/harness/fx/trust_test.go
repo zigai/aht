@@ -224,6 +224,11 @@ func TestFxTrustInstallRejectsMalformedSettingsWithoutOverwriting(t *testing.T) 
 			content: `{"experimental":true}`,
 			wantErr: errSettingsShape,
 		},
+		{
+			name:    "null root",
+			content: `null`,
+			wantErr: errSettingsShape,
+		},
 	}
 
 	for _, test := range tests {

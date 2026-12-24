@@ -16,6 +16,7 @@ import (
 var (
 	errMissingCapturePane    = errors.New("capture pane id is required")
 	errInvalidServerIdentity = errors.New("invalid tmux server identity")
+	errMissingCaptureResult  = errors.New("missing capture result")
 )
 
 func CapturePane(ctx context.Context, pane Pane) (mux.ScreenSnapshot, error) {
@@ -87,6 +88,10 @@ func captureServerPanes(
 		resolvedIndexes = append(resolvedIndexes, index)
 	}
 
+	if len(handles) == 0 {
+		return
+	}
+
 	results, err := server.CapturePanes(ctx, handles, gotmux.CaptureOptions{
 		JoinWrapped:    true,
 		IncludeEscapes: true,
@@ -98,6 +103,12 @@ func captureServerPanes(
 		switch {
 		case err != nil:
 			captures[index].Err = fmt.Errorf("capturing pane %s: %w", paneID, err)
+		case i >= len(results):
+			captures[index].Err = fmt.Errorf(
+				"capturing pane %s: %w",
+				paneID,
+				errMissingCaptureResult,
+			)
 		case results[i].Err != nil:
 			captures[index].Err = fmt.Errorf("capturing pane %s: %w", paneID, results[i].Err)
 		default:

@@ -28,7 +28,7 @@ func openRegularFile(path string) (*os.File, os.FileInfo, error) {
 		return nil, nil, errors.Join(err, file.Close())
 	}
 
-	if !openedInfo.Mode().IsRegular() {
+	if !openedInfo.Mode().IsRegular() || !os.SameFile(info, openedInfo) {
 		return nil, nil, errors.Join(
 			fmt.Errorf("title file %q is not regular: %w", path, os.ErrInvalid),
 			file.Close(),

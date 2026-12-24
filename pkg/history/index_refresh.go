@@ -769,6 +769,9 @@ func (index *historyIndex) flushRefresh(
 
 		if result.skipped {
 			progress.Refresh.Skipped++
+
+			s.reportIssues(entry.job.file.path, result.issues, result.omitted, nil)
+
 			continue
 		}
 

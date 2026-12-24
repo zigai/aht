@@ -111,9 +111,13 @@ func (databases titleDatabaseCache) open(ctx context.Context, path string) (*tit
 	}
 
 	database, err := openTitleDatabase(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+
 	databases[path] = database
 
-	return database, err
+	return database, nil
 }
 
 func (d *titleDatabase) close() {

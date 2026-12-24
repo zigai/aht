@@ -1,31 +1,24 @@
 package openclaw
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os/exec"
 	"strings"
+	"time"
 
+	"github.com/zigai/aht/v2/internal/harness"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
-const openclawTitleOutputLimit = 1 << 20
-
-var (
-	errOpenClawTitleOutputTooLarge = errors.New(
-		"OpenClaw Gateway response exceeded the title lookup limit",
-	)
-	errOpenClawGatewayCallFailed = errors.New("OpenClaw Gateway call failed")
+const (
+	openclawTitleOutputLimit = 1 << 20
+	openclawTitleTimeout     = 10 * time.Second
 )
 
-type openclawTitleBuffer struct {
-	bytes.Buffer
-
-	exceeded bool
-}
+var errOpenClawGatewayCallFailed = errors.New("OpenClaw Gateway call failed")
 
 type openclawResolvedSession struct {
 	OK      bool   `json:"ok"`
@@ -43,20 +36,6 @@ type openclawSessionTitle struct {
 	DisplayName  string
 	DerivedTitle string
 	AutoLabel    string
-}
-
-func (buffer *openclawTitleBuffer) Write(data []byte) (int, error) {
-	if len(data) > openclawTitleOutputLimit-buffer.Len() {
-		buffer.exceeded = true
-		return 0, errOpenClawTitleOutputTooLarge
-	}
-
-	n, err := buffer.Buffer.Write(data)
-	if err != nil {
-		return n, fmt.Errorf("buffer OpenClaw Gateway response: %w", err)
-	}
-
-	return n, nil
 }
 
 func (session openclawSessionTitle) title() string {
@@ -220,8 +199,10 @@ func callOpenClawGateway(
 		return fmt.Errorf("encode %s parameters: %w", method, err)
 	}
 
-	command := exec.CommandContext(
+	response, err := harness.RunCommand(
 		ctx,
+		openclawTitleTimeout,
+		openclawTitleOutputLimit,
 		binary,
 		"gateway",
 		"call",
@@ -232,37 +213,13 @@ func callOpenClawGateway(
 		"5000",
 		"--json",
 	)
-
-	var (
-		stdout openclawTitleBuffer
-		stderr openclawTitleBuffer
-	)
-
-	command.Stdout = &stdout
-
-	command.Stderr = &stderr
-	if err := command.Run(); err != nil {
+	if err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("call OpenClaw Gateway %s: %w", method, ctx.Err())
 		}
 
-		if stdout.exceeded || stderr.exceeded {
-			return fmt.Errorf("%w: %s", errOpenClawTitleOutputTooLarge, method)
-		}
-
-		message := strings.TrimSpace(stderr.String())
-		if message == "" {
-			message = strings.TrimSpace(stdout.String())
-		}
-
-		if message != "" {
-			return fmt.Errorf("%w: %s: %s", errOpenClawGatewayCallFailed, method, message)
-		}
-
-		return fmt.Errorf("call OpenClaw Gateway %s: %w", method, err)
+		return fmt.Errorf("%w: %s: %w", errOpenClawGatewayCallFailed, method, err)
 	}
-
-	response := stdout.Bytes()
 
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(response, &envelope); err != nil {

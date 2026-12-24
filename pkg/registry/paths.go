@@ -18,7 +18,7 @@ func DefaultStateDir() string {
 		return value
 	}
 
-	if value := trimmedEnv("XDG_STATE_HOME"); value != "" {
+	if value := trimmedEnv("XDG_STATE_HOME"); value != "" && filepath.IsAbs(value) {
 		return filepath.Join(value, "aht")
 	}
 

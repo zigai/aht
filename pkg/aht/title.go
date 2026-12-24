@@ -63,9 +63,7 @@ func SessionTitles(ctx context.Context, sessions []Session) ([]string, error) {
 		}
 
 		batchTitles, err := reader.SessionTitles(ctx, batch)
-		for i, index := range indices {
-			titles[index] = batchTitles[i]
-		}
+		copyBatchTitles(titles, indices, batchTitles)
 
 		if err != nil {
 			failures = append(failures, fmt.Errorf("lookup %s session titles: %w", id, err))
@@ -73,4 +71,10 @@ func SessionTitles(ctx context.Context, sessions []Session) ([]string, error) {
 	}
 
 	return titles, errors.Join(failures...)
+}
+
+func copyBatchTitles(titles []string, indices []int, batchTitles []string) {
+	for i := range min(len(indices), len(batchTitles)) {
+		titles[indices[i]] = batchTitles[i]
+	}
 }

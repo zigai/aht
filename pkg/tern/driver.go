@@ -267,6 +267,10 @@ func (d Driver) runSend(
 	}
 
 	for _, windowKey := range distinctWindowKeys(payload.Clients) {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("tern %s %s: %w", action, paneID, err)
+		}
+
 		winArgs := make([]string, 0, len(tail)+4)
 		winArgs = append(winArgs, "send", paneID, "--window", windowKey)
 		winArgs = append(winArgs, tail...)
