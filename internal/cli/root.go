@@ -9,6 +9,8 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -188,6 +190,7 @@ func (app *application) newRootCommand() *cobra.Command {
 		app.newLogsCommand(),
 	)
 	naja.OrderBuiltins(root, app.newDoctorCommand())
+	capitalizeFlagDescriptions(root)
 	naja.Apply(root)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		if errors.Is(err, pflag.ErrHelp) ||
@@ -199,6 +202,25 @@ func (app *application) newRootCommand() *cobra.Command {
 	})
 
 	return root
+}
+
+func capitalizeFlagDescriptions(cmd *cobra.Command) {
+	visit := func(f *pflag.Flag) {
+		if f.Usage == "" || strings.HasPrefix(f.Usage, "-") || strings.HasPrefix(f.Usage, "aht") {
+			return
+		}
+
+		r, size := utf8.DecodeRuneInString(f.Usage)
+		if unicode.IsLower(r) {
+			f.Usage = string(unicode.ToUpper(r)) + f.Usage[size:]
+		}
+	}
+	cmd.Flags().VisitAll(visit)
+	cmd.PersistentFlags().VisitAll(visit)
+
+	for _, child := range cmd.Commands() {
+		capitalizeFlagDescriptions(child)
+	}
 }
 
 func (app *application) newManageCommand() *cobra.Command {

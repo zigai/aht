@@ -16,6 +16,7 @@ import (
 	"github.com/jedib0t/go-pretty/v6/text"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/config"
 	"github.com/zigai/aht/v2/internal/harness"
@@ -121,6 +122,13 @@ func (value *singleFlagValue) Set(raw string) error {
 	value.set = true
 
 	return nil
+}
+
+func applySearchDefaults(flags *pflag.FlagSet) {
+	naja.SetDefaultText(flags.Lookup("role"), "user and agent")
+	naja.SetDefaultText(flags.Lookup("excerpts"), "3")
+	naja.SetDefaultText(flags.Lookup("excerpt-chars"), "240")
+	naja.SetDefaultText(flags.Lookup("sort"), "updated")
 }
 
 func (app *application) newSearchCommand() *cobra.Command {
@@ -323,26 +331,27 @@ func (app *application) newSearchCommand() *cobra.Command {
 		"role",
 		"",
 		"search only messages from this role "+
-			"`<user|agent|context|tool|tool-call|tool-output|all>` (default: user and agent)",
+			"`<user|agent|context|tool|tool-call|tool-output|all>`",
 	)
 	flags.IntVar(
 		&options.query.Excerpts,
 		"excerpts",
 		0,
-		"show at most `<count>` excerpts per conversation (default 3)",
+		"show at most `<count>` excerpts per conversation",
 	)
 	flags.IntVar(
 		&options.query.ExcerptRunes,
 		"excerpt-chars",
 		0,
-		"show excerpts of about `<count>` characters (default 240)",
+		"show excerpts of about `<count>` characters",
 	)
 	flags.StringVar(
 		&options.sort,
 		"sort",
 		"",
-		"order by `<updated|created|matches|messages|relevance>` (default updated)",
+		"order by `<updated|created|matches|messages|relevance>`",
 	)
+	applySearchDefaults(flags)
 	flags.IntVar(
 		&options.query.Limit,
 		"limit",

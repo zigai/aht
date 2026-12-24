@@ -14,7 +14,7 @@ require (
 	github.com/spf13/cobra v1.10.2
 	github.com/spf13/pflag v1.1.0
 	github.com/zigai/gotmux v0.12.0
-	github.com/zigai/naja v0.2.1
+	github.com/zigai/naja v0.2.2
 	github.com/zigai/strata v0.10.0
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/sys v0.50.0
