@@ -8,15 +8,14 @@ import (
 	"os"
 	"os/signal"
 	"strings"
-	"sync"
 	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/strata"
 
-	"github.com/zigai/aht/v2/internal/cobrausage"
 	"github.com/zigai/aht/v2/internal/config"
 	"github.com/zigai/aht/v2/internal/logview"
 
@@ -54,8 +53,6 @@ var (
 	errUnknownCommand       = errors.New("unknown command")
 	errUnknownHelpShorthand = errors.New("unknown shorthand flag: 'h' in -h")
 	errSilentUsageError     = errors.New("")
-
-	configureCobraOnce sync.Once
 )
 
 type application struct {
@@ -123,36 +120,7 @@ func exitCode(err error, code int) error {
 	return &exitCodeError{err: err, code: code}
 }
 
-func (app *application) configureCommandTree(cmd *cobra.Command) {
-	if f := cmd.Flags().Lookup("help"); f != nil {
-		f.Shorthand = ""
-	} else {
-		cmd.Flags().Bool("help", false, "show help")
-	}
-
-	cmd.SetFlagErrorFunc(func(c *cobra.Command, err error) error {
-		if errors.Is(err, pflag.ErrHelp) ||
-			strings.Contains(err.Error(), "unknown shorthand flag: 'h'") {
-			return exitCode(errUnknownHelpShorthand, exitCodeUsage)
-		}
-
-		return err
-	})
-
-	for _, sub := range cmd.Commands() {
-		app.configureCommandTree(sub)
-	}
-}
-
-func configureCobra() {
-	configureCobraOnce.Do(func() {
-		cobra.EnableCommandSorting = false
-	})
-}
-
 func (app *application) newRootCommand() *cobra.Command {
-	configureCobra()
-
 	var showVersion bool
 
 	root := &cobra.Command{
@@ -189,7 +157,6 @@ func (app *application) newRootCommand() *cobra.Command {
 	}
 	root.SetOut(app.stdout)
 	root.SetErr(app.stderr)
-	root.SetUsageFunc(cobrausage.GroupedUsage)
 
 	if app.stdin != nil {
 		root.SetIn(app.stdin)
@@ -220,11 +187,16 @@ func (app *application) newRootCommand() *cobra.Command {
 		app.newReportCommand(),
 		app.newLogsCommand(),
 	)
-	// Cobra appends its generated commands; doctor sits between completion and help.
-	root.InitDefaultCompletionCmd()
-	root.AddCommand(app.newDoctorCommand())
-	root.InitDefaultHelpCmd()
-	app.configureCommandTree(root)
+	naja.OrderBuiltins(root, app.newDoctorCommand())
+	naja.Apply(root)
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		if errors.Is(err, pflag.ErrHelp) ||
+			strings.Contains(err.Error(), "unknown shorthand flag: 'h'") {
+			return exitCode(errUnknownHelpShorthand, exitCodeUsage)
+		}
+
+		return err
+	})
 
 	return root
 }
@@ -314,11 +286,33 @@ func (app *application) handleError(err error) int {
 
 	app.printError(err)
 
-	if cobrausage.Is(err) {
+	if _, ok := errors.AsType[*naja.UsageError](err); ok || isUsageErrorMessage(err) {
 		return exitCodeUsage
 	}
 
 	return exitCodeGeneral
+}
+
+func isUsageErrorMessage(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	message := err.Error()
+	for _, prefix := range []string{
+		"unknown flag",
+		"unknown shorthand flag",
+		"flag needs an argument",
+		"invalid argument",
+		"unknown command",
+	} {
+		if strings.HasPrefix(message, prefix) {
+			return true
+		}
+	}
+
+	return (strings.Contains(message, "accepts ") || strings.Contains(message, "requires at least")) &&
+		strings.Contains(message, " arg")
 }
 
 func (app *application) printError(err error) {

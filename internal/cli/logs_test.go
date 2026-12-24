@@ -468,7 +468,6 @@ func TestLogsHelpLayout(t *testing.T) {
 		"\nFilter Flags:\n  -l, --level <choice> ",
 		"\nOutput Flags:\n  -v, --verbose ",
 		"[default: 50]",
-		"[choices: trace, debug, info, warn, error]",
 		"--lines <count>",
 		"--component <name...>",
 		"--exclude-component <name...>",
@@ -478,11 +477,16 @@ func TestLogsHelpLayout(t *testing.T) {
 		"--grep <regex>",
 		"--json ",
 		"--pretty ",
-		"Available Commands:\n  path ",
+		"Commands:\n  path ",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("help lacks %q:\n%s", want, stdout)
 		}
+	}
+
+	normalized := strings.Join(strings.Fields(stdout), " ")
+	if !strings.Contains(normalized, "[choices: trace, debug, info, warn, error]") {
+		t.Errorf("help lacks choices:\n%s", stdout)
 	}
 
 	if strings.Contains(stdout, "-h,") {
@@ -502,7 +506,7 @@ func TestLogsHelpLayout(t *testing.T) {
 			continue
 		}
 
-		index := strings.Index(line[6:], "   ") + 6
+		index := strings.Index(line[6:], "  ") + 6
 		rest := strings.TrimLeft(line[index:], " ")
 		current := len(line) - len(rest)
 

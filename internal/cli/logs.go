@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
-	"github.com/zigai/aht/v2/internal/cobrausage"
 	"github.com/zigai/aht/v2/internal/logview"
 	"github.com/zigai/aht/v2/internal/service"
 )
@@ -92,10 +92,11 @@ func addLogsFlags(command *cobra.Command) {
 	)
 	flags.BoolP("all", "a", false, "Display all historical log lines without limit")
 	flags.Bool("help", false, "Show help for this command")
-	cobrausage.SetFlagMetavar(command, "lines", "<count>")
+	naja.SetMetavar(command.Flags().Lookup("lines"), "<count>")
 
 	flags.StringP("level", "l", "", "Minimum log level")
-	cobrausage.SetFlagChoices(command, "level", "trace", "debug", "info", "warn", "error")
+	naja.SetFlagChoices(command, "level", "trace", "debug", "info", "warn", "error")
+	naja.SetMetavar(command.Flags().Lookup("level"), "<choice>")
 	flags.StringSliceP(
 		"component",
 		"c",
@@ -109,7 +110,7 @@ func addLogsFlags(command *cobra.Command) {
 	)
 
 	for _, name := range []string{"component", "exclude-component"} {
-		cobrausage.SetFlagMetavar(command, name, "<name...>")
+		naja.SetMetavar(command.Flags().Lookup(name), "<name...>")
 		_ = command.RegisterFlagCompletionFunc(
 			name,
 			cobra.FixedCompletions(logComponents, cobra.ShellCompDirectiveNoFileComp),
@@ -127,13 +128,13 @@ func addLogsFlags(command *cobra.Command) {
 	flags.StringP("grep", "g", "", "Match records against a regular expression")
 	flags.BoolP("ignore-case", "i", false, "Ignore case when matching --grep")
 	flags.Bool("invert-match", false, "Select records that do not match --grep")
-	cobrausage.SetFlagMetavar(command, "field", "<key=value...>")
-	cobrausage.SetFlagMetavar(command, "since", "<time>")
-	cobrausage.SetFlagMetavar(command, "until", "<time>")
-	cobrausage.SetFlagMetavar(command, "grep", "<regex>")
-	cobrausage.SetFlagGroup(
+	naja.SetMetavar(command.Flags().Lookup("field"), "<key=value...>")
+	naja.SetMetavar(command.Flags().Lookup("since"), "<time>")
+	naja.SetMetavar(command.Flags().Lookup("until"), "<time>")
+	naja.SetMetavar(command.Flags().Lookup("grep"), "<regex>")
+	setFlagGroup(
 		command,
-		"Filter",
+		"Filter Flags",
 		"level",
 		"component",
 		"exclude-component",
@@ -152,9 +153,9 @@ func addLogsFlags(command *cobra.Command) {
 	// Shadows the root --json so it can sit with the other output flags.
 	flags.Bool("json", false, "Emit JSON Lines records")
 	flags.Bool("pretty", false, "Pretty-print --json output")
-	cobrausage.SetFlagGroup(
+	setFlagGroup(
 		command,
-		"Output",
+		"Output Flags",
 		"verbose",
 		"relative",
 		"utc",
@@ -162,6 +163,13 @@ func addLogsFlags(command *cobra.Command) {
 		"json",
 		"pretty",
 	)
+	naja.SetFlagGroupOrder(command, "Flags", "Filter Flags", "Output Flags")
+}
+
+func setFlagGroup(command *cobra.Command, group string, names ...string) {
+	for _, name := range names {
+		naja.SetFlagGroup(command.Flags().Lookup(name), group)
+	}
 }
 
 func (app *application) newLogsPathCommand() *cobra.Command {

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/config"
 	"github.com/zigai/aht/v2/pkg/manage"
@@ -171,7 +172,7 @@ func TestCLIDoctorDoesNotCreateConfigBeforeDiagnostics(t *testing.T) {
 
 		return nil
 	}
-	app.configureCommandTree(command)
+	naja.Apply(command)
 	command.SetArgs([]string{})
 
 	if err := command.ExecuteContext(t.Context()); err != nil {

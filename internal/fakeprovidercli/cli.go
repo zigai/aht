@@ -9,11 +9,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/spf13/cobra"
-
-	"github.com/zigai/aht/v2/internal/cobrausage"
+	"github.com/zigai/naja"
 )
 
 const (
@@ -86,7 +86,9 @@ func execute(ctx context.Context, args []string, stdout io.Writer, stderr io.Wri
 	}
 
 	var usage usageError
-	if errors.As(err, &usage) || cobrausage.Is(err) {
+	if _, ok := errors.AsType[*naja.UsageError](err); ok || errors.As(err, &usage) ||
+		strings.Contains(err.Error(), "unknown ") || strings.Contains(err.Error(), "flag needs") ||
+		strings.Contains(err.Error(), " arg") {
 		return exitCodeUsage
 	}
 
