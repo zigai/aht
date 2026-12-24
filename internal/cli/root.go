@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -9,8 +10,6 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -76,6 +75,8 @@ type application struct {
 	cfgErr error
 	//exhaustruct:optional
 	outputJSON bool
+	//exhaustruct:optional
+	jsonErrors bool
 	//exhaustruct:optional
 	journalRunner logview.Runner
 	//exhaustruct:optional
@@ -190,7 +191,6 @@ func (app *application) newRootCommand() *cobra.Command {
 		app.newLogsCommand(),
 	)
 	naja.OrderBuiltins(root, app.newDoctorCommand())
-	capitalizeFlagDescriptions(root)
 	naja.Apply(root)
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		if errors.Is(err, pflag.ErrHelp) ||
@@ -202,25 +202,6 @@ func (app *application) newRootCommand() *cobra.Command {
 	})
 
 	return root
-}
-
-func capitalizeFlagDescriptions(cmd *cobra.Command) {
-	visit := func(f *pflag.Flag) {
-		if f.Usage == "" || strings.HasPrefix(f.Usage, "-") || strings.HasPrefix(f.Usage, "aht") {
-			return
-		}
-
-		r, size := utf8.DecodeRuneInString(f.Usage)
-		if unicode.IsLower(r) {
-			f.Usage = string(unicode.ToUpper(r)) + f.Usage[size:]
-		}
-	}
-	cmd.Flags().VisitAll(visit)
-	cmd.PersistentFlags().VisitAll(visit)
-
-	for _, child := range cmd.Commands() {
-		capitalizeFlagDescriptions(child)
-	}
 }
 
 func (app *application) newManageCommand() *cobra.Command {
@@ -259,9 +240,10 @@ func executeCLI(
 	stderr io.Writer,
 ) int {
 	app := &application{
-		stdin:  stdin,
-		stdout: stdout,
-		stderr: stderr,
+		stdin:      stdin,
+		stdout:     stdout,
+		stderr:     stderr,
+		jsonErrors: hasJSONFlag(args),
 	}
 	//nolint:contextcheck // Command tree is built before ExecuteContext receives the context.
 	root := app.newRootCommand()
@@ -274,11 +256,32 @@ func executeCLI(
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 
-	if err := root.ExecuteContext(ctx); err != nil {
+	cmd, err := root.ExecuteContextC(ctx)
+	if err != nil {
+		if errors.Is(err, naja.ErrSubcommandRequired) {
+			_ = cmd.Help()
+
+			return exitCodeUsage
+		}
+
 		return app.handleError(err)
 	}
 
 	return 0
+}
+
+func hasJSONFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+
+		if arg == "--json" || arg == "--json=true" {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (app *application) handleError(err error) int {
@@ -340,6 +343,20 @@ func isUsageErrorMessage(err error) bool {
 func (app *application) printError(err error) {
 	if err.Error() == "" {
 		return
+	}
+
+	if app.outputJSON || app.jsonErrors {
+		code := naja.CodeInternalError
+		if _, ok := errors.AsType[*naja.UsageError](err); ok || isUsageErrorMessage(err) {
+			code = naja.CodeInvalidArgument
+		}
+
+		payload := map[string]any{"error": map[string]string{"code": code, "message": err.Error()}}
+		if encoded, marshalErr := json.Marshal(payload); marshalErr == nil {
+			_, _ = fmt.Fprintln(app.stderr, string(encoded))
+
+			return
+		}
 	}
 
 	_, _ = fmt.Fprintln(app.stderr, err.Error())

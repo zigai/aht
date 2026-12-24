@@ -88,7 +88,7 @@ func (app *application) newShowCommand() *cobra.Command {
 		&options.role,
 		"role",
 		"",
-		"show only messages from `<user|agent|context|tool|tool-call|tool-output|all>` (default: user and agent)",
+		"show only messages from `<user|agent|context|tool|tool-call|tool-output|all>` [default: user and agent]",
 	)
 	flags.BoolVar(
 		&options.query.IncludeTools,
@@ -130,7 +130,7 @@ func (app *application) newShowCommand() *cobra.Command {
 		&options.query.Context,
 		"context",
 		0,
-		"show `<count>` messages on each side of --around-line (default 3)",
+		"show `<count>` messages on each side of --around-line [default: 3]",
 	)
 	flags.IntVar(&options.query.Head, "head", 0, "show the first `<count>` messages")
 	flags.IntVar(&options.query.Tail, "tail", 0, "show the last `<count>` messages")

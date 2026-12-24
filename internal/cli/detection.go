@@ -114,7 +114,7 @@ func (app *application) newDetectionTestCommand() *cobra.Command {
 		StringVar(&options.manifestPath, "manifest", "", "explicit detection manifest `<path>`")
 	command.Flags().
 		StringVar(&options.configDir, "config-dir", "", "detection manifest override `<dir>`")
-	command.Flags().StringVar(&options.title, "title", "", "terminal window or pane `<title>`")
+	command.Flags().StringVar(&options.title, "title", "", "terminal window or pane `<text>`")
 	command.Flags().BoolVar(&options.showScreen, "show-screen", false, "echo screen text in output")
 
 	return command

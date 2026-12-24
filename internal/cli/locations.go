@@ -48,8 +48,8 @@ func (app *application) newLocationsCommand() *cobra.Command {
 		},
 	}
 	command.Flags().
-		StringVar(&options.projectDir, "project", "", "project `<dir>` for project-scoped locations (default: "+
-			"current directory)")
+		StringVar(&options.projectDir, "project", "", "project `<dir>` for project-scoped locations [default: "+
+			"current directory]")
 
 	return command
 }

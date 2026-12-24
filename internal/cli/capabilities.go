@@ -56,7 +56,7 @@ func (app *application) newCapabilitiesCommand() *cobra.Command {
 			return app.writeCapabilitiesTable(all)
 		},
 	}
-	command.Flags().StringVar(&options.harness, "harness", "", "filter capabilities to `<harness>`")
+	command.Flags().StringVar(&options.harness, "harness", "", "filter capabilities to `<name>`")
 
 	return command
 }
