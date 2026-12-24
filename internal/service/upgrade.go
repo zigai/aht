@@ -79,8 +79,12 @@ func (s *Service) upgradeDefinition(
 	restart bool,
 ) (Result, error) {
 	if !result.Current {
-		if err := s.refreshUpgradeDefinition(ctx, b, result, restart); err != nil {
-			return result, s.rollbackUpgrade(ctx, b, result, previous, restart, err)
+		if written, err := s.refreshUpgradeDefinition(ctx, b, result, restart); err != nil {
+			if written {
+				return result, s.rollbackUpgrade(ctx, b, result, previous, restart, err)
+			}
+
+			return result, err
 		}
 	}
 
@@ -110,18 +114,19 @@ func (s *Service) refreshUpgradeDefinition(
 	b backend,
 	result Result,
 	restart bool,
-) error {
-	if err := writeAtomic(result.ManagedPath, []byte(b.content())); err != nil {
-		return err
+) (bool, error) {
+	written, err := writeAtomic(result.ManagedPath, []byte(b.content()))
+	if err != nil {
+		return written, err
 	}
 
 	if !restart {
 		if err := b.reload(ctx); err != nil {
-			return fmt.Errorf("reload upgraded tracker: %w", err)
+			return true, fmt.Errorf("reload upgraded tracker: %w", err)
 		}
 	}
 
-	return nil
+	return true, nil
 }
 
 func (s *Service) rollbackUpgrade(
@@ -137,7 +142,7 @@ func (s *Service) rollbackUpgrade(
 	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceRollbackTimeout)
 	defer cancel()
 
-	if err := writeAtomic(result.ManagedPath, previous); err != nil {
+	if _, err := writeAtomic(result.ManagedPath, previous); err != nil {
 		return errors.Join(cause, fmt.Errorf("restore service definition: %w", err))
 	}
 

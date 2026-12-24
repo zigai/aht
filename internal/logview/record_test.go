@@ -111,6 +111,34 @@ func TestParseLevel(t *testing.T) {
 	}
 }
 
+func TestEncodeJSONStructuredNonStringBaseFields(t *testing.T) {
+	t.Parallel()
+
+	line := []byte(
+		`{"MESSAGE":"{\"time\":123,\"level\":2,\"component\":99,\"message\":42,\"msg\":\"fallback\"}"}`,
+	)
+
+	record, err := DecodeJournalEntry(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if record.Message != "fallback" {
+		t.Fatalf("message = %q, want fallback", record.Message)
+	}
+
+	encoded, err := record.EncodeJSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, key := range []string{`"time":`, `"level":`, `"component":`, `"message":`} {
+		if strings.Count(string(encoded), key) != 1 {
+			t.Errorf("key %s count != 1 in %s", key, encoded)
+		}
+	}
+}
+
 func quote(value string) string {
 	var out strings.Builder
 

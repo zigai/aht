@@ -679,7 +679,7 @@ func TestUpdateReloadsCurrentUnitBeforeRestart(t *testing.T) {
 	}
 
 	// The unit file was published by an update that stopped before daemon-reload.
-	if err := writeAtomic(path, []byte(unit)); err != nil {
+	if _, err := writeAtomic(path, []byte(unit)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -862,5 +862,24 @@ func TestApplyCurrentRestartReportsRunning(t *testing.T) {
 
 	if !reflect.DeepEqual(backend.calls, []string{"restart"}) {
 		t.Fatalf("backend calls = %v, want restart", backend.calls)
+	}
+}
+
+func TestPublishFreshInstallWriteFailureSkipsRollback(t *testing.T) {
+	blocker := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(blocker, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	backend := &stateBackend{rendered: "unit-content"}
+	path := filepath.Join(blocker, "aht-observer.service")
+
+	err := New(&recordingExecutor{}).publishDefinition(t.Context(), backend, path, nil, false)
+	if err == nil {
+		t.Fatal("expected write error")
+	}
+
+	if len(backend.calls) != 0 {
+		t.Fatalf("backend calls = %v, want none when file was never written", backend.calls)
 	}
 }

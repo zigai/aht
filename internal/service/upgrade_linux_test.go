@@ -90,7 +90,7 @@ func verifyTrackerUpgrade(t *testing.T, stopped bool, stale bool, dryRun bool) {
 	}
 
 	path := filepath.Join(dir, "systemd", "user", linuxUnitName)
-	if err := writeAtomic(path, []byte(previous)); err != nil {
+	if _, err := writeAtomic(path, []byte(previous)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -228,7 +228,7 @@ func TestUpgradeLeavesMissingForeignAndInvalidServicesAlone(t *testing.T) {
 			}
 
 			if content != "" {
-				if err := writeAtomic(path, []byte(content)); err != nil {
+				if _, err := writeAtomic(path, []byte(content)); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -260,7 +260,7 @@ func TestUpgradeRollbackDoesNotStartStoppedTracker(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := writeAtomic(path, []byte(previous)); err != nil {
+	if _, err := writeAtomic(path, []byte(previous)); err != nil {
 		t.Fatal(err)
 	}
 
@@ -296,7 +296,7 @@ func TestUpgradeReloadsCurrentUnitBeforeRestart(t *testing.T) {
 	}
 
 	// The unit file was published by an upgrade that stopped before daemon-reload.
-	if err := writeAtomic(path, []byte(unit)); err != nil {
+	if _, err := writeAtomic(path, []byte(unit)); err != nil {
 		t.Fatal(err)
 	}
 

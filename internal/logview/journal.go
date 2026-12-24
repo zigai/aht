@@ -24,7 +24,10 @@ const (
 	commandWaitDelay = time.Second
 )
 
-var errStopReading = errors.New("enough log records read")
+var (
+	errStopReading  = errors.New("enough log records read")
+	ErrInvalidLines = errors.New("lines must not be negative")
+)
 
 // Options controls which records Display reads and how it renders them.
 //
@@ -98,6 +101,10 @@ func (j Journal) Display(
 		opts:       opts,
 		styles:     newStyles(opts, time.Now()),
 		lineNumber: 0,
+	}
+
+	if !opts.All && opts.Lines < 0 {
+		return fmt.Errorf("%w: %d", ErrInvalidLines, opts.Lines)
 	}
 
 	if !opts.All && opts.Lines == 0 {

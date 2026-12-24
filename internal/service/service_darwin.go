@@ -25,7 +25,8 @@ const (
 var (
 	_ backend = (*darwinBackend)(nil)
 
-	errInvalidPlistText = errors.New("invalid XML text for launch agent plist")
+	errInvalidPlistText    = errors.New("invalid XML text for launch agent plist")
+	errMissingLaunchdState = errors.New("launchctl did not report a state")
 )
 
 type darwinBackend struct {
@@ -161,10 +162,7 @@ func (b *darwinBackend) status(ctx context.Context) (runtimeState, error) {
 			}
 		}
 
-		return runtimeState{}, fmt.Errorf(
-			"%w: launchctl did not report a state",
-			errInstalledArguments,
-		)
+		return runtimeState{}, errMissingLaunchdState
 	}
 
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

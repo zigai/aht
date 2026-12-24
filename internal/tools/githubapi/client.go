@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const DefaultBaseURL = "https://api.github.com"
@@ -308,7 +309,12 @@ func errorMessage(data []byte) string {
 
 	text := strings.TrimSpace(string(data))
 	if len(text) > maxErrorMessageBytes {
-		text = text[:maxErrorMessageBytes] + "..."
+		cut := maxErrorMessageBytes
+		for cut > 0 && !utf8.RuneStart(text[cut]) {
+			cut--
+		}
+
+		text = text[:cut] + "..."
 	}
 
 	return text

@@ -116,7 +116,11 @@ func (r Record) EncodeJSON() ([]byte, error) {
 		return encodeJSONValue(&out, value)
 	}
 
-	if !r.Time.IsZero() {
+	if raw, ok := r.Fields["time"]; ok {
+		if err := write("time", raw); err != nil {
+			return nil, err
+		}
+	} else if !r.Time.IsZero() {
 		if err := write("time", r.Time.UTC().Format(time.RFC3339Nano)); err != nil {
 			return nil, err
 		}
@@ -127,19 +131,12 @@ func (r Record) EncodeJSON() ([]byte, error) {
 		{"component", r.Component},
 		{"message", r.Message},
 	} {
-		if err := write(base.key, base.value); err != nil {
+		if err := write(base.key, r.baseFieldValue(base.key, base.value)); err != nil {
 			return nil, err
 		}
 	}
 
-	keys := make([]string, 0, len(r.Fields))
-	for key := range r.Fields {
-		keys = append(keys, key)
-	}
-
-	slices.Sort(keys)
-
-	for _, key := range keys {
+	for _, key := range sortedExtraFieldKeys(r.Fields) {
 		if err := write(key, r.Fields[key]); err != nil {
 			return nil, err
 		}
@@ -148,6 +145,30 @@ func (r Record) EncodeJSON() ([]byte, error) {
 	out.WriteByte('}')
 
 	return out.Bytes(), nil
+}
+
+func (r Record) baseFieldValue(key string, fallback string) any {
+	if raw, ok := r.Fields[key]; ok && (key != "message" || fallback == "") {
+		return raw
+	}
+
+	return fallback
+}
+
+func sortedExtraFieldKeys(fields map[string]any) []string {
+	keys := make([]string, 0, len(fields))
+	for key := range fields {
+		switch key {
+		case "time", "level", "component", "message":
+			continue
+		}
+
+		keys = append(keys, key)
+	}
+
+	slices.Sort(keys)
+
+	return keys
 }
 
 func (r Record) value(key string) (any, bool) {
@@ -182,7 +203,7 @@ func (r Record) withStructuredMessage() Record {
 		return r
 	}
 
-	_, hasMessage := fields["message"]
+	_, hasMessage := fields["message"].(string)
 	r.Message = ""
 
 	for key, value := range fields {

@@ -334,7 +334,7 @@ func (a application) lookupListedRelease(ctx context.Context, t target) (release
 
 func (t target) owns(r release) bool {
 	return r.TagName == t.tag && r.TargetCommitish == t.sha &&
-		slices.Contains(strings.Split(r.Body, "\n"), t.marker)
+		slices.Contains(strings.Split(strings.ReplaceAll(r.Body, "\r\n", "\n"), "\n"), t.marker)
 }
 
 func orNone(value string) string {

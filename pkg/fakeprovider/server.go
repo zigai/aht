@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"sync"
+	"time"
 )
 
 const (
@@ -281,6 +282,7 @@ func (s *Server) recordConversation(request Request) (*session, Request) {
 	gen := s.session
 	request.Kind = KindConversation
 	request.Index = len(gen.requests)
+	request.ReceivedAt = time.Now()
 	request.Outcome = OutcomePending
 	gen.requests = append(gen.requests, request)
 
@@ -296,6 +298,7 @@ func (s *Server) recordSide(request Request) (*session, Request) {
 	gen := s.session
 	request.Kind = KindSide
 	request.Index = len(gen.side)
+	request.ReceivedAt = time.Now()
 	request.Outcome = OutcomePending
 	gen.side = append(gen.side, request)
 

@@ -361,3 +361,12 @@ func TestJournalCommand(t *testing.T) {
 		t.Fatalf("command = %q", got)
 	}
 }
+
+func TestDisplayRejectsNegativeLines(t *testing.T) {
+	t.Parallel()
+
+	_, _, err := runDisplay(t, &fakeRunner{}, Options{Lines: -1})
+	if !errors.Is(err, ErrInvalidLines) {
+		t.Fatalf("err = %v, want ErrInvalidLines", err)
+	}
+}

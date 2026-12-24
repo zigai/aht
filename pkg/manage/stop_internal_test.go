@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zigai/aht/v2/internal/harness"
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/internal/processinfo"
 	"github.com/zigai/aht/v2/pkg/mux"
@@ -94,10 +95,10 @@ func (signaler *recordingStopSignaler) ProcessAlive(
 	return false, nil
 }
 
-func liveSessionForStop(id string, harness registry.Harness) registry.Session {
+func liveSessionForStop(id string, harnessID registry.Harness) registry.Session {
 	return registry.Session{
 		ID:      id,
-		Harness: harness,
+		Harness: harnessID,
 		Liveness: registry.NewLiveness(
 			registry.PresenceLive,
 			registry.ActivityValue(nil),
@@ -857,4 +858,117 @@ func (signaler *processDoneFallbackSignaler) SendProcessSignal(pid int, sig os.S
 	signaler.signals = append(signaler.signals, recordedSignal{pid: pid, sig: sig})
 
 	return os.ErrProcessDone
+}
+
+func TestStopSessionsTreatsProcessExitDuringInterruptAsStopped(t *testing.T) {
+	t.Parallel()
+
+	for _, cause := range []error{os.ErrProcessDone, syscall.ESRCH} {
+		signaler := &processErrorSignaler{
+			recordingStopSignaler: &recordingStopSignaler{
+				validation: targetValidation{Valid: true},
+			},
+			err: cause,
+		}
+		session := liveSessionForStop("s1", registry.Harness("codex"))
+		session.Process = &registry.ProcessIdentity{PID: 4242, StartIdentity: "boot:1"}
+
+		res, err := StopSessions(t.Context(), []registry.Session{session}, StopOptions{
+			signaler:     signaler,
+			PollInterval: time.Millisecond,
+		})
+		if err != nil || res.Stopped != 1 || res.Failed != 0 {
+			t.Fatalf("cause=%v: res=%+v err=%v, want stopped=1 failed=0", cause, res, err)
+		}
+	}
+}
+
+func TestStopMuxStepChecksAliveBeforeZeroDelayFollowup(t *testing.T) {
+	t.Parallel()
+
+	alive := true
+	signaler := &aliveTransitionSignaler{
+		recordingStopSignaler: &recordingStopSignaler{
+			validation: targetValidation{Valid: true},
+		},
+		onKeys: func() { alive = false },
+		isAlive: func() bool {
+			return alive
+		},
+	}
+	session := liveSessionForStop("s1", registry.Harness("codex"))
+	session.Process = &registry.ProcessIdentity{PID: 4242, StartIdentity: "boot:1"}
+
+	attempt := stopAttempt{
+		signaler:     signaler,
+		pollInterval: time.Millisecond,
+		session:      session,
+		target: sessionTarget{
+			Method:         "tmux-interrupt",
+			ID:             "%1",
+			Kind:           registry.MultiplexerTmux,
+			ServerIdentity: "/tmp/tmux-test",
+		},
+		policy: harness.StopPolicy{
+			Steps: []harness.StopStep{
+				{Keys: []string{"C-c"}, Delay: 0},
+				{Keys: []string{"C-d"}, Delay: 0},
+			},
+			ExitTimeout: 50 * time.Millisecond,
+		},
+		trackable: true,
+	}
+	if err := attempt.run(t.Context()); err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+
+	if len(signaler.keys) != 1 {
+		t.Fatalf("keys = %#v, want single step before exit", signaler.keys)
+	}
+}
+
+type processErrorSignaler struct {
+	*recordingStopSignaler
+
+	err error
+}
+
+func (signaler *processErrorSignaler) SendProcessSignal(pid int, sig os.Signal) error {
+	signaler.pids = append(signaler.pids, pid)
+	signaler.signals = append(signaler.signals, recordedSignal{pid: pid, sig: sig})
+
+	return signaler.err
+}
+
+type aliveTransitionSignaler struct {
+	*recordingStopSignaler
+
+	onKeys  func()
+	isAlive func() bool
+}
+
+func (signaler *aliveTransitionSignaler) SendMultiplexerKeys(
+	ctx context.Context,
+	kind registry.MultiplexerKind,
+	serverIdentity string,
+	paneID string,
+	keys ...string,
+) error {
+	err := signaler.recordingStopSignaler.SendMultiplexerKeys(
+		ctx,
+		kind,
+		serverIdentity,
+		paneID,
+		keys...,
+	)
+	signaler.onKeys()
+
+	return err
+}
+
+func (signaler *aliveTransitionSignaler) ProcessAlive(
+	context.Context,
+	registry.Session,
+) (bool, error) {
+	return signaler.isAlive(), nil
 }

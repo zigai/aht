@@ -266,3 +266,20 @@ func TestRenderFallbacksForMissingFields(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestRenderFieldValueQuotesAndFractions(t *testing.T) {
+	t.Parallel()
+
+	got, err := renderFieldValue(`say "hi"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if got != `"say \"hi\""` {
+		t.Fatalf("got %s, want %s", got, `"say \"hi\""`)
+	}
+
+	if n, ok := toInt64(float64(1.5)); ok {
+		t.Fatalf("toInt64(1.5) = %d, want rejected", n)
+	}
+}

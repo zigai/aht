@@ -74,6 +74,10 @@ func (a application) run(ctx context.Context, args []string) error {
 		)
 	}
 
+	if a.client == nil {
+		a.client = a.releaseClient()
+	}
+
 	switch args[0] {
 	case "probe":
 		return a.detectReleases(ctx, false)
@@ -112,7 +116,7 @@ func (a application) releaseClient() *releaseClient {
 	}
 
 	return newReleaseClient(
-		githubapi.DefaultBaseURL,
+		cmp.Or(a.getenv("GITHUB_API_URL"), githubapi.DefaultBaseURL),
 		cmp.Or(a.getenv("GH_TOKEN"), a.getenv("GITHUB_TOKEN")),
 	)
 }

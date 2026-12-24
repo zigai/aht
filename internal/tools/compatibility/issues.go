@@ -21,7 +21,7 @@ const (
 	reasonUnreleased   = "not in the latest release"
 )
 
-var issueMarkerRE = regexp.MustCompile(`(?m)^<!-- aht-compatibility:([a-z0-9-]+) -->$`)
+var issueMarkerRE = regexp.MustCompile("(?m)^<!-- aht-compatibility:([a-z0-9-]+) -->\r?$")
 
 type githubIssue struct {
 	Number int    `json:"number"`
@@ -61,12 +61,7 @@ func (a application) issues(ctx context.Context) error {
 		return fmt.Errorf("%w: GITHUB_REPOSITORY is required", errCompatibility)
 	}
 
-	api := githubapi.New(
-		cmp.Or(a.getenv("GITHUB_API_URL"), githubapi.DefaultBaseURL),
-		cmp.Or(a.getenv("GH_TOKEN"), a.getenv("GITHUB_TOKEN")),
-	)
-
-	return syncIssues(ctx, api, repo, report, a.stdout)
+	return syncIssues(ctx, a.releaseClient().github, repo, report, a.stdout)
 }
 
 func syncIssues(

@@ -269,7 +269,10 @@ func startTerminal(
 		closed:    false,
 	}
 	if err := term.start(ctx, argv, dir, size); err != nil {
-		return nil, errors.Join(err, term.Close(ctx))
+		closeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), strayTermGrace)
+		defer cancel()
+
+		return nil, errors.Join(err, term.Close(closeCtx))
 	}
 
 	return term, nil

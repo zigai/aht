@@ -51,12 +51,22 @@ func (h *Harness) stopStrays(ctx context.Context) error {
 func waitGone(ctx context.Context, marker []byte, grace time.Duration) (bool, error) {
 	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {
+		if err := ctx.Err(); err != nil {
+			return false, fmt.Errorf("wait for stray processes: %w", err)
+		}
+
 		pids, err := launchProcesses(ctx, marker)
 		if err != nil || len(pids) == 0 {
 			return len(pids) == 0, err
 		}
 
-		time.Sleep(pollInterval)
+		timer := time.NewTimer(pollInterval)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, fmt.Errorf("wait for stray processes: %w", ctx.Err())
+		case <-timer.C:
+		}
 	}
 
 	pids, err := launchProcesses(ctx, marker)

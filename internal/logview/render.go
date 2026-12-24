@@ -3,6 +3,7 @@ package logview
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"sort"
 	"strconv"
@@ -391,6 +392,10 @@ func toInt64(value any) (int64, bool) {
 	case int64:
 		return v, true
 	case float64:
+		if math.Trunc(v) != v || v < -0x1p63 || v >= 0x1p63 {
+			return 0, false
+		}
+
 		return int64(v), true
 	case json.Number:
 		n, err := v.Int64()
@@ -437,7 +442,7 @@ func renderFieldValue(value any) (string, error) {
 	if raw, ok := value.(string); ok {
 		safe := safeText(raw)
 		if safe == "" || strings.ContainsAny(safe, " \t\r\n\"") {
-			return strconv.Quote(safe), nil
+			return `"` + safe + `"`, nil
 		}
 
 		return safe, nil

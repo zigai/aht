@@ -288,6 +288,10 @@ func (a stopAttempt) run(ctx context.Context) error {
 
 	if a.target.Method == stopMethodProcess {
 		if err := a.signaler.SendProcessSignal(a.target.PID, os.Interrupt); err != nil {
+			if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
+				return nil
+			}
+
 			return fmt.Errorf("send process interrupt: %w", err)
 		}
 
@@ -313,7 +317,7 @@ func (a stopAttempt) runMultiplexerStep(
 	step harness.StopStep,
 	waitBeforeStep bool,
 ) (bool, error) {
-	if waitBeforeStep && step.Delay > 0 {
+	if waitBeforeStep {
 		exited, err := a.waitForExit(ctx, step.Delay)
 		if err != nil || exited {
 			return exited, err

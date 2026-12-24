@@ -720,3 +720,78 @@ func TestPauseReportsInterruptFailureWithoutPersistingFailedSession(t *testing.T
 		t.Fatalf("failed pause should not persist session, stat err = %v", statErr)
 	}
 }
+
+func TestResumePreservesConcurrentPauseUpdates(t *testing.T) {
+	t.Parallel()
+
+	statePath := PauseStatePath(filepath.Join(t.TempDir(), "state.json"))
+	first := time.Date(2026, 1, 1, 10, 0, 0, 0, time.UTC)
+	second := first.Add(time.Minute)
+
+	if err := WritePauseState(statePath, PauseState{
+		Version:  pauseStateVersion,
+		Sessions: []PausedSession{{ID: "s1", Harness: "codex", PausedAt: first}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	s1 := testPaneSession(
+		"s1",
+		registry.Harness("codex"),
+		registry.PresenceLive,
+		registry.ActivityInterrupted,
+		"%1",
+	)
+
+	var writeErr error
+
+	hooked := &recordingPauseSignaler{
+		validation: targetValidation{Valid: true},
+	}
+
+	result, err := ResumeSessions(t.Context(), []registry.Session{s1}, ResumeOptions{
+		StatePath: statePath,
+		signaler: &pauseOnSubmitSignaler{
+			recordingPauseSignaler: hooked,
+			onSubmit: func() {
+				writeErr = mergePauseState(statePath, []PausedSession{
+					{ID: "s1", Harness: "codex", PausedAt: second},
+					{ID: "s2", Harness: "codex", PausedAt: second},
+				}, second)
+			},
+		},
+	})
+	if err != nil || writeErr != nil {
+		t.Fatalf("ResumeSessions err=%v concurrent merge err=%v", err, writeErr)
+	}
+
+	if result.Remaining != 2 {
+		t.Fatalf("remaining = %d, want 2", result.Remaining)
+	}
+
+	state, err := ReadPauseState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if len(state.Sessions) != 2 {
+		t.Fatalf("sessions = %+v, want both re-paused s1 and new s2", state.Sessions)
+	}
+}
+
+type pauseOnSubmitSignaler struct {
+	*recordingPauseSignaler
+
+	onSubmit func()
+}
+
+func (s *pauseOnSubmitSignaler) SubmitMultiplexerText(
+	ctx context.Context,
+	kind registry.MultiplexerKind,
+	serverIdentity string,
+	paneID string,
+	text string,
+) error {
+	s.onSubmit()
+	return s.recordingPauseSignaler.SubmitMultiplexerText(ctx, kind, serverIdentity, paneID, text)
+}

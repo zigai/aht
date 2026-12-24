@@ -16,7 +16,10 @@ import (
 
 const shimFileMode = 0o700
 
-var errRecursiveShimTarget = errors.New("target binary resolves to managed shim")
+var (
+	errRecursiveShimTarget = errors.New("target binary resolves to managed shim")
+	errMissingShimTarget   = errors.New("cannot recover target from managed shim")
+)
 
 type managedShim struct {
 	harnessID registry.Harness
@@ -214,7 +217,7 @@ func (s managedShim) installedTarget() (string, bool, error) {
 		offset += len(line)
 	}
 
-	return "", true, fmt.Errorf("%w: cannot recover target from %s", errRecursiveShimTarget, s.path)
+	return "", true, fmt.Errorf("%w: %s", errMissingShimTarget, s.path)
 }
 
 func (s managedShim) resolveTarget(target string, executable string) (string, error) {

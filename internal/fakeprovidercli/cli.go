@@ -123,8 +123,7 @@ func execute(ctx context.Context, args []string, stdout io.Writer, stderr io.Wri
 
 	var usage usageError
 	if _, ok := errors.AsType[*naja.UsageError](err); ok || errors.As(err, &usage) ||
-		strings.Contains(err.Error(), "unknown ") || strings.Contains(err.Error(), "flag needs") ||
-		strings.Contains(err.Error(), " arg") {
+		isUsageErrorMessage(err) {
 		code = exitCodeUsage
 		errCode = naja.CodeInvalidArgument
 	}
@@ -134,6 +133,28 @@ func execute(ctx context.Context, args []string, stdout io.Writer, stderr io.Wri
 	}
 
 	return code
+}
+
+func isUsageErrorMessage(err error) bool {
+	if err == nil {
+		return false
+	}
+
+	message := err.Error()
+	for _, prefix := range []string{
+		"unknown flag",
+		"unknown shorthand flag",
+		"flag needs an argument",
+		"invalid argument",
+		"unknown command",
+	} {
+		if strings.HasPrefix(message, prefix) {
+			return true
+		}
+	}
+
+	return (strings.Contains(message, "accepts ") || strings.Contains(message, "requires at least")) &&
+		strings.Contains(message, " arg")
 }
 
 func (app *application) printError(stderr io.Writer, errCode string, message string) {

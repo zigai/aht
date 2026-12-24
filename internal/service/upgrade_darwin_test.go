@@ -57,7 +57,7 @@ func verifyLaunchAgentUpgrade(t *testing.T, state string) {
 		t.Fatal(err)
 	}
 
-	if err := writeAtomic(path, []byte(previous)); err != nil {
+	if _, err := writeAtomic(path, []byte(previous)); err != nil {
 		t.Fatal(err)
 	}
 

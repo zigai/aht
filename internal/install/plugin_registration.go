@@ -155,7 +155,7 @@ func (p registeredPlugin) upgrade(ctx context.Context, opts Options) (Result, er
 	opts.preserveRegistration = true
 
 	result, err := installPluginDirectory(ctx, opts, p.harnessID, p.plan)
-	if result.Changed {
+	if err == nil && result.Changed {
 		result.NextStep = "restart the harness to load updated plugin code; registration and permissions preserved"
 	}
 

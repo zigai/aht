@@ -53,6 +53,12 @@ func (h *Harness) startProcess(
 }
 
 func (p *process) stop() error {
+	select {
+	case <-p.done:
+		return nil
+	default:
+	}
+
 	if err := killGroup(p.cmd); err != nil {
 		return fmt.Errorf("stop %s: %w", p.name, err)
 	}

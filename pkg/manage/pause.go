@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -260,7 +259,7 @@ func writePauseStateFile(path string, data []byte) error {
 		return fmt.Errorf("publish pause state: %w", err)
 	}
 
-	return nil
+	return syncPauseStateDir(dir)
 }
 
 func writePauseTempFile(file *os.File, data []byte) error {
@@ -459,29 +458,31 @@ func pauseSkipReason(session registry.Session, excluded map[string]bool) (string
 }
 
 func mergePauseState(statePath string, newlyPaused []PausedSession, updatedAt time.Time) error {
-	existing, err := ReadPauseState(statePath)
-	if err != nil {
-		return err
-	}
+	return withPauseStateLock(statePath, func() error {
+		existing, err := ReadPauseState(statePath)
+		if err != nil {
+			return err
+		}
 
-	merged := make(map[string]PausedSession, len(existing.Sessions)+len(newlyPaused))
-	for _, entry := range existing.Sessions {
-		merged[entry.ID] = entry
-	}
+		merged := make(map[string]PausedSession, len(existing.Sessions)+len(newlyPaused))
+		for _, entry := range existing.Sessions {
+			merged[entry.ID] = entry
+		}
 
-	for _, entry := range newlyPaused {
-		merged[entry.ID] = entry
-	}
+		for _, entry := range newlyPaused {
+			merged[entry.ID] = entry
+		}
 
-	list := make([]PausedSession, 0, len(merged))
-	for _, entry := range merged {
-		list = append(list, entry)
-	}
+		list := make([]PausedSession, 0, len(merged))
+		for _, entry := range merged {
+			list = append(list, entry)
+		}
 
-	return WritePauseState(statePath, PauseState{
-		Version:   pauseStateVersion,
-		UpdatedAt: updatedAt,
-		Sessions:  list,
+		return WritePauseState(statePath, PauseState{
+			Version:   pauseStateVersion,
+			UpdatedAt: updatedAt,
+			Sessions:  list,
+		})
 	})
 }
 
@@ -545,7 +546,7 @@ func ResumeSessions(
 
 	sessionsByID := indexRegistrySessions(sessions)
 	pausedByID := indexPausedSessions(state.Sessions)
-	remaining := clonePausedSessions(pausedByID)
+	removed := make(map[string]time.Time)
 
 	targets := selectResumeTargets(state.Sessions, opts.SessionIDs)
 
@@ -555,7 +556,6 @@ func ResumeSessions(
 		Results:   make([]ResumeSessionResult, 0, len(targets)),
 	}
 	seenTargets := make(map[string]bool, len(targets))
-	stateChanged := false
 
 	for _, id := range targets {
 		if ctx.Err() != nil {
@@ -583,17 +583,25 @@ func ResumeSessions(
 		result.Results = append(result.Results, entry)
 
 		if !opts.DryRun && !keep {
-			delete(remaining, paused.ID)
-
-			stateChanged = true
+			removed[paused.ID] = paused.PausedAt
 		}
 	}
 
-	result.Remaining = len(remaining)
+	result.Remaining = len(pausedByID) - len(removed)
 
 	var persistErr error
-	if !opts.DryRun && stateChanged {
-		persistErr = writeRemainingPauseState(statePath, remaining, nowFn().UTC())
+
+	if !opts.DryRun && len(removed) > 0 {
+		var remainingCount int
+
+		remainingCount, persistErr = updateRemainingPauseState(
+			statePath,
+			removed,
+			nowFn().UTC(),
+		)
+		if persistErr == nil {
+			result.Remaining = remainingCount
+		}
 	}
 
 	return finalizeResumeResult(ctx, result, persistErr)
@@ -753,21 +761,38 @@ func skippedUnpausedResult(
 	return entry
 }
 
-func writeRemainingPauseState(
+func updateRemainingPauseState(
 	statePath string,
-	remaining map[string]PausedSession,
+	removed map[string]time.Time,
 	updatedAt time.Time,
-) error {
-	list := make([]PausedSession, 0, len(remaining))
-	for _, entry := range remaining {
-		list = append(list, entry)
-	}
+) (int, error) {
+	remainingCount := 0
 
-	return WritePauseState(statePath, PauseState{
-		Version:   pauseStateVersion,
-		UpdatedAt: updatedAt,
-		Sessions:  list,
+	err := withPauseStateLock(statePath, func() error {
+		current, err := ReadPauseState(statePath)
+		if err != nil {
+			return err
+		}
+
+		list := make([]PausedSession, 0, len(current.Sessions))
+		for _, entry := range current.Sessions {
+			if seenAt, drop := removed[entry.ID]; drop && entry.PausedAt.Equal(seenAt) {
+				continue
+			}
+
+			list = append(list, entry)
+		}
+
+		remainingCount = len(list)
+
+		return WritePauseState(statePath, PauseState{
+			Version:   pauseStateVersion,
+			UpdatedAt: updatedAt,
+			Sessions:  list,
+		})
 	})
+
+	return remainingCount, err
 }
 
 func finalizeResumeResult(
@@ -993,13 +1018,6 @@ func indexPausedSessions(sessions []PausedSession) map[string]PausedSession {
 	}
 
 	return indexed
-}
-
-func clonePausedSessions(src map[string]PausedSession) map[string]PausedSession {
-	copied := make(map[string]PausedSession, len(src))
-	maps.Copy(copied, src)
-
-	return copied
 }
 
 func selectResumeTargets(paused []PausedSession, requested []string) []string {

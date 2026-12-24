@@ -282,8 +282,12 @@ func (s *Service) publishDefinition(
 	previous []byte,
 	installed bool,
 ) error {
-	if err := writeAtomic(path, []byte(backend.content())); err != nil {
-		return s.rollbackDefinition(ctx, backend, path, previous, installed, err)
+	if written, err := writeAtomic(path, []byte(backend.content())); err != nil {
+		if written {
+			return s.rollbackDefinition(ctx, backend, path, previous, installed, err)
+		}
+
+		return err
 	}
 
 	if installed {
@@ -361,7 +365,7 @@ func (s *Service) rollbackDefinition(
 	failures := []error{cause}
 
 	if previouslyInstalled {
-		if err := writeAtomic(path, previous); err != nil {
+		if _, err := writeAtomic(path, previous); err != nil {
 			return errors.Join(cause, fmt.Errorf("restoring service definition: %w", err))
 		}
 
@@ -402,14 +406,14 @@ func managedServiceDefinition(path string) ([]byte, bool, error) {
 	return content, installed, nil
 }
 
-func writeAtomic(path string, content []byte) error {
+func writeAtomic(path string, content []byte) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(path), serviceDirectoryMode); err != nil {
-		return fmt.Errorf("create service directory: %w", err)
+		return false, fmt.Errorf("create service directory: %w", err)
 	}
 
 	temp, err := os.CreateTemp(filepath.Dir(path), ".aht-service-*")
 	if err != nil {
-		return fmt.Errorf("create temporary service: %w", err)
+		return false, fmt.Errorf("create temporary service: %w", err)
 	}
 
 	tempName := temp.Name()
@@ -417,28 +421,28 @@ func writeAtomic(path string, content []byte) error {
 
 	if err := temp.Chmod(0o644); err != nil {
 		_ = temp.Close()
-		return fmt.Errorf("set service mode: %w", err)
+		return false, fmt.Errorf("set service mode: %w", err)
 	}
 
 	if _, err := temp.Write(content); err != nil {
 		_ = temp.Close()
-		return fmt.Errorf("write service: %w", err)
+		return false, fmt.Errorf("write service: %w", err)
 	}
 
 	if err := temp.Sync(); err != nil {
 		_ = temp.Close()
-		return fmt.Errorf("sync service: %w", err)
+		return false, fmt.Errorf("sync service: %w", err)
 	}
 
 	if err := temp.Close(); err != nil {
-		return fmt.Errorf("close service: %w", err)
+		return false, fmt.Errorf("close service: %w", err)
 	}
 
 	if err := os.Rename(tempName, path); err != nil {
-		return fmt.Errorf("replace service: %w", err)
+		return false, fmt.Errorf("replace service: %w", err)
 	}
 
-	return syncDirectory(filepath.Dir(path))
+	return true, syncDirectory(filepath.Dir(path))
 }
 
 func syncDirectory(path string) error {
