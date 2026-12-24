@@ -32,15 +32,15 @@ func Remove(ctx context.Context, opts Options) (Result, error) {
 		return noInstallRequiredResult(opts.Harness, action.Label), nil
 	}
 
-	shimPath := filepath.Join(registry.DefaultStateDir(), "shims", string(opts.Harness))
+	shim := newManagedShim(opts.Harness)
 
-	shimStatus, err := classifyShimArtifact(shimPath, opts.Harness, "")
+	shimStatus, err := shim.classify("")
 	if err != nil {
 		return Result{}, err
 	}
 
 	if shimStatus == ArtifactForeign {
-		return Result{}, fmt.Errorf("%w: %s", errForeignFile, shimPath)
+		return Result{}, fmt.Errorf("%w: %s", errForeignFile, shim.path)
 	}
 
 	result, err := removeNativeIntegration(ctx, opts, plan)
@@ -48,14 +48,14 @@ func Remove(ctx context.Context, opts Options) (Result, error) {
 		return result, err
 	}
 
-	shimChanged, err := removeOwnedShim(shimPath, opts.DryRun, shimStatus)
+	shimChanged, err := shim.remove(opts.DryRun, shimStatus)
 	if err != nil {
 		return Result{}, err
 	}
 
 	if shimChanged {
 		if !result.Changed {
-			result.Path = shimPath
+			result.Path = shim.path
 		}
 
 		result.Changed = true
@@ -73,22 +73,6 @@ func removeNativeIntegration(
 	return runNativeActions(ctx, opts, plan, func(handler actionHandler) (Result, error) {
 		return handler.remove(ctx, opts, opts.Harness)
 	})
-}
-
-func removeOwnedShim(path string, dryRun bool, status ArtifactStatus) (bool, error) {
-	if status == ArtifactMissing {
-		return false, nil
-	}
-
-	if dryRun {
-		return true, nil
-	}
-
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return false, fmt.Errorf("removing managed shim %s: %w", path, err)
-	}
-
-	return true, nil
 }
 
 func removeJSONCommandHooks(
@@ -357,7 +341,7 @@ func removePluginDirectory(
 	}
 
 	if plan.Registration != nil {
-		return removeRegisteredPlugin(ctx, opts, harnessID, plan, exists)
+		return newRegisteredPlugin(plan, harnessID).remove(ctx, opts, exists)
 	}
 
 	if exists && !opts.DryRun {

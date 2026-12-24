@@ -24,10 +24,11 @@ var _ backend = (*linuxBackend)(nil)
 type linuxBackend struct {
 	path     string
 	rendered string
+	executor CommandExecutor
 }
 
 func RenderSystemdUnit(opts Options) (string, error) {
-	normalized, err := normalizeOptions(opts)
+	normalized, err := resolveOptions(opts)
 	if err != nil {
 		return "", err
 	}
@@ -61,22 +62,22 @@ func ObserverLogLocation() LogLocation {
 	}
 }
 
-func platformBackend(opts Options) (backend, error) {
+func platformBackend(opts Options, executor CommandExecutor) (backend, error) {
 	rendered, err := RenderSystemdUnit(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	return definitionBackend(rendered)
+	return definitionBackend(rendered, executor)
 }
 
-func definitionBackend(rendered string) (backend, error) {
+func definitionBackend(rendered string, executor CommandExecutor) (backend, error) {
 	path, err := definitionPath()
 	if err != nil {
 		return nil, err
 	}
 
-	return &linuxBackend{path: path, rendered: rendered}, nil
+	return &linuxBackend{path: path, rendered: rendered, executor: executor}, nil
 }
 
 func definitionPath() (string, error) {
@@ -93,16 +94,16 @@ func (b *linuxBackend) describe() Result {
 }
 func (b *linuxBackend) content() string { return b.rendered }
 
-func (b *linuxBackend) reload(ctx context.Context, executor CommandExecutor) error {
-	if output, err := executor.Run(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
+func (b *linuxBackend) reload(ctx context.Context) error {
+	if output, err := b.executor.Run(ctx, "systemctl", "--user", "daemon-reload"); err != nil {
 		return wrapManagerError("systemctl daemon-reload", output, err)
 	}
 
 	return nil
 }
 
-func (b *linuxBackend) load(ctx context.Context, executor CommandExecutor) error {
-	if output, err := executor.Run(
+func (b *linuxBackend) load(ctx context.Context) error {
+	if output, err := b.executor.Run(
 		ctx,
 		"systemctl",
 		"--user",
@@ -116,13 +117,13 @@ func (b *linuxBackend) load(ctx context.Context, executor CommandExecutor) error
 	return nil
 }
 
-func (b *linuxBackend) restart(ctx context.Context, executor CommandExecutor) error {
-	if err := b.reload(ctx, executor); err != nil {
+func (b *linuxBackend) restart(ctx context.Context) error {
+	if err := b.reload(ctx); err != nil {
 		return err
 	}
 
 	// Restarting a disabled unit starts it now but leaves it off after reboot.
-	if output, err := executor.Run(
+	if output, err := b.executor.Run(
 		ctx,
 		"systemctl",
 		"--user",
@@ -132,7 +133,7 @@ func (b *linuxBackend) restart(ctx context.Context, executor CommandExecutor) er
 		return wrapManagerError("systemctl enable observer", output, err)
 	}
 
-	if output, err := executor.Run(
+	if output, err := b.executor.Run(
 		ctx,
 		"systemctl",
 		"--user",
@@ -145,24 +146,21 @@ func (b *linuxBackend) restart(ctx context.Context, executor CommandExecutor) er
 	return nil
 }
 
-func (b *linuxBackend) unload(ctx context.Context, executor CommandExecutor) error {
-	output, err := executor.Run(ctx, "systemctl", "--user", "disable", "--now", linuxUnitName)
+func (b *linuxBackend) unload(ctx context.Context) error {
+	output, err := b.executor.Run(ctx, "systemctl", "--user", "disable", "--now", linuxUnitName)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("unload systemd service: %w", err)
 	}
 
-	if err != nil && !managerMissing(output) {
+	if err != nil && !serviceMissingOutput(output) {
 		return wrapManagerError("systemctl disable observer", output, err)
 	}
 
 	return nil
 }
 
-func (b *linuxBackend) running(
-	ctx context.Context,
-	executor CommandExecutor,
-) (runtimeState, error) {
-	output, err := executor.Run(ctx, "systemctl", "--user", "is-active", "--quiet", linuxUnitName)
+func (b *linuxBackend) status(ctx context.Context) (runtimeState, error) {
+	output, err := b.executor.Run(ctx, "systemctl", "--user", "is-active", "--quiet", linuxUnitName)
 	if err == nil {
 		return runtimeState{Running: true, Loaded: true, Message: "running"}, nil
 	}

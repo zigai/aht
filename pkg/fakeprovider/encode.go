@@ -96,36 +96,36 @@ type responseObject struct {
 }
 
 type responsesUsage struct {
-	InputTokens         int                 `json:"input_tokens"`
-	InputTokensDetails  inputTokensDetails  `json:"input_tokens_details"`
-	OutputTokens        int                 `json:"output_tokens"`
-	OutputTokensDetails outputTokensDetails `json:"output_tokens_details"`
-	TotalTokens         int                 `json:"total_tokens"`
+	InputTokens         int                          `json:"input_tokens"`
+	InputTokensDetails  responsesInputTokensDetails  `json:"input_tokens_details"`
+	OutputTokens        int                          `json:"output_tokens"`
+	OutputTokensDetails responsesOutputTokensDetails `json:"output_tokens_details"`
+	TotalTokens         int                          `json:"total_tokens"`
 }
 
-type inputTokensDetails struct {
+type responsesInputTokensDetails struct {
 	CachedTokens int `json:"cached_tokens"`
 }
 
-type outputTokensDetails struct {
+type responsesOutputTokensDetails struct {
 	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
-type messageItem struct {
-	ID      string       `json:"id"`
-	Type    string       `json:"type"`
-	Role    string       `json:"role"`
-	Status  string       `json:"status"`
-	Content []outputText `json:"content"`
+type responsesMessageItem struct {
+	ID      string                `json:"id"`
+	Type    string                `json:"type"`
+	Role    string                `json:"role"`
+	Status  string                `json:"status"`
+	Content []responsesOutputText `json:"content"`
 }
 
-type outputText struct {
+type responsesOutputText struct {
 	Type        string `json:"type"`
 	Text        string `json:"text"`
 	Annotations []any  `json:"annotations"`
 }
 
-type functionItem struct {
+type responsesFunctionItem struct {
 	ID        string `json:"id"`
 	Type      string `json:"type"`
 	CallID    string `json:"call_id"`
@@ -348,9 +348,9 @@ func newResponseObject(model string, output []any) responseObject {
 		Tools:             []any{},
 		Usage: responsesUsage{
 			InputTokens:         1,
-			InputTokensDetails:  inputTokensDetails{CachedTokens: 0},
+			InputTokensDetails:  responsesInputTokensDetails{CachedTokens: 0},
 			OutputTokens:        1,
-			OutputTokensDetails: outputTokensDetails{ReasoningTokens: 0},
+			OutputTokensDetails: responsesOutputTokensDetails{ReasoningTokens: 0},
 			TotalTokens:         usageTotalTokens,
 		},
 	}
@@ -369,18 +369,18 @@ func responseOutput(reply Reply, calls []callJSON) []any {
 	return output
 }
 
-func newMessageItem(text string) messageItem {
-	return messageItem{
+func newMessageItem(text string) responsesMessageItem {
+	return responsesMessageItem{
 		ID:      "msg_fake",
 		Type:    "message",
 		Role:    "assistant",
 		Status:  "completed",
-		Content: []outputText{{Type: "output_text", Text: text, Annotations: []any{}}},
+		Content: []responsesOutputText{{Type: "output_text", Text: text, Annotations: []any{}}},
 	}
 }
 
-func newFunctionItem(call callJSON) functionItem {
-	return functionItem{
+func newFunctionItem(call callJSON) responsesFunctionItem {
+	return responsesFunctionItem{
 		ID:        "fc_" + call.ID,
 		Type:      "function_call",
 		CallID:    call.ID,

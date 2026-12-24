@@ -19,14 +19,14 @@ var (
 	errPauseSelection = errors.New(
 		"cannot combine explicit session arguments with filter flags or --include-self",
 	)
-	errPauseTargetSkipped  = errors.New("session was not paused")
-	errResumeTargetSkipped = errors.New("session was not resumed")
-	errEmptyResumeMessage  = errors.New("--message cannot be empty")
-	errAmbiguousPausedRef  = errors.New("ambiguous paused session reference")
+	errPauseTargetSkipped       = errors.New("session was not paused")
+	errResumeTargetSkipped      = errors.New("session was not resumed")
+	errEmptyResumeMessage       = errors.New("--message cannot be empty")
+	errAmbiguousPausedReference = errors.New("ambiguous paused session reference")
 )
 
 //exhaustruct:optional
-type pauseCLIOptions struct {
+type pauseOptions struct {
 	harness            string
 	project            string
 	cwd                string
@@ -38,7 +38,7 @@ type pauseCLIOptions struct {
 }
 
 func (app *application) newPauseCommand() *cobra.Command {
-	opts := pauseCLIOptions{}
+	opts := pauseOptions{}
 
 	var filter registry.Filter
 
@@ -102,7 +102,7 @@ func (app *application) newPauseCommand() *cobra.Command {
 	return command
 }
 
-func (opts pauseCLIOptions) hasFilterFlags() bool {
+func (opts pauseOptions) hasFilterFlags() bool {
 	return opts.harness != "" ||
 		opts.project != "" ||
 		opts.cwd != "" ||
@@ -112,7 +112,7 @@ func (opts pauseCLIOptions) hasFilterFlags() bool {
 		opts.includeSelf
 }
 
-func buildPauseFilter(opts pauseCLIOptions) (registry.Filter, error) {
+func buildPauseFilter(opts pauseOptions) (registry.Filter, error) {
 	filter := registry.Filter{
 		Presence:           registry.PresenceLive,
 		Activity:           registry.ActivityRunning,
@@ -150,7 +150,7 @@ func (app *application) runPause(
 	ctx context.Context,
 	args []string,
 	filter registry.Filter,
-	opts pauseCLIOptions,
+	opts pauseOptions,
 ) error {
 	sessions, excludeIDs, err := app.resolvePauseTargets(ctx, args, filter, opts.includeSelf)
 	if err != nil {
@@ -190,7 +190,7 @@ func (app *application) resolvePauseTargets(
 		return sessions, nil, err
 	}
 
-	listed, err := app.registryStore().List(ctx, filter)
+	listed, err := app.registryClient().List(ctx, filter)
 	if err != nil {
 		return nil, nil, fmt.Errorf("list running sessions: %w", err)
 	}
@@ -198,7 +198,7 @@ func (app *application) resolvePauseTargets(
 	var excludeIDs []string
 
 	if !includeSelf {
-		current, currentErr := app.registryStore().Current(ctx)
+		current, currentErr := app.registryClient().Current(ctx)
 		if currentErr == nil && current.ID != "" {
 			excludeIDs = []string{current.ID}
 		} else if errors.Is(currentErr, context.Canceled) ||
@@ -320,7 +320,7 @@ func (app *application) runResume(
 		return err
 	}
 
-	sessions, err := app.registryStore().List(ctx, registry.Filter{})
+	sessions, err := app.registryClient().List(ctx, registry.Filter{})
 	if err != nil {
 		return fmt.Errorf("list sessions: %w", err)
 	}
@@ -419,7 +419,7 @@ func resolvePausedReference(paused []manage.PausedSession, reference string) (st
 	case 1:
 		return prefixMatches[0], nil
 	default:
-		return "", fmt.Errorf("%w: %q", errAmbiguousPausedRef, ref)
+		return "", fmt.Errorf("%w: %q", errAmbiguousPausedReference, ref)
 	}
 }
 

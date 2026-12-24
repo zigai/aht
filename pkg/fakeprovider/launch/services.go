@@ -21,7 +21,7 @@ func (h *Harness) StartTracker(ctx context.Context) error {
 	}
 
 	if h.tracker != nil {
-		return errTrackerRun
+		return errTrackerAlreadyRunning
 	}
 
 	p, err := h.startProcess(ctx, "tracker", h.aht, service.TrackerArgs(h.Store, 0, 0)...)
@@ -30,7 +30,7 @@ func (h *Harness) StartTracker(ctx context.Context) error {
 	}
 
 	h.tracker = p
-	if err := waitForSocket(ctx, p, h.trackerSocket()); err != nil {
+	if err := p.waitForSocket(ctx, h.trackerSocket()); err != nil {
 		return errors.Join(err, h.stopTracker())
 	}
 
@@ -61,7 +61,7 @@ func (h *Harness) startService(
 		return nil
 	}
 
-	return waitForAddress(ctx, p, spec.Address)
+	return p.waitForAddress(ctx, spec.Address)
 }
 
 func (h *Harness) stopTracker() error {
@@ -82,58 +82,49 @@ func (h *Harness) trackerSocket() string {
 	})
 }
 
-func waitForAddress(ctx context.Context, p *process, address string) error {
+func (p *process) waitForAddress(ctx context.Context, address string) error {
 	var dialer net.Dialer
 
-	ticker := time.NewTicker(pollInterval)
-	defer ticker.Stop()
-
-	for {
-		conn, err := dialer.DialContext(ctx, "tcp", address)
-		if err == nil {
+	return p.waitReady(ctx, "on "+address, func() (bool, error) {
+		if conn, err := dialer.DialContext(ctx, "tcp", address); err == nil {
 			if err := conn.Close(); err != nil {
-				return fmt.Errorf("close probe connection to %s: %w", address, err)
+				return false, fmt.Errorf("close probe connection to %s: %w", address, err)
 			}
 
-			return nil
+			return true, nil
 		}
 
-		select {
-		case <-ctx.Done():
-			return fmt.Errorf(
-				"wait for %s on %s (log %s): %w",
-				p.name,
-				address,
-				p.logPath,
-				ctx.Err(),
-			)
-		case <-p.done:
-			return fmt.Errorf(
-				"%s (log %s): %w",
-				p.name,
-				p.logPath,
-				errors.Join(errExitedEarly, p.waitErr),
-			)
-		case <-ticker.C:
-		}
-	}
+		return false, nil
+	})
 }
 
-func waitForSocket(ctx context.Context, p *process, path string) error {
+func (p *process) waitForSocket(ctx context.Context, path string) error {
+	return p.waitReady(ctx, "socket "+path, func() (bool, error) {
+		info, err := os.Stat(path)
+		return err == nil && info.Mode()&os.ModeSocket != 0, nil
+	})
+}
+
+func (p *process) waitReady(ctx context.Context, label string, probe func() (bool, error)) error {
 	ticker := time.NewTicker(pollInterval)
 	defer ticker.Stop()
 
 	for {
-		if info, err := os.Stat(path); err == nil && info.Mode()&os.ModeSocket != 0 {
+		ready, err := probe()
+		if err != nil {
+			return err
+		}
+
+		if ready {
 			return nil
 		}
 
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf(
-				"wait for %s socket %s (log %s): %w",
+				"wait for %s %s (log %s): %w",
 				p.name,
-				path,
+				label,
 				p.logPath,
 				ctx.Err(),
 			)

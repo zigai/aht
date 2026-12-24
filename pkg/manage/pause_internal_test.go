@@ -31,9 +31,9 @@ type recordedSubmit struct {
 }
 
 type recordingPauseSignaler struct {
-	validation   stopTargetValidation
+	validation   targetValidation
 	validateErr  error
-	validate     func(registry.Session, stopTarget) (stopTargetValidation, error)
+	validate     func(registry.Session, sessionTarget) (targetValidation, error)
 	validated    []string
 	interruptErr func(string) error
 	submitErr    func(string) error
@@ -44,8 +44,8 @@ type recordingPauseSignaler struct {
 func (s *recordingPauseSignaler) ValidateTarget(
 	_ context.Context,
 	session registry.Session,
-	target stopTarget,
-) (stopTargetValidation, error) {
+	target sessionTarget,
+) (targetValidation, error) {
 	s.validated = append(s.validated, session.ID)
 	if s.validate != nil {
 		return s.validate(session, target)
@@ -190,7 +190,7 @@ func TestPauseAndResumeEmptyNoOp(t *testing.T) {
 	t.Parallel()
 
 	statePath := PauseStatePath(filepath.Join(t.TempDir(), "state.json"))
-	signaler := &recordingPauseSignaler{validation: stopTargetValidation{OK: true}}
+	signaler := &recordingPauseSignaler{validation: targetValidation{Valid: true}}
 
 	pauseRes, err := PauseSessions(t.Context(), nil, PauseOptions{
 		StatePath: statePath,
@@ -235,7 +235,7 @@ func TestPauseSessionsInterruptsRunningExcludesSelfAndPersistsState(t *testing.T
 	t.Parallel()
 
 	statePath := PauseStatePath(filepath.Join(t.TempDir(), "state.json"))
-	signaler := &recordingPauseSignaler{validation: stopTargetValidation{OK: true}}
+	signaler := &recordingPauseSignaler{validation: targetValidation{Valid: true}}
 	fixedNow := time.Date(2026, time.December, 1, 12, 0, 0, 0, time.UTC)
 
 	sRun1 := testPaneSession(
@@ -439,7 +439,7 @@ func TestResumeSessionsSkipsDeadUnpausedAndAlreadyRunning(t *testing.T) {
 		),
 	}
 
-	signaler := &recordingPauseSignaler{validation: stopTargetValidation{OK: true}}
+	signaler := &recordingPauseSignaler{validation: targetValidation{Valid: true}}
 
 	res, err := ResumeSessions(t.Context(), sessions, ResumeOptions{
 		StatePath: statePath,
@@ -498,7 +498,7 @@ func TestResumeExplicitUnpausedSessionIsRejectedAndNeverSubmitted(t *testing.T) 
 		registry.ActivityWaiting,
 		"%9",
 	)
-	signaler := &recordingPauseSignaler{validation: stopTargetValidation{OK: true}}
+	signaler := &recordingPauseSignaler{validation: targetValidation{Valid: true}}
 
 	res, err := ResumeSessions(t.Context(), []registry.Session{unpaused}, ResumeOptions{
 		StatePath:  statePath,
@@ -566,7 +566,7 @@ func TestResumeRetainsFailedSessionAndSupportsSubsetAndCustomMessage(t *testing.
 	}
 
 	signaler := &recordingPauseSignaler{
-		validation: stopTargetValidation{OK: true},
+		validation: targetValidation{Valid: true},
 		submitErr: func(paneID string) error {
 			if paneID == "%2" {
 				return errTestSubmit
@@ -613,7 +613,7 @@ func TestPauseAndResumeDryRunDoesNotSignalOrModifyState(t *testing.T) {
 	t.Parallel()
 
 	statePath := PauseStatePath(filepath.Join(t.TempDir(), "state.json"))
-	signaler := &recordingPauseSignaler{validation: stopTargetValidation{OK: true}}
+	signaler := &recordingPauseSignaler{validation: targetValidation{Valid: true}}
 
 	running := testPaneSession(
 		"s-run",
@@ -694,7 +694,7 @@ func TestPauseReportsInterruptFailureWithoutPersistingFailedSession(t *testing.T
 
 	statePath := PauseStatePath(filepath.Join(t.TempDir(), "state.json"))
 	signaler := &recordingPauseSignaler{
-		validation: stopTargetValidation{OK: true},
+		validation: targetValidation{Valid: true},
 		interruptErr: func(string) error {
 			return errTestInterrupt
 		},

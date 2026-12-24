@@ -268,7 +268,7 @@ func TestStopResultsPreserveCompleteTargetsAndErrors(t *testing.T) {
 			},
 		},
 	}
-	if err := app.writeManageStopAllResult(result); err != nil {
+	if err := app.writeStopResult(result); err != nil {
 		t.Fatal(err)
 	}
 

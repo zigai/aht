@@ -307,7 +307,7 @@ func (app *application) runListSessions(
 	opts listOptions,
 	f registry.Filter,
 ) error {
-	ss, e := app.registryStore().List(ctx, f)
+	ss, e := app.registryClient().List(ctx, f)
 	if e != nil {
 		return e
 	}
@@ -341,7 +341,7 @@ func (app *application) runListSessions(
 			sessionDisplayLabel(s),
 			string(s.Presence()),
 			listActivity(s),
-			watchMultiplexerLabel(
+			multiplexerLocationLabel(
 				s.Location,
 			),
 			formatHumanPath(s.CWD),

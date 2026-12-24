@@ -17,14 +17,14 @@ import (
 const DefaultBaseURL = "https://api.github.com"
 
 const (
-	apiVersion       = "2026-03-10"
-	requestTimeout   = 30 * time.Second
-	maxResponseBytes = 8 << 20
-	maxPages         = 50
-	maxAttempts      = 4
-	defaultRetry     = 2 * time.Second
-	maxErrorMessage  = 200
-	maxRedirects     = 10
+	apiVersion           = "2026-03-10"
+	requestTimeout       = 30 * time.Second
+	maxResponseBytes     = 8 << 20
+	maxPages             = 50
+	maxAttempts          = 4
+	defaultRetryDelay    = 2 * time.Second
+	maxErrorMessageBytes = 200
+	maxRedirects         = 10
 )
 
 var (
@@ -56,7 +56,7 @@ func New(baseURL string, token string) *Client {
 	httpClient.CheckRedirect = checkRedirect
 
 	return &Client{
-		RetryDelay: defaultRetry,
+		RetryDelay: defaultRetryDelay,
 		http:       &httpClient,
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		token:      token,
@@ -307,8 +307,8 @@ func errorMessage(data []byte) string {
 	}
 
 	text := strings.TrimSpace(string(data))
-	if len(text) > maxErrorMessage {
-		text = text[:maxErrorMessage] + "..."
+	if len(text) > maxErrorMessageBytes {
+		text = text[:maxErrorMessageBytes] + "..."
 	}
 
 	return text

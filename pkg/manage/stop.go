@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	stopTargetMaxAge      = 30 * time.Minute
+	targetMaxAge          = 30 * time.Minute
 	stopMethodProcess     = "pid-interrupt"
 	stopPollInterval      = 50 * time.Millisecond
 	stopFallbackWait      = time.Second
@@ -78,11 +78,11 @@ type StopSessionResult struct {
 }
 
 type stopSignaler interface {
-	ValidateStopTarget(
+	ValidateTarget(
 		ctx context.Context,
 		session registry.Session,
-		target stopTarget,
-	) (stopTargetValidation, error)
+		target sessionTarget,
+	) (targetValidation, error)
 	SendMultiplexerKeys(
 		ctx context.Context,
 		kind registry.MultiplexerKind,
@@ -96,15 +96,15 @@ type stopSignaler interface {
 
 type defaultStopSignaler struct{}
 
-type stopTargetValidation struct {
-	OK bool
+type targetValidation struct {
+	Valid bool
 	//exhaustruct:optional
 	Reason string
 }
 
-type stopTarget struct {
+type sessionTarget struct {
 	Method string
-	Target string
+	ID     string
 	//exhaustruct:optional
 	Kind registry.MultiplexerKind
 	//exhaustruct:optional
@@ -137,18 +137,43 @@ func StopSessions(
 		DryRun:  opts.DryRun,
 		Results: make([]StopSessionResult, 0, len(ordered)),
 	}
-	seen := make(map[string]bool, len(ordered))
+	stopper := sessionStopper{
+		signaler:     signaler,
+		pollInterval: pollInterval,
+		dryRun:       opts.DryRun,
+		policy:       opts.Policy,
+		seen:         make(map[string]bool, len(ordered)),
+		summary:      result,
+	}
 
 	for _, session := range ordered {
 		if ctx.Err() != nil {
 			break
 		}
 
-		entry := stopOneSession(ctx, session, opts, signaler, pollInterval, seen, &result)
-		result.Results = append(result.Results, entry)
+		entry := stopper.stopOne(ctx, session)
+		stopper.summary.Results = append(stopper.summary.Results, entry)
 	}
 
-	return finalizeStopResult(ctx, result)
+	return finalizeStopResult(ctx, stopper.summary)
+}
+
+type sessionStopper struct {
+	signaler     stopSignaler
+	pollInterval time.Duration
+	dryRun       bool
+	policy       *StopPolicyOverride
+	seen         map[string]bool
+	summary      StopResult
+}
+
+type stopAttempt struct {
+	signaler     stopSignaler
+	pollInterval time.Duration
+	session      registry.Session
+	target       sessionTarget
+	policy       harness.StopPolicy
+	trackable    bool
 }
 
 func finalizeStopResult(ctx context.Context, result StopResult) (StopResult, error) {
@@ -167,14 +192,9 @@ func finalizeStopResult(ctx context.Context, result StopResult) (StopResult, err
 	return result, nil
 }
 
-func stopOneSession(
+func (s *sessionStopper) stopOne(
 	ctx context.Context,
 	session registry.Session,
-	opts StopOptions,
-	signaler stopSignaler,
-	pollInterval time.Duration,
-	seen map[string]bool,
-	summary *StopResult,
 ) StopSessionResult {
 	entry := StopSessionResult{
 		ID:       session.ID,
@@ -185,7 +205,7 @@ func stopOneSession(
 	}
 	if session.Presence() != registry.PresenceLive {
 		entry.Reason = "session is not live"
-		summary.Skipped++
+		s.summary.Skipped++
 
 		return entry
 	}
@@ -193,99 +213,89 @@ func stopOneSession(
 	target, ok := stopTargetForSession(session)
 	if !ok {
 		entry.Reason = "no stop target"
-		summary.Skipped++
+		s.summary.Skipped++
 
 		return entry
 	}
 
 	entry.Method = target.Method
-	entry.Target = target.Target
+	entry.Target = target.ID
 
-	validation, err := signaler.ValidateStopTarget(ctx, session, target)
+	validation, err := s.signaler.ValidateTarget(ctx, session, target)
 	if err != nil {
 		entry.Status = "failed"
 		entry.Error = err.Error()
-		summary.Failed++
+		s.summary.Failed++
 
 		return entry
 	}
 
-	if !validation.OK {
+	if !validation.Valid {
 		entry.Reason = validation.Reason
-		summary.Skipped++
+		s.summary.Skipped++
 
 		return entry
 	}
 
-	key := target.Method + "\x00" + target.ServerIdentity + "\x00" + target.Target
-	if seen[key] {
+	key := target.Method + "\x00" + target.ServerIdentity + "\x00" + target.ID
+	if s.seen[key] {
 		entry.Reason = "duplicate target"
-		summary.Skipped++
+		s.summary.Skipped++
 
 		return entry
 	}
 
-	seen[key] = true
-	summary.Stoppable++
+	s.seen[key] = true
+	s.summary.Stoppable++
 
-	if opts.DryRun {
+	if s.dryRun {
 		entry.Status = "would_stop"
 
 		return entry
 	}
 
 	policy := adapters.StopPolicyFor(session.Harness)
-	if opts.Policy != nil && opts.Policy.ExitTimeout > 0 {
-		policy.ExitTimeout = opts.Policy.ExitTimeout
+	if s.policy != nil && s.policy.ExitTimeout > 0 {
+		policy.ExitTimeout = s.policy.ExitTimeout
 	}
 
-	if err := executeStop(ctx, signaler, session, target, policy, pollInterval); err != nil {
+	attempt := stopAttempt{
+		signaler:     s.signaler,
+		pollInterval: s.pollInterval,
+		session:      session,
+		target:       target,
+		policy:       policy,
+		trackable:    session.Process != nil && session.Process.Complete(),
+	}
+	if err := attempt.run(ctx); err != nil {
 		entry.Status = "failed"
 		entry.Error = err.Error()
-		summary.Failed++
+		s.summary.Failed++
 
 		return entry
 	}
 
 	entry.Status = "stopped"
-	summary.Stopped++
+	s.summary.Stopped++
 
 	return entry
 }
 
-func executeStop(
-	ctx context.Context,
-	signaler stopSignaler,
-	session registry.Session,
-	target stopTarget,
-	policy harness.StopPolicy,
-	pollInterval time.Duration,
-) error {
+func (a stopAttempt) run(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("send stop signal: %w", err)
 	}
 
-	trackable := session.Process != nil && session.Process.Complete()
-
-	if target.Method == stopMethodProcess {
-		if err := signaler.SendProcessSignal(target.PID, os.Interrupt); err != nil {
+	if a.target.Method == stopMethodProcess {
+		if err := a.signaler.SendProcessSignal(a.target.PID, os.Interrupt); err != nil {
 			return fmt.Errorf("send process interrupt: %w", err)
 		}
 
-		return verifyStopExit(ctx, signaler, session, policy, pollInterval, trackable)
+		return a.verifyExit(ctx)
 	}
 
-	for index, step := range policy.Steps {
-		exited, err := runMultiplexerStopStep(
-			ctx,
-			signaler,
-			session,
-			target,
-			step,
-			index > 0,
-			pollInterval,
-			trackable,
-		)
+	for index, step := range a.policy.Steps {
+		exited, err := a.runMultiplexerStep(ctx, step, index > 0)
 		if err != nil {
 			return err
 		}
@@ -295,28 +305,16 @@ func executeStop(
 		}
 	}
 
-	return verifyStopExit(ctx, signaler, session, policy, pollInterval, trackable)
+	return a.verifyExit(ctx)
 }
 
-func runMultiplexerStopStep(
+func (a stopAttempt) runMultiplexerStep(
 	ctx context.Context,
-	signaler stopSignaler,
-	session registry.Session,
-	target stopTarget,
 	step harness.StopStep,
 	waitBeforeStep bool,
-	pollInterval time.Duration,
-	trackable bool,
 ) (bool, error) {
 	if waitBeforeStep && step.Delay > 0 {
-		exited, err := waitForProcessExit(
-			ctx,
-			signaler,
-			session,
-			step.Delay,
-			pollInterval,
-			trackable,
-		)
+		exited, err := a.waitForExit(ctx, step.Delay)
 		if err != nil || exited {
 			return exited, err
 		}
@@ -331,39 +329,25 @@ func runMultiplexerStopStep(
 		keys = []string{stopInterruptKeyToken}
 	}
 
-	if err := signaler.SendMultiplexerKeys(
+	if err := a.signaler.SendMultiplexerKeys(
 		ctx,
-		target.Kind,
-		target.ServerIdentity,
-		target.Target,
+		a.target.Kind,
+		a.target.ServerIdentity,
+		a.target.ID,
 		keys...,
 	); err != nil {
-		return false, fmt.Errorf("send %s stop keys: %w", target.Kind, err)
+		return false, fmt.Errorf("send %s stop keys: %w", a.target.Kind, err)
 	}
 
 	return false, nil
 }
 
-func verifyStopExit(
-	ctx context.Context,
-	signaler stopSignaler,
-	session registry.Session,
-	policy harness.StopPolicy,
-	pollInterval time.Duration,
-	trackable bool,
-) error {
-	if !trackable {
+func (a stopAttempt) verifyExit(ctx context.Context) error {
+	if !a.trackable {
 		return nil
 	}
 
-	exited, err := waitForProcessExit(
-		ctx,
-		signaler,
-		session,
-		policy.ExitTimeout,
-		pollInterval,
-		true,
-	)
+	exited, err := a.waitForExit(ctx, a.policy.ExitTimeout)
 	if err != nil {
 		return err
 	}
@@ -372,25 +356,19 @@ func verifyStopExit(
 		return nil
 	}
 
-	if !policy.SignalFallback || sharedHarnessProcess(session.Harness) {
+	if !a.policy.SignalFallback || sharedHarnessProcess(a.session.Harness) {
 		return ErrProcessDidNotExit
 	}
 
-	return signalFallbackStop(ctx, signaler, session, policy.ExitTimeout, pollInterval)
+	return a.signalFallback(ctx)
 }
 
-func signalFallbackStop(
-	ctx context.Context,
-	signaler stopSignaler,
-	session registry.Session,
-	exitTimeout time.Duration,
-	pollInterval time.Duration,
-) error {
+func (a stopAttempt) signalFallback(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("send stop signal: %w", err)
 	}
 
-	alive, err := signaler.ProcessAlive(ctx, session)
+	alive, err := a.signaler.ProcessAlive(ctx, a.session)
 	if err != nil {
 		return err
 	}
@@ -403,7 +381,7 @@ func signalFallbackStop(
 		return fmt.Errorf("send stop signal: %w", err)
 	}
 
-	if err := signaler.SendProcessSignal(session.Process.PID, syscall.SIGTERM); err != nil {
+	if err := a.signaler.SendProcessSignal(a.session.Process.PID, syscall.SIGTERM); err != nil {
 		if errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.ESRCH) {
 			return nil
 		}
@@ -411,9 +389,9 @@ func signalFallbackStop(
 		return fmt.Errorf("send process terminate fallback: %w", err)
 	}
 
-	wait := min(exitTimeout, stopFallbackWait)
+	wait := min(a.policy.ExitTimeout, stopFallbackWait)
 
-	exited, err := waitForProcessExit(ctx, signaler, session, wait, pollInterval, true)
+	exited, err := a.waitForExit(ctx, wait)
 	if err != nil {
 		return err
 	}
@@ -425,15 +403,8 @@ func signalFallbackStop(
 	return ErrProcessDidNotExit
 }
 
-func waitForProcessExit(
-	ctx context.Context,
-	signaler stopSignaler,
-	session registry.Session,
-	timeout time.Duration,
-	pollInterval time.Duration,
-	trackable bool,
-) (bool, error) {
-	if !trackable {
+func (a stopAttempt) waitForExit(ctx context.Context, timeout time.Duration) (bool, error) {
+	if !a.trackable {
 		return false, sleepBetweenStopSteps(ctx, timeout)
 	}
 
@@ -441,7 +412,7 @@ func waitForProcessExit(
 		return false, fmt.Errorf("wait for process exit: %w", err)
 	}
 
-	alive, err := signaler.ProcessAlive(ctx, session)
+	alive, err := a.signaler.ProcessAlive(ctx, a.session)
 	if err != nil {
 		return false, err
 	}
@@ -454,7 +425,7 @@ func waitForProcessExit(
 		return false, nil
 	}
 
-	return pollProcessExit(ctx, signaler, session, timeout, pollInterval)
+	return a.pollExit(ctx, timeout)
 }
 
 func sleepBetweenStopSteps(ctx context.Context, timeout time.Duration) error {
@@ -473,17 +444,11 @@ func sleepBetweenStopSteps(ctx context.Context, timeout time.Duration) error {
 	}
 }
 
-func pollProcessExit(
-	ctx context.Context,
-	signaler stopSignaler,
-	session registry.Session,
-	timeout time.Duration,
-	pollInterval time.Duration,
-) (bool, error) {
+func (a stopAttempt) pollExit(ctx context.Context, timeout time.Duration) (bool, error) {
 	deadline := time.NewTimer(timeout)
 	defer deadline.Stop()
 
-	ticker := time.NewTicker(pollInterval)
+	ticker := time.NewTicker(a.pollInterval)
 	defer ticker.Stop()
 
 	for {
@@ -491,14 +456,14 @@ func pollProcessExit(
 		case <-ctx.Done():
 			return false, fmt.Errorf("wait for process exit: %w", ctx.Err())
 		case <-deadline.C:
-			alive, err := signaler.ProcessAlive(ctx, session)
+			alive, err := a.signaler.ProcessAlive(ctx, a.session)
 			if err != nil {
 				return false, err
 			}
 
 			return !alive, nil
 		case <-ticker.C:
-			alive, err := signaler.ProcessAlive(ctx, session)
+			alive, err := a.signaler.ProcessAlive(ctx, a.session)
 			if err != nil {
 				return false, err
 			}
@@ -510,11 +475,11 @@ func pollProcessExit(
 	}
 }
 
-func (defaultStopSignaler) ValidateStopTarget(
+func (defaultStopSignaler) ValidateTarget(
 	ctx context.Context,
 	session registry.Session,
-	target stopTarget,
-) (stopTargetValidation, error) {
+	target sessionTarget,
+) (targetValidation, error) {
 	latest := time.Time{}
 	if session.Observations.Process != nil {
 		latest = session.Observations.Process.ObservedAt
@@ -525,13 +490,13 @@ func (defaultStopSignaler) ValidateStopTarget(
 		latest = session.Observations.Location.ObservedAt
 	}
 
-	if latest.IsZero() || time.Since(latest) > stopTargetMaxAge {
-		return stopTargetValidation{OK: false, Reason: "observation too old"}, nil
+	if latest.IsZero() || time.Since(latest) > targetMaxAge {
+		return targetValidation{Valid: false, Reason: "observation too old"}, nil
 	}
 
 	if target.Method == stopMethodProcess {
 		if session.Process == nil || !session.Process.Complete() {
-			return stopTargetValidation{OK: false, Reason: "missing process start identity"}, nil
+			return targetValidation{Valid: false, Reason: "missing process start identity"}, nil
 		}
 
 		return revalidateProcess(ctx, session)
@@ -542,11 +507,11 @@ func (defaultStopSignaler) ValidateStopTarget(
 	_, canSendKeys := driver.(mux.KeySender)
 	_, canInterrupt := driver.(mux.Interrupter)
 
-	if (!canSendKeys && !canInterrupt) || paneStopMethod(target.Kind) != target.Method {
-		return stopTargetValidation{}, fmt.Errorf("%w: %q", errUnknownStopMethod, target.Method)
+	if (!canSendKeys && !canInterrupt) || paneInterruptMethod(target.Kind) != target.Method {
+		return targetValidation{}, fmt.Errorf("%w: %q", errUnknownStopMethod, target.Method)
 	}
 
-	return validatePaneStopTarget(ctx, session, driver)
+	return validatePaneTarget(ctx, session, driver)
 }
 
 func (defaultStopSignaler) SendMultiplexerKeys(
@@ -611,18 +576,18 @@ func (defaultStopSignaler) ProcessAlive(
 	return true, nil
 }
 
-func validatePaneStopTarget(
+func validatePaneTarget(
 	ctx context.Context,
 	session registry.Session,
 	driver mux.Driver,
-) (stopTargetValidation, error) {
+) (targetValidation, error) {
 	panes, err := driver.ListPanes(ctx, nil)
 	if err != nil {
-		return stopTargetValidation{}, fmt.Errorf("list %s panes: %w", driver.Kind(), err)
+		return targetValidation{}, fmt.Errorf("list %s panes: %w", driver.Kind(), err)
 	}
 
 	validation := paneStopTargetValidation(session, panes)
-	if !validation.OK {
+	if !validation.Valid {
 		return validation, nil
 	}
 
@@ -632,34 +597,34 @@ func validatePaneStopTarget(
 func revalidatePaneForegroundProcess(
 	ctx context.Context,
 	session registry.Session,
-) (stopTargetValidation, error) {
+) (targetValidation, error) {
 	if session.Process == nil || session.Process.PID <= 0 {
-		return stopTargetValidation{OK: true}, nil
+		return targetValidation{Valid: true}, nil
 	}
 
 	if !session.Process.Complete() {
-		return stopTargetValidation{OK: false, Reason: "missing process start identity"}, nil
+		return targetValidation{Valid: false, Reason: "missing process start identity"}, nil
 	}
 
 	proc, found, err := processinfo.Lookup(ctx, session.Process.PID)
 	if err != nil {
-		return stopTargetValidation{}, fmt.Errorf("find process: %w", err)
+		return targetValidation{}, fmt.Errorf("find process: %w", err)
 	}
 
-	if validation := stopProcessValidation(session, proc, found); !validation.OK {
+	if validation := stopProcessValidation(session, proc, found); !validation.Valid {
 		return validation, nil
 	}
 
 	if runtime.GOOS != "windows" && !proc.Foreground {
-		return stopTargetValidation{OK: false, Reason: "process is not in foreground"}, nil
+		return targetValidation{Valid: false, Reason: "process is not in foreground"}, nil
 	}
 
-	return stopTargetValidation{OK: true}, nil
+	return targetValidation{Valid: true}, nil
 }
 
-func paneStopTargetValidation(session registry.Session, panes []mux.Pane) stopTargetValidation {
+func paneStopTargetValidation(session registry.Session, panes []mux.Pane) targetValidation {
 	if runtime.GOOS != "windows" && session.Process != nil && !session.Process.Foreground {
-		return stopTargetValidation{OK: false, Reason: "tracked process is not in foreground"}
+		return targetValidation{Valid: false, Reason: "tracked process is not in foreground"}
 	}
 
 	paneIDFound := false
@@ -672,24 +637,24 @@ func paneStopTargetValidation(session registry.Session, panes []mux.Pane) stopTa
 		paneIDFound = true
 
 		if paneTargetMatchesSession(session.Location, pane.Location) {
-			return stopTargetValidation{OK: true}
+			return targetValidation{Valid: true}
 		}
 	}
 
 	if paneIDFound {
-		return stopTargetValidation{OK: false, Reason: "multiplexer pane identity changed"}
+		return targetValidation{Valid: false, Reason: "multiplexer pane identity changed"}
 	}
 
-	return stopTargetValidation{OK: false, Reason: "multiplexer pane no longer exists"}
+	return targetValidation{Valid: false, Reason: "multiplexer pane no longer exists"}
 }
 
 func revalidateProcess(
 	ctx context.Context,
 	session registry.Session,
-) (stopTargetValidation, error) {
+) (targetValidation, error) {
 	proc, found, err := processinfo.Lookup(ctx, session.Process.PID)
 	if err != nil {
-		return stopTargetValidation{}, fmt.Errorf("find process: %w", err)
+		return targetValidation{}, fmt.Errorf("find process: %w", err)
 	}
 
 	return stopProcessValidation(session, proc, found), nil
@@ -699,20 +664,20 @@ func stopProcessValidation(
 	session registry.Session,
 	proc processinfo.Process,
 	found bool,
-) stopTargetValidation {
+) targetValidation {
 	if !found || proc.StartIdentity == "" {
-		return stopTargetValidation{OK: false, Reason: "process no longer exists"}
+		return targetValidation{Valid: false, Reason: "process no longer exists"}
 	}
 
 	if proc.StartIdentity != session.Process.StartIdentity {
-		return stopTargetValidation{OK: false, Reason: "process identity changed"}
+		return targetValidation{Valid: false, Reason: "process identity changed"}
 	}
 
 	if id, ok := adapters.ResolveProcess(proc); !ok || id != session.Harness {
-		return stopTargetValidation{OK: false, Reason: "process command changed"}
+		return targetValidation{Valid: false, Reason: "process command changed"}
 	}
 
-	return stopTargetValidation{OK: true}
+	return targetValidation{Valid: true}
 }
 
 func paneTargetMatchesSession(a registry.Location, b registry.Location) bool {
@@ -739,34 +704,34 @@ func paneTargetMatchesSession(a registry.Location, b registry.Location) bool {
 	return true
 }
 
-func paneStopMethod(kind registry.MultiplexerKind) string {
+func paneInterruptMethod(kind registry.MultiplexerKind) string {
 	return string(kind) + "-interrupt"
 }
 
-func stopTargetForSession(session registry.Session) (stopTarget, bool) {
+func stopTargetForSession(session registry.Session) (sessionTarget, bool) {
 	driver, _ := drivers.Find(session.Location.Kind)
 	_, canSendKeys := driver.(mux.KeySender)
 	_, canInterrupt := driver.(mux.Interrupter)
 
 	if (canSendKeys || canInterrupt) &&
 		session.Location.PaneID != "" && session.Location.ServerID != "" {
-		return stopTarget{
-			Method:         paneStopMethod(session.Location.Kind),
-			Target:         session.Location.PaneID,
+		return sessionTarget{
+			Method:         paneInterruptMethod(session.Location.Kind),
+			ID:             session.Location.PaneID,
 			Kind:           session.Location.Kind,
 			ServerIdentity: session.Location.ServerID,
 		}, true
 	}
 
 	if session.Process != nil && session.Process.PID > 0 && !sharedHarnessProcess(session.Harness) {
-		return stopTarget{
+		return sessionTarget{
 			Method: stopMethodProcess,
-			Target: strconv.Itoa(session.Process.PID),
+			ID:     strconv.Itoa(session.Process.PID),
 			PID:    session.Process.PID,
 		}, true
 	}
 
-	return stopTarget{}, false
+	return sessionTarget{}, false
 }
 
 func sharedHarnessProcess(id registry.Harness) bool {

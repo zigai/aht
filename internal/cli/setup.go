@@ -20,7 +20,7 @@ type setupResult struct {
 }
 
 func (app *application) newSetupCommand() *cobra.Command {
-	options := integrationCommandOptions{}
+	options := integrationOptions{}
 	command := &cobra.Command{
 		Use:           "setup <agent... | all>",
 		Short:         "Set up harness integrations and start background tracking",
@@ -54,7 +54,7 @@ func (app *application) newSetupCommand() *cobra.Command {
 func (app *application) runSetup(
 	ctx context.Context,
 	args []string,
-	opts integrationCommandOptions,
+	opts integrationOptions,
 ) error {
 	harnesses, err := selectedHarnesses(args, false)
 	if err != nil {

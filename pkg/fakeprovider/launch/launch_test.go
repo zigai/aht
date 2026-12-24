@@ -169,43 +169,43 @@ func TestOptionsValidate(t *testing.T) {
 			name:    "provider path",
 			options: Options{Root: absolute, Endpoint: origin + "/v1"},
 			hasPlan: true,
-			wantErr: errEndpoint,
+			wantErr: errInvalidEndpoint,
 		},
 		{
 			name:    "trailing slash",
 			options: Options{Root: absolute, Endpoint: origin + "/"},
 			hasPlan: true,
-			wantErr: errEndpoint,
+			wantErr: errInvalidEndpoint,
 		},
 		{
 			name:    "query",
 			options: Options{Root: absolute, Endpoint: origin + "?x=1"},
 			hasPlan: true,
-			wantErr: errEndpoint,
+			wantErr: errInvalidEndpoint,
 		},
 		{
 			name:    "fragment",
 			options: Options{Root: absolute, Endpoint: origin + "#x"},
 			hasPlan: true,
-			wantErr: errEndpoint,
+			wantErr: errInvalidEndpoint,
 		},
 		{
 			name:    "unsupported scheme",
 			options: Options{Root: absolute, Endpoint: "ftp://127.0.0.1"},
 			hasPlan: true,
-			wantErr: errEndpoint,
+			wantErr: errInvalidEndpoint,
 		},
 		{
 			name:    "no host",
 			options: Options{Root: absolute, Endpoint: "http://"},
 			hasPlan: true,
-			wantErr: errEndpoint,
+			wantErr: errInvalidEndpoint,
 		},
 		{
 			name:    "malformed endpoint without plan",
 			options: Options{Root: absolute, Endpoint: origin + "/v1"},
 			hasPlan: false,
-			wantErr: errEndpoint,
+			wantErr: errInvalidEndpoint,
 		},
 	}
 	for _, test := range tests {
@@ -409,7 +409,7 @@ func TestNewWithoutPlanNeedsExecutable(t *testing.T) {
 	t.Parallel()
 	root := filepath.Join(t.TempDir(), "root")
 
-	_, err := newHarness(
+	_, err := openHarness(
 		t.Context(),
 		Options{Harness: registry.Harness("fixture"), Root: root},
 		nil,
@@ -433,7 +433,7 @@ func TestNewWithoutPlanLaunchesNothing(t *testing.T) {
 		Env:        []string{"FIXTURE_MODE=discovery"},
 	}
 
-	s, err := newHarness(t.Context(), options, nil)
+	s, err := openHarness(t.Context(), options, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

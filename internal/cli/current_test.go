@@ -15,7 +15,7 @@ import (
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
-func TestCurrentFailsWhenNoAmbientAgent(t *testing.T) {
+func TestCurrentFailsWithoutCurrentAgent(t *testing.T) {
 	t.Parallel()
 
 	path := filepath.Join(t.TempDir(), "sessions.json")

@@ -221,7 +221,7 @@ func (app *application) runReport(
 		)
 	}
 
-	session, err := app.registryStore().Observe(ctx, prepared.Observation)
+	session, err := app.registryClient().Observe(ctx, prepared.Observation)
 	if errors.Is(err, registry.ErrProcessEnded) {
 		// A late hook from an exited process is expected, not a hook failure.
 		return app.writeReportIgnored(
@@ -247,9 +247,9 @@ func (app *application) writeReportIgnored(
 	if app.outputJSON {
 		return app.writeJSON(
 			map[string]string{
-				statusCommandName: "ignored",
-				"harness":         string(harnessID),
-				"reason":          reason,
+				"status":  "ignored",
+				"harness": string(harnessID),
+				"reason":  reason,
 			},
 		)
 	}

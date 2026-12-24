@@ -16,12 +16,12 @@ import (
 )
 
 const (
-	DefaultLines    = 50
-	MaxLines        = 100000
-	maxRecordBytes  = 4 << 20
-	maxStderrBytes  = 64 << 10
-	journalctl      = "journalctl"
-	commandWaitTime = time.Second
+	DefaultLines     = 50
+	MaxLines         = 100000
+	maxRecordBytes   = 4 << 20
+	maxStderrBytes   = 64 << 10
+	journalctl       = "journalctl"
+	commandWaitDelay = time.Second
 )
 
 var errStopReading = errors.New("enough log records read")
@@ -120,7 +120,7 @@ func (j Journal) Display(
 	}
 
 	if err != nil {
-		return interruptedWatch(ctx, opts, err)
+		return suppressCanceledWatch(ctx, opts, err)
 	}
 
 	if !opts.Watch {
@@ -130,7 +130,7 @@ func (j Journal) Display(
 	return view.follow(ctx, cursor)
 }
 
-func interruptedWatch(ctx context.Context, opts Options, err error) error {
+func suppressCanceledWatch(ctx context.Context, opts Options, err error) error {
 	if opts.Watch && ctx.Err() != nil {
 		return nil //nolint:nilerr // Ending a watch is how the user stops it.
 	}
@@ -332,7 +332,7 @@ func (ExecRunner) Stream(ctx context.Context, args []string, handle func(line []
 	stderr := &boundedBuffer{buffer: bytes.Buffer{}, limit: maxStderrBytes}
 	cmd := exec.CommandContext(runCtx, journalctl, args...)
 	cmd.Stderr = stderr
-	cmd.WaitDelay = commandWaitTime
+	cmd.WaitDelay = commandWaitDelay
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {

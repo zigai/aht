@@ -198,7 +198,7 @@ func checkHistoryRefresh(ctx context.Context) DoctorCheck {
 	case errors.Is(err, os.ErrNotExist):
 		check.Status, check.Message = DoctorStatusWarn, "History index has not been refreshed yet"
 	case err != nil:
-		check.Status, check.Message = DoctorStatusWarn, sentence(err.Error())
+		check.Status, check.Message = DoctorStatusWarn, capitalize(err.Error())
 	default:
 		coverage := "complete"
 
@@ -256,7 +256,7 @@ func (m *Manager) checkInstallPath(copies []executableCopy) DoctorCheck {
 	case 1:
 		check.Status, check.Message = DoctorStatusOK, copies[0].path+", no other copies on PATH"
 	default:
-		self := resolvedExecutable(m.config.Binary)
+		self := resolveExecutable(m.config.Binary)
 
 		check.Status, check.Message = DoctorStatusWarn, strconv.Itoa(len(copies))+" copies on PATH"
 		for _, executable := range copies {
@@ -293,7 +293,7 @@ func (m *Manager) checkStore(ctx context.Context) DoctorCheck {
 
 	check.Status = DoctorStatusFail
 
-	check.Message = sentence(err.Error())
+	check.Message = capitalize(err.Error())
 	if unsupported, ok := errors.AsType[*registry.UnsupportedSchemaError](err); ok {
 		version := "a missing"
 		if unsupported.Version != 0 {
@@ -333,14 +333,14 @@ func (m *Manager) checkService(
 	status, err := m.TrackerStatus(ctx)
 	switch {
 	case errors.Is(err, ErrForeignTracker):
-		check.Status, check.Message = DoctorStatusFail, sentence(err.Error())
+		check.Status, check.Message = DoctorStatusFail, capitalize(err.Error())
 		check.Fix = &DoctorFix{
 			Action:    DoctorActionEnableTracker,
 			Manual:    "Move the existing service definition aside, then run",
 			Automatic: false,
 		}
 	case err != nil:
-		check.Status, check.Message = DoctorStatusFail, sentence(err.Error())
+		check.Status, check.Message = DoctorStatusFail, capitalize(err.Error())
 		check.Fix = &DoctorFix{
 			Action:    DoctorActionInspectTracker,
 			Manual:    "Inspect the service manager's report",
@@ -380,13 +380,13 @@ func (m *Manager) checkHealth(maxAge time.Duration, serviceCheck DoctorCheck) Do
 
 	switch {
 	case err == nil:
-		check.Status, check.Message = DoctorStatusOK, sentence(health.Message)
+		check.Status, check.Message = DoctorStatusOK, capitalize(health.Message)
 	case errors.Is(err, ErrHealthMissing):
 		check.Status, check.Message, check.Fix = DoctorStatusWarn, "No health record yet", waitFix
 	case errors.Is(err, ErrReconciliationIncomplete):
 		check.Status, check.Message, check.Fix = DoctorStatusWarn, "No successful reconciliation yet", waitFix
 	case errors.Is(err, ErrHealthStale), errors.Is(err, ErrHealthDegraded):
-		check.Status, check.Message = DoctorStatusWarn, sentence(health.Message)
+		check.Status, check.Message = DoctorStatusWarn, capitalize(health.Message)
 		check.Fix = &DoctorFix{
 			Action:    DoctorActionInspectTracker,
 			Manual:    "Inspect the tracker",
@@ -394,7 +394,7 @@ func (m *Manager) checkHealth(maxAge time.Duration, serviceCheck DoctorCheck) Do
 		}
 	default:
 		check.Status, check.Message = DoctorStatusFail, "Health record is unreadable"
-		check.Details = []string{sentence(health.Message)}
+		check.Details = []string{capitalize(health.Message)}
 		check.Fix = &DoctorFix{
 			Action: DoctorActionRemoveHealth, Target: path,
 			Manual:    "Delete the record; the tracker rewrites it on its next cycle",
@@ -428,7 +428,7 @@ func (m *Manager) checkIntegrations(
 
 		status, err := m.IntegrationStatus(ctx, id)
 		if err != nil {
-			check.Status, check.Message = DoctorStatusFail, sentence(err.Error())
+			check.Status, check.Message = DoctorStatusFail, capitalize(err.Error())
 			check.Fix = manualFix("Report this at " + issuesURL)
 			checks = append(checks, check)
 
@@ -447,10 +447,10 @@ func (m *Manager) checkIntegrations(
 		case ArtifactStale, ArtifactPartial:
 			m.describeStaleIntegration(ctx, &check, status, copies)
 		case ArtifactDisabled:
-			check.Status, check.Message = DoctorStatusWarn, sentence(status.Message)
-			check.Fix = manualFix(sentence(status.NextStep))
+			check.Status, check.Message = DoctorStatusWarn, capitalize(status.Message)
+			check.Fix = manualFix(capitalize(status.NextStep))
 		case ArtifactForeign:
-			check.Status, check.Message = DoctorStatusFail, sentence(status.Message)
+			check.Status, check.Message = DoctorStatusFail, capitalize(status.Message)
 			check.Fix = &DoctorFix{
 				Action: DoctorActionReplaceIntegration, Target: string(id),
 				Manual:    "Back up the file, then let aht replace it",
@@ -470,7 +470,7 @@ func (m *Manager) describeStaleIntegration(
 	status IntegrationStatus,
 	copies []executableCopy,
 ) {
-	self := resolvedExecutable(m.config.Binary)
+	self := resolveExecutable(m.config.Binary)
 	for _, executable := range copies {
 		if executable.resolved == self {
 			continue
@@ -487,7 +487,7 @@ func (m *Manager) describeStaleIntegration(
 		}
 	}
 
-	check.Status, check.Message = DoctorStatusWarn, sentence(status.Message)
+	check.Status, check.Message = DoctorStatusWarn, capitalize(status.Message)
 	check.Fix = &DoctorFix{
 		Action:    DoctorActionUpgradeIntegration,
 		Target:    string(status.Harness),
@@ -562,7 +562,7 @@ func describeConfigError(check *DoctorCheck, explicit string, resolved string, e
 		for _, problem := range problems {
 			lines = append(
 				lines,
-				sentence(problem.Err.Error())+" at "+originLocation(problem.Origin),
+				capitalize(problem.Err.Error())+" at "+originLocation(problem.Origin),
 			)
 		}
 
@@ -598,7 +598,7 @@ func describeConfigError(check *DoctorCheck, explicit string, resolved string, e
 		check.Fix = manualFix("Shrink the config file")
 	default:
 		check.Message = "Cannot load " + resolved
-		check.Details = []string{sentence(innermostError(err).Error())}
+		check.Details = []string{capitalize(innermostError(err).Error())}
 		check.Fix = manualFix("Correct the file so it is valid TOML")
 	}
 }
@@ -671,7 +671,7 @@ func checkProcessEnumeration(ctx context.Context) DoctorCheck {
 		return check
 	}
 
-	check.Status, check.Message = DoctorStatusFail, sentence(err.Error())
+	check.Status, check.Message = DoctorStatusFail, capitalize(err.Error())
 	if permission, ok := errors.AsType[*processinfo.PermissionError](err); ok {
 		check.Fix = manualFix("Give this user read access to " + permission.Path)
 	} else {
@@ -704,9 +704,9 @@ func checkManifests(cfg configState) DoctorCheck {
 		manifest, err := loader.Load(harnessID)
 		switch {
 		case err != nil:
-			failures = append(failures, sentence(err.Error()))
+			failures = append(failures, capitalize(err.Error()))
 		case manifest.Warning != "":
-			warnings = append(warnings, sentence(manifest.Warning))
+			warnings = append(warnings, capitalize(manifest.Warning))
 		}
 	}
 
@@ -755,7 +755,7 @@ func executableCopies() []executableCopy {
 			continue
 		}
 
-		resolved := resolvedExecutable(path)
+		resolved := resolveExecutable(path)
 
 		if slices.ContainsFunc(
 			copies,
@@ -770,7 +770,7 @@ func executableCopies() []executableCopy {
 	return copies
 }
 
-func resolvedExecutable(path string) string {
+func resolveExecutable(path string) string {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		path = resolved
 	}
@@ -811,7 +811,7 @@ func plural(count int, noun string) string {
 	return strconv.Itoa(count) + " " + noun + "s"
 }
 
-func sentence(text string) string {
+func capitalize(text string) string {
 	first, size := utf8.DecodeRuneInString(text)
 	if first == utf8.RuneError {
 		return text

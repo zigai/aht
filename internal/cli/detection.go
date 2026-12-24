@@ -50,7 +50,7 @@ func (app *application) newDetectionCommand() *cobra.Command {
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_ = cmd.Help()
-			return exitCode(errSilentUsageError, exitCodeUsage)
+			return exitCode(errSilentUsage, exitCodeUsage)
 		},
 	}
 	command.AddCommand(app.newDetectionTestCommand())

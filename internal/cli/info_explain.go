@@ -14,7 +14,7 @@ func (app *application) resolvePaneSession(
 	ctx context.Context,
 	paneID string, serverID string, multiplexerKind string,
 ) (registry.Session, error) {
-	session, err := app.registryStore().Resolve(ctx, client.Selector{
+	session, err := app.registryClient().Resolve(ctx, client.Selector{
 		Filter: registry.Filter{
 			MultiplexerKind:   registry.MultiplexerKind(multiplexerKind),
 			MultiplexerServer: serverID,

@@ -14,7 +14,7 @@ const (
 	ompMaxTokens     = 4096
 )
 
-var errLaunchHookCount = errors.New("expected exactly one installed omp extension")
+var errOMPExtensionCount = errors.New("expected exactly one installed omp extension")
 
 func ompPlan(
 	paths Paths,
@@ -22,7 +22,7 @@ func ompPlan(
 ) (Plan, error) {
 	agentDir := filepath.Join(paths.Root, "pi-agent")
 
-	modelsYAML, err := launchModelsYAML(model)
+	modelsYAML, err := ompModelsYAML(model)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -48,7 +48,7 @@ func ompPlan(
 			Update: func([]byte) ([]byte, error) { return modelsYAML, nil },
 		}},
 		Headless: func(prompt string) ([]string, error) {
-			hook, err := installedHook(agentDir)
+			hook, err := installedOMPExtension(agentDir)
 			if err != nil {
 				return nil, err
 			}
@@ -66,7 +66,7 @@ func ompPlan(
 			}, nil
 		},
 		Interactive: func(prompt string) ([]string, error) {
-			hook, err := installedHook(agentDir)
+			hook, err := installedOMPExtension(agentDir)
 			if err != nil {
 				return nil, err
 			}
@@ -80,20 +80,20 @@ func ompPlan(
 	}, nil
 }
 
-func installedHook(agentDir string) (string, error) {
+func installedOMPExtension(agentDir string) (string, error) {
 	matches, err := filepath.Glob(filepath.Join(agentDir, "extensions", "*"))
 	if err != nil {
 		return "", fmt.Errorf("find installed omp extension: %w", err)
 	}
 
 	if len(matches) != 1 {
-		return "", fmt.Errorf("%w: found %d under %s", errLaunchHookCount, len(matches), agentDir)
+		return "", fmt.Errorf("%w: found %d under %s", errOMPExtensionCount, len(matches), agentDir)
 	}
 
 	return matches[0], nil
 }
 
-func launchModelsYAML(model Model) ([]byte, error) {
+func ompModelsYAML(model Model) ([]byte, error) {
 	config := map[string]any{
 		"providers": map[string]any{
 			ProviderName: map[string]any{

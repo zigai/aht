@@ -41,7 +41,7 @@ func claudePlan(
 		Files: []File{{
 			Path: filepath.Join(configDir, ".claude.json"),
 			Update: func(existing []byte) ([]byte, error) {
-				return launchState(existing, paths.Work, model.APIKey)
+				return claudeState(existing, paths.Work, model.APIKey)
 			},
 		}},
 		Headless: func(prompt string) ([]string, error) {
@@ -76,7 +76,7 @@ func claudePlan(
 	}, nil
 }
 
-func launchState(existing []byte, work string, apiKey string) ([]byte, error) {
+func claudeState(existing []byte, work string, apiKey string) ([]byte, error) {
 	state := make(map[string]any)
 	if len(existing) > 0 {
 		if err := json.Unmarshal(existing, &state); err != nil {

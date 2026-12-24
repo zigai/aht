@@ -492,7 +492,7 @@ func runProviderErrorSubtest(
 	hold.Release()
 
 	// Release any fallback or retry request a harness issues after the first 400 error.
-	drainCtx, stopDrain := context.WithCancel(ctx)
+	drainCtx, cancelDrain := context.WithCancel(ctx)
 	drainDone := make(chan struct{})
 
 	go func() {
@@ -513,7 +513,7 @@ func runProviderErrorSubtest(
 	}()
 
 	defer func() {
-		stopDrain()
+		cancelDrain()
 		<-drainDone
 	}()
 

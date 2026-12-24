@@ -243,7 +243,7 @@ func (app *application) writeDetails(details []detail) error {
 	return nil
 }
 
-func finish(runErr error, cleanupErr error) error {
+func joinCleanupError(runErr error, cleanupErr error) error {
 	switch {
 	case cleanupErr == nil:
 		return runErr

@@ -21,7 +21,7 @@ func TestClassifyArtifactContentAcceptsSourceMetadata(t *testing.T) {
 		`{"command":"aht report codex --reporter-version %d --reporter codex-hook"}`,
 		version,
 	)
-	if status := classifyArtifactContent(current, codex); status != ArtifactCurrent {
+	if status := classifySharedArtifactContent(current, codex); status != ArtifactCurrent {
 		t.Fatalf("current source metadata classified as %q", status)
 	}
 
@@ -29,19 +29,19 @@ func TestClassifyArtifactContentAcceptsSourceMetadata(t *testing.T) {
 		`{"command":"aht report codex --reporter-version %d --reporter codex-hook"}`,
 		version-1,
 	)
-	if status := classifyArtifactContent(previous, codex); status != ArtifactStale {
+	if status := classifySharedArtifactContent(previous, codex); status != ArtifactStale {
 		t.Fatalf("previous source metadata classified as %q", status)
 	}
 
 	stale := `{"command":"aht report codex --attribute ` +
 		`aht_integration_version=7 --attribute ` +
 		`aht_integration=codex-hook"}`
-	if status := classifyArtifactContent(stale, codex); status != ArtifactStale {
+	if status := classifySharedArtifactContent(stale, codex); status != ArtifactStale {
 		t.Fatalf("stale source metadata classified as %q", status)
 	}
 
 	foreign := `{"hooks":{"Stop":[{"command":"custom-tool"}]}}`
-	if status := classifyArtifactContent(foreign, codex); status != ArtifactForeign {
+	if status := classifySharedArtifactContent(foreign, codex); status != ArtifactForeign {
 		t.Fatalf("foreign content classified as %q", status)
 	}
 }
@@ -56,7 +56,7 @@ func TestClassifyArtifactContentUsesHarnessGeneration(t *testing.T) {
 		"aht managed integration\nAHT_INTEGRATION_ID=agy\nAHT_INTEGRATION_VERSION=%d",
 		version,
 	)
-	if status := classifyArtifactContent(current, agy); status != ArtifactCurrent {
+	if status := classifySharedArtifactContent(current, agy); status != ArtifactCurrent {
 		t.Fatalf("current agy status = %q", status)
 	}
 
@@ -64,11 +64,11 @@ func TestClassifyArtifactContentUsesHarnessGeneration(t *testing.T) {
 		"aht managed integration\nAHT_INTEGRATION_ID=agy\nAHT_INTEGRATION_VERSION=%d",
 		version-1,
 	)
-	if status := classifyArtifactContent(stale, agy); status != ArtifactStale {
+	if status := classifySharedArtifactContent(stale, agy); status != ArtifactStale {
 		t.Fatalf("stale agy status = %q", status)
 	}
 
-	if status := classifyArtifactContent(
+	if status := classifySharedArtifactContent(
 		current,
 		registry.Harness("goose"),
 	); status != ArtifactForeign {
@@ -93,7 +93,7 @@ func TestClassifyArtifactContentRequiresHarnessSource(t *testing.T) {
 		"other managed block": "aht managed integration\nAHT_INTEGRATION_ID=kimi\n" +
 			"AHT_INTEGRATION_VERSION=1\n",
 	} {
-		if status := classifyArtifactContent(content, codex); status != ArtifactForeign {
+		if status := classifySharedArtifactContent(content, codex); status != ArtifactForeign {
 			t.Errorf("%s classified for codex as %q", name, status)
 		}
 	}
@@ -103,7 +103,7 @@ func TestClassifyArtifactContentRequiresHarnessSource(t *testing.T) {
 			`{"command":"aht report codex --reporter-version %d --reporter codex-hook"}]}`,
 		version,
 	)
-	if status := classifyArtifactContent(mixed, codex); status != ArtifactCurrent {
+	if status := classifySharedArtifactContent(mixed, codex); status != ArtifactCurrent {
 		t.Fatalf("current codex hook beside a user reporter classified as %q", status)
 	}
 
@@ -113,7 +113,7 @@ func TestClassifyArtifactContentRequiresHarnessSource(t *testing.T) {
 		version,
 		version-1,
 	)
-	if status := classifyArtifactContent(partial, codex); status != ArtifactStale {
+	if status := classifySharedArtifactContent(partial, codex); status != ArtifactStale {
 		t.Fatalf("partially upgraded codex hooks classified as %q", status)
 	}
 }

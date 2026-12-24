@@ -130,7 +130,7 @@ func New(cfg Config) *Manager {
 
 	m := &Manager{config: cfg, stdinConfig: nil}
 	m.stdinConfig = sync.OnceValue(func() loadedConfig {
-		cfg, meta, path, err := m.readConfigWithMetadata()
+		cfg, meta, path, err := m.loadConfigUncached()
 		return loadedConfig{cfg: cfg, meta: meta, path: path, err: err}
 	})
 
@@ -345,10 +345,10 @@ func (m *Manager) loadConfigWithMetadata() (config.Config, *strata.Metadata, str
 		return loaded.cfg, loaded.meta, loaded.path, loaded.err
 	}
 
-	return m.readConfigWithMetadata()
+	return m.loadConfigUncached()
 }
 
-func (m *Manager) readConfigWithMetadata() (config.Config, *strata.Metadata, string, error) {
+func (m *Manager) loadConfigUncached() (config.Config, *strata.Metadata, string, error) {
 	cfg, meta, resolved, err := config.Load(config.Options{
 		Path:     m.config.ConfigPath,
 		NoConfig: m.config.NoConfig,

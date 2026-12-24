@@ -17,7 +17,7 @@ func (app *application) runListSummary(
 ) error {
 	groupBy := registry.SummaryGroupBy(opts.groupBy)
 
-	s, err := app.registryStore().SummaryWithOptions(ctx, f, registry.SummaryOptions{
+	s, err := app.registryClient().SummaryWithOptions(ctx, f, registry.SummaryOptions{
 		GroupBy:    groupBy,
 		Exclusions: configSessionExclusions(app.cfg.Filter, f.Harness),
 	})

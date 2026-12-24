@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	openclawLaunchSession       = "aht-fakeprovider"
-	openclawLaunchContextWindow = 32000
-	openclawLaunchMaxTokens     = 4096
+	openclawSession       = "aht-fakeprovider"
+	openclawContextWindow = 32000
+	openclawMaxTokens     = 4096
 )
 
 var errNotTCPAddress = errors.New("reserved local address is not TCP")
@@ -36,7 +36,7 @@ func openclawPlan(
 		Files: []File{{
 			Path: filepath.Join(paths.Home, ".openclaw", "openclaw.json"),
 			Update: func(existing []byte) ([]byte, error) {
-				return openclawLaunchConfig(existing, paths.Work, model, port)
+				return openclawConfig(existing, paths.Work, model, port)
 			},
 		}},
 		Services: []Service{
@@ -58,7 +58,7 @@ func openclawPlan(
 			return []string{
 				"agent",
 				"--session-id",
-				openclawLaunchSession,
+				openclawSession,
 				modelFlag,
 				modelRef,
 				"--message",
@@ -68,7 +68,7 @@ func openclawPlan(
 			}, nil
 		},
 		Interactive: func(prompt string) ([]string, error) {
-			args := []string{"tui", "--session", openclawLaunchSession}
+			args := []string{"tui", "--session", openclawSession}
 			if prompt != "" {
 				args = append(args, "--message", prompt)
 			}
@@ -104,7 +104,7 @@ func reserveLocalPort() (int, error) {
 	return address.Port, nil
 }
 
-func openclawLaunchConfig(
+func openclawConfig(
 	existing []byte,
 	work string,
 	model Model,
@@ -133,8 +133,8 @@ func openclawLaunchConfig(
 				"input": []string{
 					"text",
 				},
-				"contextWindow": openclawLaunchContextWindow,
-				"maxTokens":     openclawLaunchMaxTokens,
+				"contextWindow": openclawContextWindow,
+				"maxTokens":     openclawMaxTokens,
 			},
 		},
 	}

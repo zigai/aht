@@ -29,15 +29,15 @@ const (
 var ErrUnsupported = errors.New("harness does not support fake provider launches")
 
 var (
-	errRelativeRoot     = errors.New("launch root must be an absolute path")
-	errRootNotEmpty     = errors.New("launch root is not empty")
-	errEndpoint         = errors.New("endpoint must be an http or https origin without a path")
-	errEndpointRequired = errors.New("endpoint is required for a harness with a launch plan")
-	errNoExecutable     = errors.New("launch plan names no executable")
-	errNoAHT            = errors.New("launch has no AHT executable")
-	errTrackerRun       = errors.New("tracker is already running")
-	errNilMatch         = errors.New("session matcher is nil")
-	errNoFileUpdate     = errors.New("launch file has no update function")
+	errRelativeRoot          = errors.New("launch root must be an absolute path")
+	errRootNotEmpty          = errors.New("launch root is not empty")
+	errInvalidEndpoint       = errors.New("endpoint must be an http or https origin without a path")
+	errEndpointRequired      = errors.New("endpoint is required for a harness with a launch plan")
+	errNoExecutable          = errors.New("launch plan names no executable")
+	errNoAHT                 = errors.New("launch has no AHT executable")
+	errTrackerAlreadyRunning = errors.New("tracker is already running")
+	errNilMatch              = errors.New("session matcher is nil")
+	errNoFileUpdate          = errors.New("launch file has no update function")
 )
 
 var rootDirectories = []string{"home", "work", "tmp", "config", "data", "state", "cache", "logs"}
@@ -87,10 +87,10 @@ func Open(ctx context.Context, opts Options) (*Harness, error) {
 
 	planner := plans[adapter.Definition().ID]
 
-	return newHarness(ctx, opts, planner)
+	return openHarness(ctx, opts, planner)
 }
 
-func newHarness(
+func openHarness(
 	ctx context.Context,
 	opts Options,
 	planner func(Paths, Model) (Plan, error),
@@ -290,12 +290,12 @@ func (h *Harness) configure(cmd *exec.Cmd) *exec.Cmd {
 	return cmd
 }
 
-func (options Options) validate(hasPlan bool) error {
-	if !filepath.IsAbs(options.Root) {
-		return fmt.Errorf("root %q: %w", options.Root, errRelativeRoot)
+func (opts Options) validate(hasPlan bool) error {
+	if !filepath.IsAbs(opts.Root) {
+		return fmt.Errorf("root %q: %w", opts.Root, errRelativeRoot)
 	}
 
-	if options.Endpoint == "" {
+	if opts.Endpoint == "" {
 		if hasPlan {
 			return errEndpointRequired
 		}
@@ -303,7 +303,7 @@ func (options Options) validate(hasPlan bool) error {
 		return nil
 	}
 
-	return validateEndpoint(options.Endpoint)
+	return validateEndpoint(opts.Endpoint)
 }
 
 func validateEndpoint(endpoint string) error {
@@ -314,7 +314,7 @@ func validateEndpoint(endpoint string) error {
 
 	if (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.Host == "" ||
 		parsed.Path != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
-		return fmt.Errorf("endpoint %q: %w", endpoint, errEndpoint)
+		return fmt.Errorf("endpoint %q: %w", endpoint, errInvalidEndpoint)
 	}
 
 	return nil

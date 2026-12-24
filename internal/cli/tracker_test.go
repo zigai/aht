@@ -12,10 +12,12 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/zigai/aht/v2/internal/brokerserver"
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/internal/observer"
 	"github.com/zigai/aht/v2/internal/processinfo"
 	"github.com/zigai/aht/v2/internal/service"
+	"github.com/zigai/aht/v2/pkg/broker"
 	"github.com/zigai/aht/v2/pkg/mux"
 	"github.com/zigai/aht/v2/pkg/registry"
 )
@@ -519,4 +521,80 @@ func TestHistoryRefreshSignalsOnlyIdleAndGoneTransitions(t *testing.T) {
 
 		previous = current
 	}
+}
+
+func TestRealtimeObserverIgnoresCancellationAfterSignal(t *testing.T) {
+	t.Parallel()
+
+	t.Run("canceled context exits cleanly", func(t *testing.T) {
+		t.Parallel()
+
+		store := historyRefreshStore(t)
+		ctx, cancel := context.WithCancelCause(t.Context())
+		cancel(errTerminated)
+
+		app := &application{
+			storePath: store.Path(),
+			stdout:    &bytes.Buffer{},
+			stderr:    &bytes.Buffer{},
+		}
+		watcher := observer.New(observer.Options{
+			Store:       store,
+			StorePath:   store.Path(),
+			ProcessList: func(context.Context) ([]processinfo.Process, error) { return nil, nil },
+			PaneList:    func(context.Context) ([]mux.Pane, error) { return nil, nil },
+			CatalogList: func(context.Context) ([]observer.CatalogEntry, error) { return nil, nil },
+		})
+		server := brokerserver.New(brokerserver.Options{
+			Store:      store,
+			SocketPath: broker.SocketPath(store.Path()),
+		})
+
+		err := app.runRealtimeObserver(
+			ctx,
+			trackerRunOptions{interval: time.Second, quiet: true},
+			watcher,
+			store,
+			server,
+		)
+		if err != nil {
+			t.Fatalf("runRealtimeObserver(canceled) = %v, want nil", err)
+		}
+	})
+
+	t.Run("real broker error is preserved after cancel", func(t *testing.T) {
+		t.Parallel()
+
+		store := historyRefreshStore(t)
+		ctx, cancel := context.WithCancelCause(t.Context())
+		cancel(errTerminated)
+
+		app := &application{
+			storePath: store.Path(),
+			stdout:    &bytes.Buffer{},
+			stderr:    &bytes.Buffer{},
+		}
+		watcher := observer.New(observer.Options{
+			Store:       store,
+			StorePath:   store.Path(),
+			ProcessList: func(context.Context) ([]processinfo.Process, error) { return nil, nil },
+			PaneList:    func(context.Context) ([]mux.Pane, error) { return nil, nil },
+			CatalogList: func(context.Context) ([]observer.CatalogEntry, error) { return nil, nil },
+		})
+		server := brokerserver.New(brokerserver.Options{
+			Store:      store,
+			SocketPath: strings.Repeat("a", broker.MaxSocketPathBytes+1),
+		})
+
+		err := app.runRealtimeObserver(
+			ctx,
+			trackerRunOptions{interval: time.Second, quiet: true},
+			watcher,
+			store,
+			server,
+		)
+		if err == nil || !strings.Contains(err.Error(), "broker:") {
+			t.Fatalf("runRealtimeObserver(invalid socket) = %v, want broker error", err)
+		}
+	})
 }

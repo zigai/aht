@@ -41,14 +41,14 @@ const (
 )
 
 var (
-	errSearchIncomplete    = errors.New("search incomplete; some histories could not be searched")
-	errSearchSource        = errors.New("invalid --source")
-	errSearchAgentConflict = errors.New("conflicting --harness and --source harnesses")
-	errSearchRole          = errors.New("invalid --role")
-	errSearchTime          = errors.New("invalid time")
-	errSearchOption        = errors.New("invalid option")
-	errRepeatedFlag        = errors.New("given more than once")
-	errSearchStream        = errors.New(
+	errSearchIncomplete      = errors.New("search incomplete; some histories could not be searched")
+	errSearchSource          = errors.New("invalid --source")
+	errSearchHarnessConflict = errors.New("conflicting --harness and --source harnesses")
+	errSearchRole            = errors.New("invalid --role")
+	errSearchTime            = errors.New("invalid time")
+	errSearchOption          = errors.New("invalid option")
+	errRepeatedFlag          = errors.New("given more than once")
+	errSearchStream          = errors.New(
 		"--stream reports matches as they are found and cannot be combined with --sort, --limit, or --group-by",
 	)
 	errSearchCount = errors.New(
@@ -201,7 +201,7 @@ func (app *application) newSearchCommand() *cobra.Command {
 
 			var err error
 
-			sources, err = options.validate(time.Now())
+			sources, err = options.parse(time.Now())
 			if err != nil {
 				return exitCode(err, exitCodeUsage)
 			}
@@ -448,13 +448,13 @@ func (app *application) newSearchCommand() *cobra.Command {
 	return command
 }
 
-func (options *searchOptions) validate(now time.Time) ([]history.Source, error) {
+func (options *searchOptions) parse(now time.Time) ([]history.Source, error) {
 	if err := options.parseAnyOf(); err != nil {
 		return nil, err
 	}
 
 	options.listing = len(options.query.Terms) == 0 && len(options.query.AnyGroups) == 0
-	if err := options.validateFilters(now); err != nil {
+	if err := options.parseFilters(now); err != nil {
 		return nil, err
 	}
 
@@ -467,7 +467,7 @@ func (options *searchOptions) validate(now time.Time) ([]history.Source, error) 
 			return nil, fmt.Errorf("search: %w", err)
 		}
 	} else {
-		if err := options.validateRole(); err != nil {
+		if err := options.parseRole(); err != nil {
 			return nil, err
 		}
 
@@ -476,10 +476,10 @@ func (options *searchOptions) validate(now time.Time) ([]history.Source, error) 
 		}
 	}
 
-	return options.validateSources()
+	return options.parseSources()
 }
 
-func (options *searchOptions) validateFilters(now time.Time) error {
+func (options *searchOptions) parseFilters(now time.Time) error {
 	for _, name := range options.harnesses {
 		id, err := adapters.Parse(strings.TrimSpace(name))
 		if err != nil {
@@ -598,7 +598,7 @@ func (options *searchOptions) parseAnyOf() error {
 	return nil
 }
 
-func (options *searchOptions) validateSources() ([]history.Source, error) {
+func (options *searchOptions) parseSources() ([]history.Source, error) {
 	// Sources must stay nil when no --source was given: the library reads a
 	// non-nil empty slice as an explicit selection of nothing.
 	var sources []history.Source
@@ -620,7 +620,7 @@ func (options *searchOptions) validateSources() ([]history.Source, error) {
 		if len(options.query.Harnesses) > 0 && !slices.Contains(options.query.Harnesses, id) {
 			return nil, fmt.Errorf(
 				"search: %w: --source %q; see aht search --help",
-				errSearchAgentConflict,
+				errSearchHarnessConflict,
 				value,
 			)
 		}
@@ -631,7 +631,7 @@ func (options *searchOptions) validateSources() ([]history.Source, error) {
 	return sources, nil
 }
 
-func (options *searchOptions) validateRole() error {
+func (options *searchOptions) parseRole() error {
 	if options.role == "" {
 		return nil
 	}
@@ -710,7 +710,7 @@ func (app *application) runSearch(
 	opts.query.IgnorePaths = cfg.Filter.IgnorePaths
 	// History search works without creating a live registry or observer lock.
 	if _, statErr := os.Stat(app.resolvedStorePath()); statErr == nil {
-		sessions, listErr := app.registryStore().List(ctx, registry.Filter{})
+		sessions, listErr := app.registryClient().List(ctx, registry.Filter{})
 		if listErr == nil {
 			opts.query.Registry = sessions
 		} else {
@@ -813,7 +813,7 @@ func (app *application) runSearchStream(
 	opts searchOptions,
 	progress *searchProgress,
 ) error {
-	tty := app.isColorEnabled()
+	tty := app.colorEnabled()
 
 	var writeErr error
 
@@ -983,11 +983,11 @@ func (app *application) writeSearchResults(
 		return app.writeln(emptySearchMessage(searchErr, false))
 	}
 
-	isTTY := app.isColorEnabled()
+	tty := app.colorEnabled()
 
 	for _, match := range matches {
 		var err error
-		if isTTY {
+		if tty {
 			err = app.writeSearchMatchTTY(match, opts.verbose)
 		} else {
 			err = app.writeSearchMatch(match)
@@ -998,7 +998,7 @@ func (app *application) writeSearchResults(
 		}
 	}
 
-	if isTTY {
+	if tty {
 		ruleWidth := min(maxRuleWidth, max(minRuleWidth, app.maxLineWidth()))
 		return app.writeln("\x1b[2m" + strings.Repeat("─", ruleWidth) + styleReset)
 	}

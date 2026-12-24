@@ -179,7 +179,7 @@ func TestAttemptHistoryAndRecovery(t *testing.T) {
 			}
 
 			if next.Successful[spec.ID] != wantSuccess ||
-				regression(spec, next.Harnesses[spec.ID]) != (outcome == "failure") {
+				isRegression(spec, next.Harnesses[spec.ID]) != (outcome == "failure") {
 				t.Fatalf("successful history or failure visibility = %+v", next)
 			}
 
@@ -242,7 +242,7 @@ func TestSupportedOlderSuccessPreservesFailureAboveMaximum(t *testing.T) {
 		t.Fatalf("supported success hid upstream failure: %+v", next)
 	}
 
-	if regression(spec, next.Harnesses[spec.ID]) {
+	if isRegression(spec, next.Harnesses[spec.ID]) {
 		t.Fatal("failure above the supported maximum was reported as a regression")
 	}
 }
@@ -259,7 +259,7 @@ func assertRecovery(t *testing.T, state releaseState, id string) {
 	}
 
 	recovered, _, err := mergeResults(state, selected, []hostResult{result}, "recovery")
-	if err != nil || regression(testHarness(t, id), recovered.Harnesses[id]) ||
+	if err != nil || isRegression(testHarness(t, id), recovered.Harnesses[id]) ||
 		recovered.Successful[id].Version != result.Version {
 		t.Fatalf("recovery = %+v, %v", recovered, err)
 	}

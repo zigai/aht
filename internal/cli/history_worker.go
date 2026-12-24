@@ -38,7 +38,7 @@ type historyRefreshQueue struct {
 	mu        sync.Mutex
 	full      bool
 	harnesses map[registry.Harness]struct{}
-	signal    chan struct{}
+	notify    chan struct{}
 }
 
 func newHistoryRefreshQueue() *historyRefreshQueue {
@@ -46,7 +46,7 @@ func newHistoryRefreshQueue() *historyRefreshQueue {
 		mu:        sync.Mutex{},
 		full:      false,
 		harnesses: make(map[registry.Harness]struct{}),
-		signal:    make(chan struct{}, 1),
+		notify:    make(chan struct{}, 1),
 	}
 }
 
@@ -67,7 +67,7 @@ func (q *historyRefreshQueue) enqueue(full bool, harnesses []registry.Harness) {
 	q.mu.Unlock()
 
 	select {
-	case q.signal <- struct{}{}:
+	case q.notify <- struct{}{}:
 	default:
 	}
 }
@@ -171,11 +171,11 @@ func runHistoryRefreshWorker(
 		select {
 		case <-ctx.Done():
 			return
-		case <-queue.signal:
+		case <-queue.notify:
 		}
 
 		if !initial && debounce > 0 {
-			if !waitHistoryDebounce(ctx, queue.signal, debounce) {
+			if !waitHistoryDebounce(ctx, queue.notify, debounce) {
 				return
 			}
 		}
@@ -195,7 +195,7 @@ func runHistoryRefreshWorker(
 	}
 }
 
-func waitHistoryDebounce(ctx context.Context, signal <-chan struct{}, delay time.Duration) bool {
+func waitHistoryDebounce(ctx context.Context, notify <-chan struct{}, delay time.Duration) bool {
 	timer := time.NewTimer(delay)
 	defer timer.Stop()
 
@@ -203,7 +203,7 @@ func waitHistoryDebounce(ctx context.Context, signal <-chan struct{}, delay time
 		select {
 		case <-ctx.Done():
 			return false
-		case <-signal:
+		case <-notify:
 			timer.Reset(delay)
 		case <-timer.C:
 			return true

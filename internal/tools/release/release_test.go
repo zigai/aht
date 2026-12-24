@@ -113,7 +113,7 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 	mux.HandleFunc(
 		"POST /repos/fixture/aht/releases",
 		func(w http.ResponseWriter, r *http.Request) {
-			var create newRelease
+			var create createReleaseRequest
 			if err := json.NewDecoder(r.Body).Decode(&create); err != nil || !create.Draft {
 				t.Errorf("create = %+v, %v", create, err)
 			}
@@ -137,7 +137,7 @@ func (f *fakeGitHub) handler(t *testing.T) http.Handler {
 	mux.HandleFunc(
 		"PATCH /repos/fixture/aht/releases/7",
 		func(w http.ResponseWriter, r *http.Request) {
-			var update releaseDraft
+			var update publishReleaseRequest
 			if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
 				t.Error(err)
 			}
@@ -663,7 +663,7 @@ func TestDraftLookupReportsReleaseListFailures(t *testing.T) {
 }
 
 func TestPrereleaseTagsCreatePrereleases(t *testing.T) {
-	var created newRelease
+	var created createReleaseRequest
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {

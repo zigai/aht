@@ -23,7 +23,7 @@ func qwenPlan(
 		},
 		Files: []File{{
 			Path:   filepath.Join(paths.Home, ".qwen", "settings.json"),
-			Update: launchSettings,
+			Update: qwenSettings,
 		}},
 		Headless: func(prompt string) ([]string, error) {
 			return append([]string{"-p", prompt, "--yolo"}, common...), nil
@@ -45,7 +45,7 @@ func qwenPlan(
 // Qwen Code spends extra model requests on background memory, skill review and
 // followup suggestions after a turn; the scripted provider answers exactly the
 // turn's requests.
-func launchSettings(existing []byte) ([]byte, error) {
+func qwenSettings(existing []byte) ([]byte, error) {
 	settings := make(map[string]any)
 	if len(existing) > 0 {
 		if err := json.Unmarshal(existing, &settings); err != nil {

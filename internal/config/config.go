@@ -18,7 +18,7 @@ import (
 const (
 	PathEnv = "AHT_CONFIG"
 
-	maxConfigFileSize = 1024 * 1024
+	maxConfigFileBytes = 1024 * 1024
 
 	defaultDirMode  = 0o700
 	defaultFileMode = 0o600
@@ -651,7 +651,7 @@ func strataLoadOptions(opts Options) ([]strata.Option, string) {
 		strata.WithAppName("aht"),
 		strata.WithEnvPrefix("AHT_"),
 		strata.WithFormats(".toml"),
-		strata.WithMaxFileSize(maxConfigFileSize),
+		strata.WithMaxFileSize(maxConfigFileBytes),
 		strata.WithStrict(),
 	}
 	if opts.NoConfig {

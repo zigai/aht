@@ -73,10 +73,15 @@ func writeExecutableFixture(t *testing.T, path string, content []byte) {
 	}
 }
 
-func assertMissingStatus(t *testing.T, mgr *manage.Manager, pluginPath string, shimPath string) {
+func assertMissingStatus(
+	t *testing.T,
+	manager *manage.Manager,
+	pluginPath string,
+	shimPath string,
+) {
 	t.Helper()
 
-	status, err := mgr.IntegrationStatus(context.Background(), registry.Harness("claude"))
+	status, err := manager.IntegrationStatus(context.Background(), registry.Harness("claude"))
 	if err != nil {
 		t.Fatalf("IntegrationStatus(Claude) missing error = %v", err)
 	}
@@ -98,7 +103,7 @@ func assertMissingStatus(t *testing.T, mgr *manage.Manager, pluginPath string, s
 	}
 }
 
-func assertForeignStatus(t *testing.T, mgr *manage.Manager, shimPath string) {
+func assertForeignStatus(t *testing.T, manager *manage.Manager, shimPath string) {
 	t.Helper()
 
 	if err := os.MkdirAll(filepath.Dir(shimPath), 0o755); err != nil {
@@ -107,7 +112,7 @@ func assertForeignStatus(t *testing.T, mgr *manage.Manager, shimPath string) {
 
 	writeExecutableFixture(t, shimPath, []byte("#!/bin/sh\n# custom user shim\nexit 0\n"))
 
-	status, err := mgr.IntegrationStatus(context.Background(), registry.Harness("claude"))
+	status, err := manager.IntegrationStatus(context.Background(), registry.Harness("claude"))
 	if err != nil {
 		t.Fatalf("IntegrationStatus(Claude) foreign error = %v", err)
 	}
@@ -117,14 +122,14 @@ func assertForeignStatus(t *testing.T, mgr *manage.Manager, shimPath string) {
 	}
 }
 
-func assertCurrentStatus(t *testing.T, mgr *manage.Manager, shimPath string) {
+func assertCurrentStatus(t *testing.T, manager *manage.Manager, shimPath string) {
 	t.Helper()
 
 	if err := os.Remove(shimPath); err != nil {
 		t.Fatal(err)
 	}
 
-	if _, err := mgr.InstallIntegration(
+	if _, err := manager.InstallIntegration(
 		context.Background(),
 		registry.Harness("claude"),
 		manage.IntegrationOptions{
@@ -137,7 +142,7 @@ func assertCurrentStatus(t *testing.T, mgr *manage.Manager, shimPath string) {
 		t.Fatalf("InstallIntegration(Claude) error = %v", err)
 	}
 
-	status, err := mgr.IntegrationStatus(context.Background(), registry.Harness("claude"))
+	status, err := manager.IntegrationStatus(context.Background(), registry.Harness("claude"))
 	if err != nil {
 		t.Fatalf("IntegrationStatus(Claude) current error = %v", err)
 	}
@@ -150,8 +155,8 @@ func assertCurrentStatus(t *testing.T, mgr *manage.Manager, shimPath string) {
 func TestManagerInstallDryRunKeepsPreviewOnCurrentIntegration(t *testing.T) {
 	home := isolateDoctorEnvironment(t)
 
-	mgr := manage.New(manage.Config{Binary: filepath.Join(home, "bin", "aht")})
-	if _, err := mgr.InstallIntegration(
+	manager := manage.New(manage.Config{Binary: filepath.Join(home, "bin", "aht")})
+	if _, err := manager.InstallIntegration(
 		t.Context(),
 		registry.Harness("pi"),
 		manage.IntegrationOptions{},
@@ -159,7 +164,7 @@ func TestManagerInstallDryRunKeepsPreviewOnCurrentIntegration(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	result, err := mgr.InstallIntegration(
+	result, err := manager.InstallIntegration(
 		t.Context(),
 		registry.Harness("pi"),
 		manage.IntegrationOptions{DryRun: true},
@@ -190,7 +195,7 @@ func TestManagerIntegrationStatus(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", integrationDir)
 	t.Setenv(registry.StateDirEnv, stateDir)
 
-	mgr := manage.New(manage.Config{
+	manager := manage.New(manage.Config{
 		Binary:    binary,
 		StorePath: filepath.Join(t.TempDir(), "sessions.json"),
 	})
@@ -198,7 +203,7 @@ func TestManagerIntegrationStatus(t *testing.T) {
 	pluginPath := filepath.Join(integrationDir, "aht")
 	shimPath := filepath.Join(stateDir, "shims", "claude")
 
-	assertMissingStatus(t, mgr, pluginPath, shimPath)
-	assertForeignStatus(t, mgr, shimPath)
-	assertCurrentStatus(t, mgr, shimPath)
+	assertMissingStatus(t, manager, pluginPath, shimPath)
+	assertForeignStatus(t, manager, shimPath)
+	assertCurrentStatus(t, manager, shimPath)
 }

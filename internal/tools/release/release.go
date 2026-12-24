@@ -56,7 +56,7 @@ type release struct {
 	Body            string `json:"body"`
 }
 
-type newRelease struct {
+type createReleaseRequest struct {
 	TagName         string `json:"tag_name"`
 	TargetCommitish string `json:"target_commitish"`
 	Name            string `json:"name"`
@@ -65,7 +65,7 @@ type newRelease struct {
 	Prerelease      bool   `json:"prerelease"`
 }
 
-type releaseDraft struct {
+type publishReleaseRequest struct {
 	Draft bool `json:"draft"`
 }
 
@@ -172,14 +172,14 @@ func (a application) waitForCI(
 // prepareDraft creates this run's draft, or reuses it on a retry, and reports
 // its id and whether it was already published.
 func (a application) prepareDraft(ctx context.Context, t target, notes string) error {
-	existing, found, err := a.findRelease(ctx, t)
+	existing, found, err := a.lookupRelease(ctx, t)
 	if err != nil {
 		return err
 	}
 
 	if !found {
 		// The marker is part of creation, so cleanup can reconcile a lost response.
-		create := newRelease{
+		create := createReleaseRequest{
 			TagName:         t.tag,
 			TargetCommitish: t.sha,
 			Name:            t.tag,
@@ -242,7 +242,7 @@ func (a application) publishDraft(ctx context.Context, t target, id int64) error
 		return nil
 	}
 
-	publishErr := a.api.Do(ctx, http.MethodPatch, path, releaseDraft{Draft: false}, nil)
+	publishErr := a.api.Do(ctx, http.MethodPatch, path, publishReleaseRequest{Draft: false}, nil)
 	if publishErr == nil {
 		a.logf("Published release %d", id)
 		return nil
@@ -260,7 +260,7 @@ func (a application) publishDraft(ctx context.Context, t target, id int64) error
 
 // cleanupDraft deletes this run's unpublished draft, if one exists.
 func (a application) cleanupDraft(ctx context.Context, t target) error {
-	existing, found, err := a.findRelease(ctx, t)
+	existing, found, err := a.lookupRelease(ctx, t)
 	if err != nil {
 		return err
 	}
@@ -285,11 +285,11 @@ func (a application) cleanupDraft(ctx context.Context, t target) error {
 	return nil
 }
 
-// findRelease returns the release for the tag and whether it exists. GitHub's
+// lookupRelease returns the release for the tag and whether it exists. GitHub's
 // tag lookup hides drafts, so a missing tag is confirmed against the release
 // list. Other failures, such as a forbidden lookup, are not treated as an
 // absent release.
-func (a application) findRelease(ctx context.Context, t target) (release, bool, error) {
+func (a application) lookupRelease(ctx context.Context, t target) (release, bool, error) {
 	var found release
 
 	err := a.api.Get(ctx, t.repoPath("/releases/tags/%s", url.PathEscape(t.tag)), &found)
@@ -301,10 +301,10 @@ func (a application) findRelease(ctx context.Context, t target) (release, bool, 
 		return release{}, false, fmt.Errorf("find release %s: %w", t.tag, err)
 	}
 
-	return a.findListedRelease(ctx, t)
+	return a.lookupListedRelease(ctx, t)
 }
 
-func (a application) findListedRelease(ctx context.Context, t target) (release, bool, error) {
+func (a application) lookupListedRelease(ctx context.Context, t target) (release, bool, error) {
 	for page := 1; page <= maxReleasePages; page++ {
 		var listed []release
 

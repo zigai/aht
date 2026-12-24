@@ -32,10 +32,11 @@ type darwinBackend struct {
 	path     string
 	rendered string
 	domain   string
+	executor CommandExecutor
 }
 
 func RenderLaunchAgent(opts Options) (string, error) {
-	normalized, err := normalizeOptions(opts)
+	normalized, err := resolveOptions(opts)
 	if err != nil {
 		return "", err
 	}
@@ -81,16 +82,16 @@ func ObserverLogLocation() LogLocation {
 	}
 }
 
-func platformBackend(opts Options) (backend, error) {
+func platformBackend(opts Options, executor CommandExecutor) (backend, error) {
 	rendered, err := RenderLaunchAgent(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	return definitionBackend(rendered)
+	return definitionBackend(rendered, executor)
 }
 
-func definitionBackend(rendered string) (backend, error) {
+func definitionBackend(rendered string, executor CommandExecutor) (backend, error) {
 	path, err := definitionPath()
 	if err != nil {
 		return nil, err
@@ -100,6 +101,7 @@ func definitionBackend(rendered string) (backend, error) {
 		path:     path,
 		rendered: rendered,
 		domain:   fmt.Sprintf("gui/%d", os.Getuid()),
+		executor: executor,
 	}, nil
 }
 
@@ -115,42 +117,39 @@ func definitionPath() (string, error) {
 func (b *darwinBackend) describe() Result {
 	return describeDefinition(b.path)
 }
-func (b *darwinBackend) content() string                               { return b.rendered }
-func (b *darwinBackend) reload(context.Context, CommandExecutor) error { return nil }
-func (b *darwinBackend) load(ctx context.Context, executor CommandExecutor) error {
-	if output, err := executor.Run(ctx, "launchctl", "bootstrap", b.domain, b.path); err != nil {
+func (b *darwinBackend) content() string              { return b.rendered }
+func (b *darwinBackend) reload(context.Context) error { return nil }
+func (b *darwinBackend) load(ctx context.Context) error {
+	if output, err := b.executor.Run(ctx, "launchctl", "bootstrap", b.domain, b.path); err != nil {
 		return wrapManagerError("launchctl bootstrap observer", output, err)
 	}
 
 	return nil
 }
 
-func (b *darwinBackend) restart(ctx context.Context, executor CommandExecutor) error {
-	if err := b.unload(ctx, executor); err != nil {
+func (b *darwinBackend) restart(ctx context.Context) error {
+	if err := b.unload(ctx); err != nil {
 		return err
 	}
 
-	return b.load(ctx, executor)
+	return b.load(ctx)
 }
 
-func (b *darwinBackend) unload(ctx context.Context, executor CommandExecutor) error {
-	output, err := executor.Run(ctx, "launchctl", "bootout", b.domain, b.path)
+func (b *darwinBackend) unload(ctx context.Context) error {
+	output, err := b.executor.Run(ctx, "launchctl", "bootout", b.domain, b.path)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return fmt.Errorf("unload launchd service: %w", err)
 	}
 
-	if err != nil && !managerMissing(output) {
+	if err != nil && !serviceMissingOutput(output) {
 		return wrapManagerError("launchctl bootout observer", output, err)
 	}
 
 	return nil
 }
 
-func (b *darwinBackend) running(
-	ctx context.Context,
-	executor CommandExecutor,
-) (runtimeState, error) {
-	output, err := executor.Run(ctx, "launchctl", "print", b.domain+"/"+darwinLabel)
+func (b *darwinBackend) status(ctx context.Context) (runtimeState, error) {
+	output, err := b.executor.Run(ctx, "launchctl", "print", b.domain+"/"+darwinLabel)
 	if err == nil {
 		for line := range strings.Lines(string(output)) {
 			if state, ok := strings.CutPrefix(strings.TrimSpace(line), "state = "); ok {

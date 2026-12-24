@@ -30,7 +30,7 @@ func installHarnessAdapter(ctx context.Context, opts Options) (Result, error) {
 			return Result{}, fmt.Errorf("%w: %q", errShimUnsupported, opts.Harness)
 		}
 
-		return installShim(opts, opts.Harness)
+		return newManagedShim(opts.Harness).install(opts)
 	}
 
 	result, err := runNativeActions(ctx, opts, plan, func(handler actionHandler) (Result, error) {
@@ -442,7 +442,10 @@ func installActivePlugin(
 	recovered bool,
 ) (Result, error) {
 	if plan.Registration != nil && !opts.preserveRegistration {
-		return installRegisteredPlugin(ctx, opts, harnessID, plan, plugin, pluginChanged, recovered)
+		return newRegisteredPlugin(
+			plan,
+			harnessID,
+		).install(ctx, opts, plugin, pluginChanged, recovered)
 	}
 
 	if pluginChanged && !opts.DryRun {
@@ -650,7 +653,7 @@ func preparePluginDirectory(
 		view.dir = recovery.restore
 	}
 
-	missingMarker, err := registeredPluginMissingMarker(ctx, plan, view.dir)
+	missingMarker, err := newRegisteredPlugin(plan, opts.Harness).missingMarker(ctx, view.dir)
 	if err != nil {
 		return pluginDirectoryInstall{}, false, false, err
 	}

@@ -11,9 +11,9 @@ import (
 )
 
 const (
-	defaultTimeout     = 5 * time.Second
-	defaultOutputLimit = 4 << 20
-	pipeWaitDelay      = time.Second
+	defaultTimeout          = 5 * time.Second
+	defaultOutputLimitBytes = 4 << 20
+	pipeWaitDelay           = time.Second
 )
 
 var (
@@ -31,7 +31,7 @@ type limitedBuffer struct {
 // is limited to 4 MiB and execution to five seconds. A nil env inherits the
 // process environment. Earlier caller cancellation/deadlines remain effective.
 func Run(ctx context.Context, executable string, env []string, args ...string) ([]byte, error) {
-	return RunWithLimits(ctx, defaultTimeout, defaultOutputLimit, executable, env, args...)
+	return RunWithLimits(ctx, defaultTimeout, defaultOutputLimitBytes, executable, env, args...)
 }
 
 // RunWithLimits is Run with operation-specific timeout and per-stream byte limits.
@@ -39,23 +39,23 @@ func Run(ctx context.Context, executable string, env []string, args ...string) (
 func RunWithLimits(
 	parent context.Context,
 	timeout time.Duration,
-	outputLimit int,
+	outputLimitBytes int,
 	executable string,
 	env []string,
 	args ...string,
 ) ([]byte, error) {
-	if timeout <= 0 || outputLimit <= 0 {
+	if timeout <= 0 || outputLimitBytes <= 0 {
 		return nil, errInvalidLimits
 	}
 
-	timedCtx, stopTimeout := context.WithTimeout(parent, timeout)
-	defer stopTimeout()
+	timedCtx, cancelTimeout := context.WithTimeout(parent, timeout)
+	defer cancelTimeout()
 
 	ctx, cancel := context.WithCancelCause(timedCtx)
 	defer cancel(nil)
 
-	stdout := limitedBuffer{buffer: bytes.Buffer{}, limit: outputLimit, cancel: cancel}
-	stderr := limitedBuffer{buffer: bytes.Buffer{}, limit: outputLimit, cancel: cancel}
+	stdout := limitedBuffer{buffer: bytes.Buffer{}, limit: outputLimitBytes, cancel: cancel}
+	stderr := limitedBuffer{buffer: bytes.Buffer{}, limit: outputLimitBytes, cancel: cancel}
 	cmd := exec.CommandContext(ctx, executable, args...)
 	cmd.Env = env
 	cmd.Stdout = &stdout

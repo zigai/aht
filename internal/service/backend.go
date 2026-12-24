@@ -5,11 +5,11 @@ import "context"
 type backend interface {
 	describe() Result
 	content() string
-	reload(ctx context.Context, executor CommandExecutor) error
-	load(ctx context.Context, executor CommandExecutor) error
-	restart(ctx context.Context, executor CommandExecutor) error
-	unload(ctx context.Context, executor CommandExecutor) error
-	running(ctx context.Context, executor CommandExecutor) (runtimeState, error)
+	reload(ctx context.Context) error
+	load(ctx context.Context) error
+	restart(ctx context.Context) error
+	unload(ctx context.Context) error
+	status(ctx context.Context) (runtimeState, error)
 }
 
 type runtimeState struct {

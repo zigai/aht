@@ -16,23 +16,23 @@ import (
 )
 
 const (
-	ManagedVersion            = 8
-	ManagedMarker             = "aht managed observer service"
-	serviceDirectoryMode      = 0o755
-	serviceRollbackTime       = 10 * time.Second
-	serviceCommandTimeout     = 30 * time.Second
-	serviceCommandOutputLimit = 4 << 20
+	ManagedVersion                 = 8
+	ManagedMarker                  = "aht managed observer service"
+	serviceDirectoryMode           = 0o755
+	serviceRollbackTimeout         = 10 * time.Second
+	serviceCommandTimeout          = 30 * time.Second
+	serviceCommandOutputLimitBytes = 4 << 20
 )
 
 var (
-	ErrForeign           = errors.New("service path contains foreign content")
-	errBinaryRequired    = errors.New("binary is required")
-	errStorePathRequired = errors.New("store path is required")
-	errIntervalPositive  = errors.New("interval must be positive")
-	errGraceNonnegative  = errors.New("grace period must be nonnegative")
-	errConfigStdin       = errors.New(`config path "-" cannot be used for a background service`)
-	errConfigConflict    = errors.New("config path and no-config cannot be combined")
-	defaultService       = New(nil)
+	ErrForeign             = errors.New("service path contains foreign content")
+	errBinaryRequired      = errors.New("binary is required")
+	errStorePathRequired   = errors.New("store path is required")
+	errNonPositiveInterval = errors.New("interval must be positive")
+	errNegativeGracePeriod = errors.New("grace period must be nonnegative")
+	errConfigStdin         = errors.New(`config path "-" cannot be used for a background service`)
+	errConfigConflict      = errors.New("config path and no-config cannot be combined")
+	defaultService         = New(nil)
 )
 
 type Options struct {
@@ -94,7 +94,7 @@ func (osCommandExecutor) Run(ctx context.Context, name string, args ...string) (
 	output, err := command.RunWithLimits(
 		ctx,
 		serviceCommandTimeout,
-		serviceCommandOutputLimit,
+		serviceCommandOutputLimitBytes,
 		name,
 		nil,
 		args...,
@@ -127,7 +127,7 @@ func Status(ctx context.Context, opts Options) (Result, error) {
 }
 
 func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (Result, error) {
-	backend, err := definitionBackend("")
+	backend, err := definitionBackend("", s.executor)
 	if err != nil {
 		return Result{}, err
 	}
@@ -154,7 +154,7 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (Result,
 		return result, nil
 	}
 
-	if err := backend.unload(ctx, s.executor); err != nil {
+	if err := backend.unload(ctx); err != nil {
 		return result, err
 	}
 
@@ -164,7 +164,7 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (Result,
 		return result, s.rollbackDefinition(ctx, backend, result.ManagedPath, content, true, cause)
 	}
 
-	if err := backend.reload(ctx, s.executor); err != nil {
+	if err := backend.reload(ctx); err != nil {
 		return result, s.rollbackDefinition(ctx, backend, result.ManagedPath, content, true, err)
 	}
 
@@ -174,7 +174,7 @@ func (s *Service) Uninstall(ctx context.Context, opts UninstallOptions) (Result,
 }
 
 func (s *Service) Status(ctx context.Context, opts Options) (Result, error) {
-	backend, err := platformBackend(opts)
+	backend, err := platformBackend(opts, s.executor)
 	if err != nil {
 		return Result{}, err
 	}
@@ -198,7 +198,7 @@ func (s *Service) Status(ctx context.Context, opts Options) (Result, error) {
 		return result, fmt.Errorf("%w: %s", ErrForeign, result.ManagedPath)
 	}
 
-	state, err := backend.running(ctx, s.executor)
+	state, err := backend.status(ctx)
 	if err != nil {
 		return result, err
 	}
@@ -226,7 +226,7 @@ func TrackerArgs(storePath string, interval time.Duration, grace time.Duration) 
 }
 
 func (s *Service) Install(ctx context.Context, opts Options) (Result, error) {
-	backend, err := platformBackend(opts)
+	backend, err := platformBackend(opts, s.executor)
 	if err != nil {
 		return Result{}, err
 	}
@@ -287,15 +287,15 @@ func (s *Service) publishDefinition(
 	}
 
 	if installed {
-		if err := backend.restart(ctx, s.executor); err != nil {
+		if err := backend.restart(ctx); err != nil {
 			return s.rollbackDefinition(ctx, backend, path, previous, true, err)
 		}
 	} else {
-		if err := backend.reload(ctx, s.executor); err != nil {
+		if err := backend.reload(ctx); err != nil {
 			return s.rollbackDefinition(ctx, backend, path, previous, false, err)
 		}
 
-		if err := backend.load(ctx, s.executor); err != nil {
+		if err := backend.load(ctx); err != nil {
 			return s.rollbackDefinition(ctx, backend, path, previous, false, err)
 		}
 	}
@@ -309,7 +309,7 @@ func (s *Service) applyCurrent(
 	backend backend,
 	result Result,
 ) (Result, error) {
-	state, err := backend.running(ctx, s.executor)
+	state, err := backend.status(ctx)
 	if err != nil {
 		return result, err
 	}
@@ -322,7 +322,7 @@ func (s *Service) applyCurrent(
 			return result, nil
 		}
 
-		if err := backend.load(ctx, s.executor); err != nil {
+		if err := backend.load(ctx); err != nil {
 			return result, err
 		}
 
@@ -338,7 +338,7 @@ func (s *Service) applyCurrent(
 		return result, nil
 	}
 
-	if err := backend.restart(ctx, s.executor); err != nil {
+	if err := backend.restart(ctx); err != nil {
 		return result, err
 	}
 
@@ -355,7 +355,7 @@ func (s *Service) rollbackDefinition(
 	previouslyInstalled bool,
 	cause error,
 ) error {
-	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceRollbackTime)
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceRollbackTimeout)
 	defer cancel()
 
 	failures := []error{cause}
@@ -365,14 +365,14 @@ func (s *Service) rollbackDefinition(
 			return errors.Join(cause, fmt.Errorf("restoring service definition: %w", err))
 		}
 
-		if err := backend.restart(rollbackCtx, s.executor); err != nil {
+		if err := backend.restart(rollbackCtx); err != nil {
 			failures = append(failures, fmt.Errorf("restarting restored service: %w", err))
 		}
 
 		return errors.Join(failures...)
 	}
 
-	if err := backend.unload(rollbackCtx, s.executor); err != nil {
+	if err := backend.unload(rollbackCtx); err != nil {
 		failures = append(failures, fmt.Errorf("unloading failed service installation: %w", err))
 	}
 
@@ -380,7 +380,7 @@ func (s *Service) rollbackDefinition(
 		failures = append(failures, fmt.Errorf("removing failed service definition: %w", err))
 	}
 
-	if err := backend.reload(rollbackCtx, s.executor); err != nil {
+	if err := backend.reload(rollbackCtx); err != nil {
 		failures = append(failures, fmt.Errorf("reloading manager after service rollback: %w", err))
 	}
 
@@ -407,34 +407,34 @@ func writeAtomic(path string, content []byte) error {
 		return fmt.Errorf("create service directory: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".aht-service-*")
+	temp, err := os.CreateTemp(filepath.Dir(path), ".aht-service-*")
 	if err != nil {
 		return fmt.Errorf("create temporary service: %w", err)
 	}
 
-	tmpName := tmp.Name()
-	defer func() { _ = os.Remove(tmpName) }()
+	tempName := temp.Name()
+	defer func() { _ = os.Remove(tempName) }()
 
-	if err := tmp.Chmod(0o644); err != nil {
-		_ = tmp.Close()
+	if err := temp.Chmod(0o644); err != nil {
+		_ = temp.Close()
 		return fmt.Errorf("set service mode: %w", err)
 	}
 
-	if _, err := tmp.Write(content); err != nil {
-		_ = tmp.Close()
+	if _, err := temp.Write(content); err != nil {
+		_ = temp.Close()
 		return fmt.Errorf("write service: %w", err)
 	}
 
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
+	if err := temp.Sync(); err != nil {
+		_ = temp.Close()
 		return fmt.Errorf("sync service: %w", err)
 	}
 
-	if err := tmp.Close(); err != nil {
+	if err := temp.Close(); err != nil {
 		return fmt.Errorf("close service: %w", err)
 	}
 
-	if err := os.Rename(tmpName, path); err != nil {
+	if err := os.Rename(tempName, path); err != nil {
 		return fmt.Errorf("replace service: %w", err)
 	}
 
@@ -485,7 +485,7 @@ func isManaged(content string) bool {
 	return false
 }
 
-func managerMissing(output []byte) bool {
+func serviceMissingOutput(output []byte) bool {
 	message := strings.ToLower(string(output))
 
 	return strings.Contains(message, "not loaded") ||
@@ -504,10 +504,10 @@ func wrapManagerError(action string, output []byte, err error) error {
 }
 
 func trackerCommand(opts Options) []string {
-	return append([]string{opts.Binary}, trackerArgs(opts)...)
+	return append([]string{opts.Binary}, configuredTrackerArgs(opts)...)
 }
 
-func trackerArgs(opts Options) []string {
+func configuredTrackerArgs(opts Options) []string {
 	tracker := TrackerArgs(opts.StorePath, opts.Interval, opts.GracePeriod)
 
 	switch {
@@ -534,7 +534,7 @@ func describeDefinition(path string) Result {
 	}
 }
 
-func normalizeOptions(opts Options) (Options, error) {
+func resolveOptions(opts Options) (Options, error) {
 	if opts.Binary == "" {
 		return opts, errBinaryRequired
 	}
@@ -564,19 +564,19 @@ func normalizeOptions(opts Options) (Options, error) {
 	}
 
 	if opts.Interval <= 0 {
-		return opts, errIntervalPositive
+		return opts, errNonPositiveInterval
 	}
 
 	if opts.GracePeriod < 0 {
-		return opts, errGraceNonnegative
+		return opts, errNegativeGracePeriod
 	}
 
 	opts.Binary, opts.StorePath = binary, store
 
-	return normalizeConfig(opts)
+	return resolveConfig(opts)
 }
 
-func normalizeConfig(opts Options) (Options, error) {
+func resolveConfig(opts Options) (Options, error) {
 	if opts.NoConfig {
 		if opts.ConfigPath != "" {
 			return opts, errConfigConflict

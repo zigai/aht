@@ -8,10 +8,10 @@ import (
 )
 
 const (
-	hoursPerDay     = 24
-	daysPerWeek     = 7
-	maxDurationDays = 100000
-	maxDurationNs   = float64(maxDurationDays) * float64(hoursPerDay*time.Hour)
+	hoursPerDay      = 24
+	daysPerWeek      = 7
+	maxDurationDays  = 100000
+	maxDurationNanos = float64(maxDurationDays) * float64(hoursPerDay*time.Hour)
 )
 
 var (
@@ -113,7 +113,7 @@ func parseHumanDuration(value string) (time.Duration, bool) {
 		}
 
 		totalNs += number * float64(unit)
-		if totalNs > maxDurationNs {
+		if totalNs > maxDurationNanos {
 			return 0, false
 		}
 

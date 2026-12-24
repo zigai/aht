@@ -76,10 +76,10 @@ func (app *application) runServe(ctx context.Context, address string) error {
 	}
 
 	if err := app.writeListening(server.URL()); err != nil {
-		return finish(err, server.Close())
+		return joinCleanupError(err, server.Close())
 	}
 
-	return finish(server.StreamRequests(ctx, app.writeRequest), server.Close())
+	return joinCleanupError(server.StreamRequests(ctx, app.writeRequest), server.Close())
 }
 
 func (app *application) writeListening(url string) error {

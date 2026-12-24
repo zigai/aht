@@ -12,20 +12,20 @@ import (
 )
 
 var (
-	errInvalidObserveInterval    = errors.New("interval must be positive")
-	errInvalidObserveGracePeriod = errors.New("grace period must be nonnegative")
+	errInvalidTrackerInterval    = errors.New("interval must be positive")
+	errInvalidTrackerGracePeriod = errors.New("grace period must be nonnegative")
 )
 
 func (app *application) newTrackerCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:           trackerCommand,
+		Use:           trackerCommandName,
 		Short:         "Manage background session tracking",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_ = cmd.Help()
-			return exitCode(errSilentUsageError, exitCodeUsage)
+			return exitCode(errSilentUsage, exitCodeUsage)
 		},
 	}
 	run := app.newTrackerRunCommand()

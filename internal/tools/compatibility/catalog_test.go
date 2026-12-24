@@ -106,7 +106,7 @@ func TestRegressionExcludesFailuresAboveMaximum(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := regression(spec, tt.record); got != tt.want {
+			if got := isRegression(spec, tt.record); got != tt.want {
 				t.Fatalf("regression = %v, want %v", got, tt.want)
 			}
 		})
@@ -115,7 +115,7 @@ func TestRegressionExcludesFailuresAboveMaximum(t *testing.T) {
 	uncapped := testHarness(t, "claude")
 
 	uncapped.MaxVersion = ""
-	if !regression(
+	if !isRegression(
 		uncapped,
 		checkedRelease{Source: uncapped.sourceKey(), Version: "9.0.0", Outcome: "failure"},
 	) {
@@ -318,15 +318,23 @@ func TestOldRerunPreservesNewerAndUnrelatedResults(t *testing.T) {
 }
 
 func TestObservedVersionMatchesPin(t *testing.T) {
-	if !checkedVersion("    test.go:1: current codex: codex-cli 0.153.4\n", "codex", "0.153.4") {
+	if !logContainsVersion(
+		"    test.go:1: current codex: codex-cli 0.153.4\n",
+		"codex",
+		"0.153.4",
+	) {
 		t.Fatal("rejected codex version")
 	}
 
-	if !checkedVersion("    test.go:1: current goose: goose version 1.50.0\n", "goose", "v1.50.0") {
+	if !logContainsVersion(
+		"    test.go:1: current goose: goose version 1.50.0\n",
+		"goose",
+		"v1.50.0",
+	) {
 		t.Fatal("rejected goose version")
 	}
 
-	if !checkedVersion(
+	if !logContainsVersion(
 		"    current_host_test.go:32: current amp: "+
 			"0.0.1790236865-g40d640 (released 2026-09-24T08:01:05.000Z, "+
 			"2h ago)\n",
@@ -342,7 +350,7 @@ func TestObservedVersionMatchesPin(t *testing.T) {
 
 			"for updates.",
 	} {
-		if !checkedVersion("    test.go:1: current copilot: "+value+"\n", "copilot", "1.0.83") {
+		if !logContainsVersion("    test.go:1: current copilot: "+value+"\n", "copilot", "1.0.83") {
 			t.Errorf("rejected punctuated version %q", value)
 		}
 	}
@@ -357,12 +365,12 @@ func TestObservedVersionMatchesPin(t *testing.T) {
 		"0.153.5",
 		"x0.153.4",
 	} {
-		if checkedVersion("current codex: "+value, "codex", "0.153.4") {
+		if logContainsVersion("current codex: "+value, "codex", "0.153.4") {
 			t.Errorf("accepted %s", value)
 		}
 	}
 
-	if checkedVersion("current claude: 0.153.4", "codex", "0.153.4") {
+	if logContainsVersion("current claude: 0.153.4", "codex", "0.153.4") {
 		t.Fatal("accepted wrong harness")
 	}
 }

@@ -8,9 +8,9 @@ import (
 )
 
 const (
-	droidLaunchModelID         = "custom:" + ProviderName + "-0"
-	droidLaunchMaxOutputTokens = 4096
-	droidShellTimeoutSeconds   = 5
+	droidModelID             = "custom:" + ProviderName + "-0"
+	droidMaxOutputTokens     = 4096
+	droidShellTimeoutSeconds = 5
 )
 
 func droidPlan(
@@ -40,7 +40,7 @@ func droidPlan(
 					return nil, fmt.Errorf("resolve Droid trust root: %w", err)
 				}
 
-				return droidLaunchSettings(existing, model, trustRoot)
+				return droidSettings(existing, model, trustRoot)
 			},
 		}},
 		Headless: func(string) ([]string, error) {
@@ -82,7 +82,7 @@ func droidRPCArguments(work string) []string {
 	}
 }
 
-func droidLaunchSettings(
+func droidSettings(
 	existing []byte,
 	model Model,
 	trustRoot string,
@@ -94,8 +94,8 @@ func droidLaunchSettings(
 		}
 	}
 
-	settings["model"] = droidLaunchModelID
-	trustedFolders := droidMapValue(settings, "trustedFolders")
+	settings["model"] = droidModelID
+	trustedFolders := mapValue(settings, "trustedFolders")
 	trustedFolders[trustRoot] = map[string]any{"trustedAt": time.Now().UTC().Format(time.RFC3339)}
 	settings["customModels"] = []any{map[string]any{
 		"model":           model.Model,
@@ -103,7 +103,7 @@ func droidLaunchSettings(
 		"baseUrl":         model.Endpoint + "/v1",
 		"apiKey":          model.APIKey,
 		"provider":        "generic-chat-completion-api",
-		"maxOutputTokens": droidLaunchMaxOutputTokens,
+		"maxOutputTokens": droidMaxOutputTokens,
 	}}
 
 	data, err := json.MarshalIndent(settings, "", "  ")
@@ -112,16 +112,4 @@ func droidLaunchSettings(
 	}
 
 	return data, nil
-}
-
-func droidMapValue(parent map[string]any, key string) map[string]any {
-	value, ok := parent[key].(map[string]any)
-	if ok {
-		return value
-	}
-
-	value = make(map[string]any)
-	parent[key] = value
-
-	return value
 }

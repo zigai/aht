@@ -46,7 +46,7 @@ func (app *application) writeSessionDetails(session registry.Session) error {
 		{label: "CWD", value: session.CWD},
 		{label: "Project root", value: session.ProjectRoot},
 		{label: "Resume command", value: strings.Join(session.ResumeCommand, " ")},
-		{label: "Location", value: watchMultiplexerLabel(session.Location)},
+		{label: "Location", value: multiplexerLocationLabel(session.Location)},
 		{label: "Created", value: session.CreatedAt.Format(time.RFC3339)},
 		{label: "Updated", value: session.UpdatedAt.Format(time.RFC3339)},
 	}
@@ -189,7 +189,7 @@ func (app *application) resolveSession(
 	ctx context.Context,
 	reference string,
 ) (registry.Session, error) {
-	session, err := app.registryStore().Resolve(ctx, client.Selector{
+	session, err := app.registryClient().Resolve(ctx, client.Selector{
 		Reference: reference,
 	})
 	if err != nil {

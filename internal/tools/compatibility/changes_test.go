@@ -199,7 +199,7 @@ func TestKnownGoodHonorsSourceAndMaximum(t *testing.T) {
 				Outcome: "success",
 			}
 
-			version, available, err := knownGood(spec, state)
+			version, available, err := lookupKnownGood(spec, state)
 			if err != nil || version != scenario.want || available != scenario.available {
 				t.Fatalf("known good = %q, %t, %v", version, available, err)
 			}

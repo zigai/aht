@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/shlex"
+
 	"github.com/zigai/aht/v2/internal/harness"
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/pkg/registry"
@@ -16,33 +18,43 @@ const shimFileMode = 0o700
 
 var errRecursiveShimTarget = errors.New("target binary resolves to managed shim")
 
-func installShim(opts Options, harnessID registry.Harness) (Result, error) {
-	dir := filepath.Join(registry.DefaultStateDir(), "shims")
-	path := filepath.Join(dir, string(harnessID))
+type managedShim struct {
+	harnessID registry.Harness
+	dir       string
+	path      string
+	version   int
+}
 
-	executable := string(harnessID)
-	if names := adapters.ProcessNames(harnessID); len(names) > 0 && names[0] != "" {
+func newManagedShim(harnessID registry.Harness) managedShim {
+	dir := filepath.Join(registry.DefaultStateDir(), "shims")
+
+	return managedShim{
+		harnessID: harnessID,
+		dir:       dir,
+		path:      filepath.Join(dir, string(harnessID)),
+		version:   adapters.IntegrationVersionFor(harnessID),
+	}
+}
+
+func (s managedShim) install(opts Options) (Result, error) {
+	executable := string(s.harnessID)
+	if names := adapters.ProcessNames(s.harnessID); len(names) > 0 && names[0] != "" {
 		executable = names[0]
 	}
 
-	target, err := resolveShimTarget(opts.TargetBinary, executable, dir, path)
+	target, err := s.resolveTarget(opts.TargetBinary, executable)
 	if err != nil {
 		return Result{}, err
 	}
 
-	script := shimScript(
-		opts.Binary,
-		harnessID,
-		target,
-		adapters.IntegrationVersionFor(harnessID),
-	)
+	script := shimScript(opts.Binary, s.harnessID, target, s.version)
 
-	contentChanged, err := shimContentNeedsUpdate(path, script, harnessID, opts.Force)
+	contentChanged, err := s.contentNeedsUpdate(script, opts.Force)
 	if err != nil {
 		return Result{}, err
 	}
 
-	modeChanged, err := shimModeNeedsUpdate(path)
+	modeChanged, err := s.modeNeedsUpdate()
 	if err != nil {
 		return Result{}, err
 	}
@@ -50,27 +62,27 @@ func installShim(opts Options, harnessID registry.Harness) (Result, error) {
 	changed := contentChanged || modeChanged
 
 	if changed && !opts.DryRun {
-		if err := writeShimChanges(path, script, contentChanged); err != nil {
+		if err := s.write(script, contentChanged); err != nil {
 			return Result{}, err
 		}
 	}
 
 	message := fmt.Sprintf(
 		"%s shim installed; put %s before the real harness binary in PATH",
-		harnessID,
-		dir,
+		s.harnessID,
+		s.dir,
 	)
 	if !changed {
 		message = "already installed"
 	}
 
 	if opts.DryRun {
-		message = fmt.Sprintf("dry run: %s shim not written", harnessID)
+		message = fmt.Sprintf("dry run: %s shim not written", s.harnessID)
 	}
 
 	return Result{
-		Harness:  string(harnessID),
-		Path:     path,
+		Harness:  string(s.harnessID),
+		Path:     s.path,
 		Changed:  changed,
 		Message:  message,
 		NextStep: "",
@@ -79,28 +91,23 @@ func installShim(opts Options, harnessID registry.Harness) (Result, error) {
 	}, nil
 }
 
-func shimContentNeedsUpdate(
-	path string,
-	script string,
-	id registry.Harness,
-	force bool,
-) (bool, error) {
-	status, err := classifyShimArtifact(path, id, "")
+func (s managedShim) contentNeedsUpdate(script string, force bool) (bool, error) {
+	status, err := s.classify("")
 	if err != nil {
 		return false, err
 	}
 
 	if status == ArtifactForeign && !force {
-		return false, fmt.Errorf("%w: %s; pass --force to replace it", errForeignFile, path)
+		return false, fmt.Errorf("%w: %s; pass --force to replace it", errForeignFile, s.path)
 	}
 
-	return fileNeedsUpdate(path, script, true)
+	return fileNeedsUpdate(s.path, script, true)
 }
 
-func writeShimChanges(path string, script string, contentChanged bool) error {
+func (s managedShim) write(script string, contentChanged bool) error {
 	if contentChanged {
 		return harness.WriteFileAtomicMode(
-			path,
+			s.path,
 			[]byte(script),
 			shimFileMode,
 			"creating shim directory",
@@ -108,15 +115,15 @@ func writeShimChanges(path string, script string, contentChanged bool) error {
 		)
 	}
 
-	if err := os.Chmod(path, shimFileMode); err != nil {
+	if err := os.Chmod(s.path, shimFileMode); err != nil {
 		return fmt.Errorf("making shim executable: %w", err)
 	}
 
 	return nil
 }
 
-func shimModeNeedsUpdate(path string) (bool, error) {
-	info, err := os.Stat(path)
+func (s managedShim) modeNeedsUpdate() (bool, error) {
+	info, err := os.Stat(s.path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return true, nil
@@ -128,15 +135,11 @@ func shimModeNeedsUpdate(path string) (bool, error) {
 	return info.Mode().Perm() != shimFileMode, nil
 }
 
-func classifyShimArtifact(
-	path string,
-	harnessID registry.Harness,
-	binary string,
-) (ArtifactStatus, error) {
-	status, err := classifyArtifactWith(path, func(content string) ArtifactStatus {
+func (s managedShim) classify(binary string) (ArtifactStatus, error) {
+	status, err := classifyArtifactFunc(s.path, func(content string) ArtifactStatus {
 		status := classifyExpectedIdentity(
 			content,
-			shimIdentity(harnessID, adapters.IntegrationVersionFor(harnessID)),
+			shimIdentity(s.harnessID, s.version),
 		)
 		if status == ArtifactCurrent && binary != "" &&
 			!strings.Contains(content, "\naht_bin="+harness.ShellQuote(binary)+"\n") {
@@ -149,7 +152,7 @@ func classifyShimArtifact(
 		return status, err
 	}
 
-	modeChanged, err := shimModeNeedsUpdate(path)
+	modeChanged, err := s.modeNeedsUpdate()
 	if err != nil {
 		return "", err
 	}
@@ -161,31 +164,79 @@ func classifyShimArtifact(
 	return status, nil
 }
 
-func resolveShimTarget(
-	target string,
-	harnessID string,
-	shimDir string,
-	shimPath string,
-) (string, error) {
+func (s managedShim) remove(dryRun bool, status ArtifactStatus) (bool, error) {
+	if status == ArtifactMissing {
+		return false, nil
+	}
+
+	if dryRun {
+		return true, nil
+	}
+
+	if err := os.Remove(s.path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("removing managed shim %s: %w", s.path, err)
+	}
+
+	return true, nil
+}
+
+func (s managedShim) installedTarget() (string, bool, error) {
+	status, err := s.classify("")
+	if err != nil {
+		return "", false, err
+	}
+
+	if status == ArtifactMissing || status == ArtifactForeign {
+		return "", false, nil
+	}
+
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return "", true, fmt.Errorf("read installed shim: %w", err)
+	}
+
+	script := string(data)
+	offset := 0
+
+	for line := range strings.Lines(script) {
+		if value, ok := strings.CutPrefix(strings.TrimLeft(line, " \t"), "harness_bin="); ok {
+			target, err := shlex.NewLexer(strings.NewReader(script[offset+len(line)-len(value):])).
+				Next()
+			if err != nil {
+				return "", true, fmt.Errorf("parse installed shim target: %w", err)
+			}
+
+			if target != "" {
+				return target, true, nil
+			}
+		}
+
+		offset += len(line)
+	}
+
+	return "", true, fmt.Errorf("%w: cannot recover target from %s", errRecursiveShimTarget, s.path)
+}
+
+func (s managedShim) resolveTarget(target string, executable string) (string, error) {
 	if target != "" {
 		absolute, err := absolutePath(target)
 		if err != nil {
 			return "", err
 		}
 
-		if pathInDir(absolute, shimDir) || samePath(absolute, shimPath) {
+		if pathInDir(absolute, s.dir) || samePath(absolute, s.path) {
 			return "", fmt.Errorf("%w: %s", errRecursiveShimTarget, absolute)
 		}
 
 		return absolute, nil
 	}
 
-	found, err := lookPathExcludingShimDir(harnessID, shimDir)
+	found, err := lookPathExcludingShimDir(executable, s.dir)
 	if err != nil {
-		return "", fmt.Errorf("finding %s binary: %w", harnessID, err)
+		return "", fmt.Errorf("finding %s binary: %w", executable, err)
 	}
 
-	if pathInDir(found, shimDir) || samePath(found, shimPath) {
+	if pathInDir(found, s.dir) || samePath(found, s.path) {
 		return "", fmt.Errorf("%w: %s", errRecursiveShimTarget, found)
 	}
 

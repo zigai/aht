@@ -122,21 +122,21 @@ func publishConfigFile(path string, overwrite bool) (bool, error) {
 		return false, fmt.Errorf("%w %s: %w", ErrAccessConfig, path, err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".aht-config-*")
+	temp, err := os.CreateTemp(dir, ".aht-config-*")
 	if err != nil {
 		return false, fmt.Errorf("create temporary config: %w", err)
 	}
 	// Cleanup is best effort: failure leaves only a private, unreferenced temp file.
-	defer func() { _ = os.Remove(tmp.Name()) }()
+	defer func() { _ = os.Remove(temp.Name()) }()
 
-	if err := writeConfigContents(tmp); err != nil {
+	if err := writeConfigContents(temp); err != nil {
 		return false, err
 	}
 
 	if overwrite {
-		err = os.Rename(tmp.Name(), path)
+		err = os.Rename(temp.Name(), path)
 	} else {
-		err = os.Link(tmp.Name(), path)
+		err = os.Link(temp.Name(), path)
 	}
 
 	if !overwrite && errors.Is(err, os.ErrExist) {

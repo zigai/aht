@@ -123,7 +123,7 @@ func (app *application) prepareWatch(opts watchOptions) (watchOptions, error) {
 func (app *application) runWatch(ctx context.Context, opts watchOptions) error {
 	processor := newWatchUpdateProcessor(app, opts)
 
-	err := app.registryStore().Watch(ctx, opts.filter, func(state registry.StateSnapshot) error {
+	err := app.registryClient().Watch(ctx, opts.filter, func(state registry.StateSnapshot) error {
 		return processor.accept(state.Sessions)
 	})
 	if err != nil {
@@ -306,7 +306,7 @@ func watchEventFromSession(a string, s registry.Session, at time.Time) watchEven
 		Label:       sessionDisplayLabel(s),
 		NativeEvent: nativeEvent(s),
 		CWD:         s.CWD,
-		Location:    watchMultiplexerLabel(s.Location),
+		Location:    multiplexerLocationLabel(s.Location),
 	}
 	if !s.UpdatedAt.IsZero() {
 		e.Time = s.UpdatedAt
@@ -350,7 +350,7 @@ func sortWatchEvents(e []watchEvent) {
 	})
 }
 
-func watchMultiplexerLabel(location registry.Location) string {
+func multiplexerLocationLabel(location registry.Location) string {
 	if location.Empty() {
 		return ""
 	}

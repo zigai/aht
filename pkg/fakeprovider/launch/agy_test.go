@@ -133,7 +133,7 @@ func TestAgyPlan(t *testing.T) {
 	}
 
 	args := plan.ShellTool.Arguments("printf hi")
-	if args["CommandLine"] != "printf hi" || args["WaitMsBeforeAsync"] != agyCommandWaitMs ||
+	if args["CommandLine"] != "printf hi" || args["WaitMsBeforeAsync"] != agyCommandWaitMillis ||
 		args["toolSummary"] == "" {
 		t.Fatalf("ShellTool.Arguments = %#v", args)
 	}

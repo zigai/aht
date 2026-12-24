@@ -386,7 +386,7 @@ func (c *releaseClient) npmDependencyDate(
 		return time.Time{}, fmt.Errorf("%w: npm package identity mismatch", errCompatibility)
 	}
 
-	date, err := c.npmPublished(ctx, spec.Package, version)
+	date, err := c.npmPublishTime(ctx, spec.Package, version)
 	if err != nil {
 		return time.Time{}, err
 	}
@@ -399,7 +399,7 @@ func (c *releaseClient) npmDependencyDate(
 			continue
 		}
 
-		published, err := c.npmPublished(ctx, target, pinned)
+		published, err := c.npmPublishTime(ctx, target, pinned)
 		if err != nil {
 			return time.Time{}, err
 		}
@@ -434,7 +434,7 @@ func exactNPMDependency(name string, requested string) (string, string, bool) {
 	return name, requested, exactNPMVersionPattern.MatchString(requested)
 }
 
-func (c *releaseClient) npmPublished(
+func (c *releaseClient) npmPublishTime(
 	ctx context.Context,
 	name string,
 	version string,

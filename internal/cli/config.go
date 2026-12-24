@@ -62,7 +62,7 @@ func (app *application) newManageConfigCommand() *cobra.Command {
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_ = cmd.Help()
-			return exitCode(errSilentUsageError, exitCodeUsage)
+			return exitCode(errSilentUsage, exitCodeUsage)
 		},
 	}
 	command.AddCommand(

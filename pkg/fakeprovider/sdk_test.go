@@ -198,13 +198,13 @@ type chatConversation struct {
 
 func newChatConversation(baseURL string, prompt string, tool string) *chatConversation {
 	return &chatConversation{
-		client:   openai.NewClient(openaiOptions(baseURL)...),
+		client:   openai.NewClient(openAIOptions(baseURL)...),
 		tool:     tool,
 		messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage(prompt)},
 	}
 }
 
-func openaiOptions(baseURL string) []openaioption.RequestOption {
+func openAIOptions(baseURL string) []openaioption.RequestOption {
 	return []openaioption.RequestOption{
 		openaioption.WithBaseURL(baseURL + "/v1/"),
 		openaioption.WithAPIKey("fake"),
@@ -299,10 +299,10 @@ func (c *chatConversation) addToolResult(callID string, output string) {
 }
 
 func (*chatConversation) apiError(err error) (sdkAPIError, bool) {
-	return openaiAPIError(err)
+	return openAIAPIError(err)
 }
 
-func openaiAPIError(err error) (sdkAPIError, bool) {
+func openAIAPIError(err error) (sdkAPIError, bool) {
 	var apiErr *openai.Error
 	if !errors.As(err, &apiErr) {
 		return sdkAPIError{}, false
@@ -319,7 +319,7 @@ type responsesConversation struct {
 
 func newResponsesConversation(baseURL string, prompt string, tool string) *responsesConversation {
 	return &responsesConversation{
-		client: openai.NewClient(openaiOptions(baseURL)...),
+		client: openai.NewClient(openAIOptions(baseURL)...),
 		tool:   tool,
 		items: []responses.ResponseInputItemUnionParam{
 			responses.ResponseInputItemParamOfMessage(prompt, responses.EasyInputMessageRoleUser),
@@ -460,7 +460,7 @@ func (c *responsesConversation) addToolResult(callID string, output string) {
 }
 
 func (*responsesConversation) apiError(err error) (sdkAPIError, bool) {
-	return openaiAPIError(err)
+	return openAIAPIError(err)
 }
 
 type sdkClientCase struct {

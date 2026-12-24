@@ -48,7 +48,7 @@ type startRun struct {
 	term     *launch.Terminal
 }
 
-type startInfo struct {
+type startSummary struct {
 	Harness     registry.Harness `json:"harness"`
 	Root        string           `json:"root"`
 	Store       string           `json:"store"`
@@ -138,15 +138,15 @@ func (app *application) runStart(ctx context.Context, opts startOptions) error {
 
 	launched, term, err := startHarness(ctx, provider.URL(), opts)
 	if err != nil {
-		return finish(err, provider.Close())
+		return joinCleanupError(err, provider.Close())
 	}
 
 	run := startRun{provider: provider, launched: launched, term: term}
 	if err := app.writeStart(run, opts); err != nil {
-		return finish(err, run.close(ctx))
+		return joinCleanupError(err, run.close(ctx))
 	}
 
-	return finish(waitForExit(ctx, term), run.close(ctx))
+	return joinCleanupError(waitForExit(ctx, term), run.close(ctx))
 }
 
 func startHarness(
@@ -170,7 +170,10 @@ func startHarness(
 
 	if opts.aht != "" {
 		if err := launched.StartTracker(ctx); err != nil {
-			return nil, nil, finish(fmt.Errorf("start tracker: %w", err), launched.Close(ctx))
+			return nil, nil, joinCleanupError(
+				fmt.Errorf("start tracker: %w", err),
+				launched.Close(ctx),
+			)
 		}
 	}
 
@@ -180,7 +183,10 @@ func startHarness(
 		gotmux.Size{Width: terminalWidth, Height: terminalHeight},
 	)
 	if err != nil {
-		return nil, nil, finish(fmt.Errorf("start terminal: %w", err), launched.Close(ctx))
+		return nil, nil, joinCleanupError(
+			fmt.Errorf("start terminal: %w", err),
+			launched.Close(ctx),
+		)
 	}
 
 	return launched, term, nil
@@ -220,7 +226,7 @@ func waitForExit(ctx context.Context, term *launch.Terminal) error {
 }
 
 func (app *application) writeStart(run startRun, opts startOptions) error {
-	info := startInfo{
+	info := startSummary{
 		Harness:     opts.harness,
 		Root:        run.launched.Root,
 		Store:       run.launched.Store,

@@ -472,7 +472,7 @@ func testLifecycleReports(
 		}
 
 		if session.Presence() != test.wantPresence ||
-			!equalActivity(session.Activity(), test.wantActivity) {
+			!activityEqual(session.Activity(), test.wantActivity) {
 			t.Fatalf(
 				"%s state = presence %q activity %#v",
 				test.name,
@@ -481,14 +481,6 @@ func testLifecycleReports(
 			)
 		}
 	}
-}
-
-func equalActivity(left *registry.Activity, right *registry.Activity) bool {
-	if left == nil || right == nil {
-		return left == nil && right == nil
-	}
-
-	return *left == *right
 }
 
 func TestReportIgnoresAnotherHarnessEnvironment(t *testing.T) {

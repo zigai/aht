@@ -21,7 +21,7 @@ type windowsTaskXML struct {
 }
 
 func renderWindowsTaskXML(opts Options) string {
-	args := joinWindowsArgs(trackerArgs(opts))
+	args := joinWindowsArgs(configuredTrackerArgs(opts))
 
 	return strings.Join([]string{
 		`<?xml version="1.0"?>`,

@@ -283,7 +283,7 @@ func (a application) recordResult() error {
 			return errors.Join(fmt.Errorf("read lifecycle log: %w", err), writeErr)
 		}
 
-		if !checkedVersion(string(log), spec.ID, version) {
+		if !logContainsVersion(string(log), spec.ID, version) {
 			result.Outcome = "infrastructure"
 			mismatch = fmt.Errorf(
 				"%w: lifecycle test did not observe requested %s version %s",
@@ -413,7 +413,7 @@ func trackedIssues(state releaseState, unreleased []string) issueReport {
 		}
 
 		switch {
-		case regression(spec, record):
+		case isRegression(spec, record):
 			report.Open = append(report.Open, status)
 		case record.Outcome == "success":
 			status.Reason = "passed"
@@ -445,7 +445,7 @@ func trackedRegressions(state releaseState) []candidate {
 	regressed := []candidate{}
 
 	for _, spec := range defaultCatalog {
-		if record := state.Harnesses[spec.ID]; regression(spec, record) {
+		if record := state.Harnesses[spec.ID]; isRegression(spec, record) {
 			regressed = append(regressed, candidate{Harness: spec.ID, Version: record.Version})
 		}
 	}
@@ -459,8 +459,8 @@ func newRegressions(previous releaseState, next releaseState) []string {
 	var regressions []string
 
 	for _, spec := range defaultCatalog {
-		if regression(spec, next.Harnesses[spec.ID]) &&
-			!regression(spec, previous.Harnesses[spec.ID]) {
+		if isRegression(spec, next.Harnesses[spec.ID]) &&
+			!isRegression(spec, previous.Harnesses[spec.ID]) {
 			regressions = append(regressions, spec.ID)
 		}
 	}
@@ -518,7 +518,7 @@ func releaseSummary(
 		version, outcome := "none", "not checked"
 		if previous := state.Harnesses[spec.ID]; previous.Source == spec.sourceKey() {
 			version, outcome = previous.Version, previous.Outcome
-			if outcome == "failure" && !regression(spec, previous) {
+			if outcome == "failure" && !isRegression(spec, previous) {
 				outcome = "failure (above supported maximum)"
 			}
 		}

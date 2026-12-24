@@ -52,8 +52,8 @@ func Inspect(
 		}, nil
 	}
 
-	shimPath := filepath.Join(registry.DefaultStateDir(), "shims", string(harnessID))
-	paths := append(planPaths(plan), shimPath)
+	shim := newManagedShim(harnessID)
+	paths := append(planPaths(plan), shim.path)
 
 	result := IntegrationStatus{
 		Harness:  harnessID,
@@ -76,7 +76,7 @@ func Inspect(
 		binary = defaultBinary
 	}
 
-	result, err = mergeShimStatus(result, shimPath, binary)
+	result, err = mergeShimStatus(result, shim, binary)
 	if err != nil {
 		return IntegrationStatus{}, err
 	}
@@ -184,16 +184,16 @@ func markDesiredIntegrationState(
 
 func mergeShimStatus(
 	result IntegrationStatus,
-	path string,
+	shim managedShim,
 	binary string,
 ) (IntegrationStatus, error) {
-	status, err := classifyShimArtifact(path, result.Harness, binary)
+	status, err := shim.classify(binary)
 	if err != nil {
 		return IntegrationStatus{}, err
 	}
 
 	if status == ArtifactForeign {
-		result.Status, result.Message = status, "foreign content at "+path
+		result.Status, result.Message = status, "foreign content at "+shim.path
 		return result, nil
 	}
 
@@ -201,7 +201,7 @@ func mergeShimStatus(
 		result.Status = status
 		result.Message = "shim fallback is " + string(status)
 	} else if result.Status == ArtifactCurrent && status == ArtifactStale {
-		result.Status, result.Message = status, "stale shim fallback at "+path
+		result.Status, result.Message = status, "stale shim fallback at "+shim.path
 	}
 
 	return result, nil
@@ -267,7 +267,7 @@ func inspectPluginAction(
 	}
 
 	if plan.Registration != nil {
-		registration, inspectErr := inspectRegistration(ctx, plan)
+		registration, inspectErr := newRegisteredPlugin(plan, harnessID).inspect(ctx)
 		if inspectErr != nil {
 			return nil, inspectErr
 		}
@@ -315,7 +315,7 @@ func inspectSharedFile(path string, harnessID registry.Harness) ([]inspectedArti
 		return nil, fmt.Errorf("reading integration artifact %s: %w", path, err)
 	}
 
-	status := classifyArtifactContent(string(data), harnessID)
+	status := classifySharedArtifactContent(string(data), harnessID)
 	if status == ArtifactForeign {
 		status = ArtifactMissing
 	}
@@ -346,32 +346,35 @@ func planPaths(plan harness.InstallPlan) []string {
 func inspectPluginFiles(
 	ctx context.Context,
 	plan harness.PluginDirectoryInstallPlan,
-	result []inspectedArtifact,
+	artifacts []inspectedArtifact,
 ) ([]inspectedArtifact, error) {
-	if result[0].status == ArtifactForeign {
-		missingMarker, err := registeredPluginMissingMarker(ctx, plan, plan.Dir)
+	if artifacts[0].status == ArtifactForeign {
+		missingMarker, err := newRegisteredPlugin(plan, "").missingMarker(ctx, plan.Dir)
 		if err != nil {
 			return nil, err
 		}
 
 		if missingMarker {
-			result[0] = inspectedArtifact{
+			artifacts[0] = inspectedArtifact{
 				path:   filepath.Join(plan.Dir, harness.ArtifactMarkerFile),
 				status: ArtifactMissing,
 			}
 		}
 	}
 
-	if result[0].status == ArtifactCurrent || result[0].status == ArtifactStale {
+	if artifacts[0].status == ArtifactCurrent || artifacts[0].status == ArtifactStale {
 		for _, file := range plan.Files {
 			path := filepath.Join(plan.Dir, file.Name)
 			if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
-				result = append(result, inspectedArtifact{path: path, status: ArtifactMissing})
+				artifacts = append(
+					artifacts,
+					inspectedArtifact{path: path, status: ArtifactMissing},
+				)
 			} else if err != nil {
 				return nil, fmt.Errorf("checking required plugin file %s: %w", path, err)
 			}
 		}
 	}
 
-	return result, nil
+	return artifacts, nil
 }

@@ -70,11 +70,11 @@ func (app *application) newTrackerRunCommand() *cobra.Command {
 			}
 
 			if o.interval <= 0 {
-				return exitCode(errInvalidObserveInterval, exitCodeUsage)
+				return exitCode(errInvalidTrackerInterval, exitCodeUsage)
 			}
 
 			if o.grace < 0 {
-				return exitCode(errInvalidObserveGracePeriod, exitCodeUsage)
+				return exitCode(errInvalidTrackerGracePeriod, exitCodeUsage)
 			}
 
 			return nil
@@ -228,6 +228,10 @@ func (app *application) runRealtimeObserver(
 			continue
 		}
 
+		if ctx.Err() != nil && errors.Is(result.err, context.Canceled) {
+			continue
+		}
+
 		joined = errors.Join(joined, fmt.Errorf("%s: %w", result.name, result.err))
 	}
 
@@ -288,7 +292,7 @@ func (app *application) runObserverOnce(
 	}
 	// A running tracker expires tombstones continuously; a single cycle has
 	// to do it explicitly or its fallback writes would keep them forever.
-	if _, err := app.registryStore().GC(ctx, opts.tombstoneTTL); err != nil {
+	if _, err := app.registryClient().GC(ctx, opts.tombstoneTTL); err != nil {
 		return fmt.Errorf("expiring tombstones: %w", err)
 	}
 

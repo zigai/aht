@@ -8,8 +8,8 @@ import (
 )
 
 const (
-	agyCommandWaitMs = 5000
-	agyDefaultModel  = "gemini-2.5-flash"
+	agyCommandWaitMillis = 5000
+	agyDefaultModel      = "gemini-2.5-flash"
 )
 
 var errAgyEmptyPrompt = errors.New("agy headless run needs a prompt")
@@ -63,7 +63,7 @@ func agyPlan(
 			Arguments: func(command string) map[string]any {
 				return map[string]any{
 					"CommandLine":       command,
-					"WaitMsBeforeAsync": agyCommandWaitMs,
+					"WaitMsBeforeAsync": agyCommandWaitMillis,
 					"toolSummary":       "Run shell command",
 				}
 			},

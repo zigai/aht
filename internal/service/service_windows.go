@@ -26,10 +26,11 @@ var _ backend = (*windowsBackend)(nil)
 type windowsBackend struct {
 	path     string
 	rendered string
+	executor CommandExecutor
 }
 
 func RenderTaskXML(opts Options) (string, error) {
-	normalized, err := normalizeOptions(opts)
+	normalized, err := resolveOptions(opts)
 	if err != nil {
 		return "", err
 	}
@@ -46,22 +47,22 @@ func ObserverLogLocation() LogLocation {
 	}
 }
 
-func platformBackend(opts Options) (backend, error) {
+func platformBackend(opts Options, executor CommandExecutor) (backend, error) {
 	rendered, err := RenderTaskXML(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	return definitionBackend(rendered)
+	return definitionBackend(rendered, executor)
 }
 
-func definitionBackend(rendered string) (backend, error) {
+func definitionBackend(rendered string, executor CommandExecutor) (backend, error) {
 	path, err := definitionPath()
 	if err != nil {
 		return nil, err
 	}
 
-	return &windowsBackend{path: path, rendered: rendered}, nil
+	return &windowsBackend{path: path, rendered: rendered, executor: executor}, nil
 }
 
 func definitionPath() (string, error) {
@@ -83,16 +84,16 @@ func (b *windowsBackend) describe() Result {
 
 func (b *windowsBackend) content() string { return b.rendered }
 
-func (b *windowsBackend) reload(context.Context, CommandExecutor) error {
+func (b *windowsBackend) reload(context.Context) error {
 	return nil
 }
 
-func (b *windowsBackend) load(ctx context.Context, executor CommandExecutor) error {
-	if err := b.createTask(ctx, executor); err != nil {
+func (b *windowsBackend) load(ctx context.Context) error {
+	if err := b.createTask(ctx); err != nil {
 		return err
 	}
 
-	if output, err := executor.Run(
+	if output, err := b.executor.Run(
 		ctx,
 		schtasksBinary,
 		"/Run",
@@ -105,8 +106,8 @@ func (b *windowsBackend) load(ctx context.Context, executor CommandExecutor) err
 	return nil
 }
 
-func (b *windowsBackend) restart(ctx context.Context, executor CommandExecutor) error {
-	endOutput, endErr := executor.Run(ctx, schtasksBinary, "/End", "/TN", windowsTaskName)
+func (b *windowsBackend) restart(ctx context.Context) error {
+	endOutput, endErr := b.executor.Run(ctx, schtasksBinary, "/End", "/TN", windowsTaskName)
 	if errors.Is(endErr, context.Canceled) || errors.Is(endErr, context.DeadlineExceeded) {
 		return fmt.Errorf("stop windows task: %w", endErr)
 	}
@@ -115,11 +116,11 @@ func (b *windowsBackend) restart(ctx context.Context, executor CommandExecutor) 
 		return wrapManagerError("schtasks end observer", endOutput, endErr)
 	}
 
-	return b.load(ctx, executor)
+	return b.load(ctx)
 }
 
-func (b *windowsBackend) unload(ctx context.Context, executor CommandExecutor) error {
-	endOutput, endErr := executor.Run(ctx, schtasksBinary, "/End", "/TN", windowsTaskName)
+func (b *windowsBackend) unload(ctx context.Context) error {
+	endOutput, endErr := b.executor.Run(ctx, schtasksBinary, "/End", "/TN", windowsTaskName)
 	if errors.Is(endErr, context.Canceled) || errors.Is(endErr, context.DeadlineExceeded) {
 		return fmt.Errorf("unload windows task: %w", endErr)
 	}
@@ -128,23 +129,27 @@ func (b *windowsBackend) unload(ctx context.Context, executor CommandExecutor) e
 		return wrapManagerError("schtasks end observer", endOutput, endErr)
 	}
 
-	delOutput, delErr := executor.Run(ctx, schtasksBinary, "/Delete", "/TN", windowsTaskName, "/F")
+	delOutput, delErr := b.executor.Run(
+		ctx,
+		schtasksBinary,
+		"/Delete",
+		"/TN",
+		windowsTaskName,
+		"/F",
+	)
 	if errors.Is(delErr, context.Canceled) || errors.Is(delErr, context.DeadlineExceeded) {
 		return fmt.Errorf("delete windows task: %w", delErr)
 	}
 
-	if delErr != nil && !managerMissing(delOutput) {
+	if delErr != nil && !serviceMissingOutput(delOutput) {
 		return wrapManagerError("schtasks delete observer", delOutput, delErr)
 	}
 
 	return nil
 }
 
-func (b *windowsBackend) running(
-	ctx context.Context,
-	executor CommandExecutor,
-) (runtimeState, error) {
-	output, err := executor.Run(
+func (b *windowsBackend) status(ctx context.Context) (runtimeState, error) {
+	output, err := b.executor.Run(
 		ctx,
 		schtasksBinary,
 		"/Query",
@@ -159,7 +164,7 @@ func (b *windowsBackend) running(
 			return runtimeState{}, fmt.Errorf("checking windows task status: %w", err)
 		}
 
-		if managerMissing(output) {
+		if serviceMissingOutput(output) {
 			return runtimeState{Running: false, Loaded: false, Message: "not running"}, nil
 		}
 
@@ -169,14 +174,14 @@ func (b *windowsBackend) running(
 	return parseSchtasksQueryCSV(output), nil
 }
 
-func (b *windowsBackend) createTask(ctx context.Context, executor CommandExecutor) error {
+func (b *windowsBackend) createTask(ctx context.Context) error {
 	utf16Path, err := writeTempUTF16TaskXML(b.path, b.rendered)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(utf16Path) }()
 
-	if output, err := executor.Run(
+	if output, err := b.executor.Run(
 		ctx,
 		schtasksBinary,
 		"/Create",
@@ -211,29 +216,29 @@ func writeTempUTF16TaskXML(definitionPath string, content string) (string, error
 		buf[2+i*2+1] = byte(u >> 8)
 	}
 
-	tmp, err := os.CreateTemp(filepath.Dir(definitionPath), ".aht-task-*.xml")
+	tempFile, err := os.CreateTemp(filepath.Dir(definitionPath), ".aht-task-*.xml")
 	if err != nil {
 		return "", fmt.Errorf("create temporary task XML: %w", err)
 	}
 
-	name := tmp.Name()
-	if _, err := tmp.Write(buf); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(name)
+	tempName := tempFile.Name()
+	if _, err := tempFile.Write(buf); err != nil {
+		_ = tempFile.Close()
+		_ = os.Remove(tempName)
 
 		return "", fmt.Errorf("write temporary task XML: %w", err)
 	}
 
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(name)
+	if err := tempFile.Close(); err != nil {
+		_ = os.Remove(tempName)
 		return "", fmt.Errorf("close temporary task XML: %w", err)
 	}
 
-	return name, nil
+	return tempName, nil
 }
 
 func taskMissingOrStopped(output []byte) bool {
-	if managerMissing(output) {
+	if serviceMissingOutput(output) {
 		return true
 	}
 

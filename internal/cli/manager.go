@@ -63,7 +63,7 @@ func (app *application) trackerManager(
 
 	if cmd.Flags().Changed("interval") {
 		if opts.interval <= 0 {
-			return nil, exitCode(errInvalidObserveInterval, exitCodeUsage)
+			return nil, exitCode(errInvalidTrackerInterval, exitCodeUsage)
 		}
 
 		config.TrackerInterval = opts.interval
@@ -71,7 +71,7 @@ func (app *application) trackerManager(
 
 	if cmd.Flags().Changed("grace-period") {
 		if opts.grace < 0 {
-			return nil, exitCode(errInvalidObserveGracePeriod, exitCodeUsage)
+			return nil, exitCode(errInvalidTrackerGracePeriod, exitCodeUsage)
 		}
 
 		config.TrackerGracePeriod = &opts.grace

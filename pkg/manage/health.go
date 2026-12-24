@@ -110,10 +110,10 @@ func ReadTrackerHealth(path string, now time.Time, maxAge time.Duration) (Tracke
 
 	health.ObserverHealth = ObserverHealth(raw)
 
-	return evaluateTrackerHealthFreshness(health, now, maxAge)
+	return evaluateTrackerHealth(health, now, maxAge)
 }
 
-func evaluateTrackerHealthFreshness(
+func evaluateTrackerHealth(
 	health TrackerHealth,
 	now time.Time,
 	maxAge time.Duration,

@@ -63,7 +63,7 @@ func (app *application) newStateCommand() *cobra.Command {
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_ = cmd.Help()
-			return exitCode(errSilentUsageError, exitCodeUsage)
+			return exitCode(errSilentUsage, exitCodeUsage)
 		},
 	}
 	command.AddCommand(
@@ -166,7 +166,7 @@ func (app *application) runRegistryClean(ctx context.Context, opts cleanOptions)
 		age = 0
 	}
 
-	result, err := app.registryStore().GC(ctx, age)
+	result, err := app.registryClient().GC(ctx, age)
 	if err != nil {
 		return fmt.Errorf("clean state: %w", err)
 	}
@@ -192,7 +192,7 @@ func (app *application) newStateResetCommand() *cobra.Command {
 				return exitCode(errStateResetForce, exitCodeUsage)
 			}
 
-			s := app.registryStore()
+			s := app.registryClient()
 
 			r, e := s.Reset(cmd.Context())
 			if e != nil {

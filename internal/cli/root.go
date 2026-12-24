@@ -29,21 +29,21 @@ import (
 )
 
 const (
-	registryIDShortLength = 8
-	listCommandName       = "list"
-	statusCommandName     = "status"
-	installCommandName    = "install"
-	sigpipeExitCode       = 141
-	exitCodeGeneral       = 1
-	exitCodeUsage         = 2
-	exitCodeInterrupted   = 130
-	exitCodeTerminated    = 143
-	integrationsCommand   = "integrations"
-	trackerCommand        = "tracker"
-	stateCommandName      = "state"
-	hookCommandName       = "hook"
-	hoursPerDay           = 24
-	jsonIndent            = "  "
+	registryIDShortLength   = 8
+	listCommandName         = "list"
+	statusCommandName       = "status"
+	installCommandName      = "install"
+	sigpipeExitCode         = 141
+	exitCodeGeneral         = 1
+	exitCodeUsage           = 2
+	exitCodeInterrupted     = 130
+	exitCodeTerminated      = 143
+	integrationsCommandName = "integrations"
+	trackerCommandName      = "tracker"
+	stateCommandName        = "state"
+	hookCommandName         = "hook"
+	hoursPerDay             = 24
+	jsonIndent              = "  "
 )
 
 var (
@@ -54,7 +54,7 @@ var (
 
 	errUnknownCommand       = errors.New("unknown command")
 	errUnknownHelpShorthand = errors.New("unknown shorthand flag: 'h' in -h")
-	errSilentUsageError     = errors.New("")
+	errSilentUsage          = errors.New("")
 	errTerminated           = errors.New("terminated")
 )
 
@@ -200,7 +200,7 @@ func (app *application) newRootCommand() *cobra.Command {
 
 			_ = cmd.Help()
 
-			return exitCode(errSilentUsageError, exitCodeUsage)
+			return exitCode(errSilentUsage, exitCodeUsage)
 		},
 	}
 	root.SetOut(app.stdout)
@@ -260,7 +260,7 @@ func (app *application) newManageCommand() *cobra.Command {
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_ = cmd.Help()
-			return exitCode(errSilentUsageError, exitCodeUsage)
+			return exitCode(errSilentUsage, exitCodeUsage)
 		},
 	}
 	command.AddCommand(
@@ -421,12 +421,12 @@ func (app *application) printError(err error) {
 	}
 
 	_, _ = fmt.Fprintln(app.stderr, err.Error())
-	if app.environmentError(err) {
+	if app.isEnvironmentError(err) {
 		_, _ = fmt.Fprintln(app.stderr, "Run 'aht doctor' for details.")
 	}
 }
 
-func (app *application) environmentError(err error) bool {
+func (app *application) isEnvironmentError(err error) bool {
 	if errors.Is(err, config.ErrConfigNotFound) {
 		return false
 	}
@@ -454,6 +454,6 @@ func (app *application) resolvedStorePath() string {
 	return registry.DefaultStorePath()
 }
 
-func (app *application) registryStore() *client.Client {
+func (app *application) registryClient() *client.Client {
 	return client.New(client.Config{StorePath: app.resolvedStorePath()})
 }

@@ -283,7 +283,7 @@ func newFixtureHarness(
 
 	planner := &fakePlanner{plan: plan}
 
-	s, err := newHarness(ctx, opts, planner.LaunchPlan)
+	s, err := openHarness(ctx, opts, planner.LaunchPlan)
 	if err != nil {
 		return nil, planner, err
 	}

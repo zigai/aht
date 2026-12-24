@@ -231,7 +231,7 @@ func changeRelease(
 	state releaseState,
 	supported func(context.Context, harnessSpec) (string, error),
 ) (releasePlan, error) {
-	version, ok, err := knownGood(spec, state)
+	version, ok, err := lookupKnownGood(spec, state)
 	if err != nil {
 		return releasePlan{}, err
 	}
@@ -250,9 +250,9 @@ func changeRelease(
 	return detect(ctx, emptyState(), spec.ID, false, everyHarness, supported)
 }
 
-// knownGood returns the newest successful release for spec, capped at its
+// lookupKnownGood returns the newest successful release for spec, capped at its
 // supported maximum.
-func knownGood(spec harnessSpec, state releaseState) (string, bool, error) {
+func lookupKnownGood(spec harnessSpec, state releaseState) (string, bool, error) {
 	record := state.Successful[spec.ID]
 	if record.Source != spec.sourceKey() {
 		return "", false, nil

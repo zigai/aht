@@ -258,7 +258,7 @@ func TestAgentSelectionSupportsMultipleDeduplicatedAgentsAndAll(t *testing.T) {
 		false,
 	); !errors.Is(
 		err,
-		errAllWithAgents,
+		errAllWithHarnesses,
 	) {
 		t.Fatalf("mixed all selection error = %v", err)
 	}

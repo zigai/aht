@@ -142,8 +142,8 @@ type pauseSignaler interface {
 	ValidateTarget(
 		ctx context.Context,
 		session registry.Session,
-		target stopTarget,
-	) (stopTargetValidation, error)
+		target sessionTarget,
+	) (targetValidation, error)
 	SendMultiplexerInterrupt(
 		ctx context.Context,
 		kind registry.MultiplexerKind,
@@ -245,18 +245,18 @@ func writePauseStateFile(path string, data []byte) error {
 		return fmt.Errorf("create pause state directory: %w", err)
 	}
 
-	tmp, err := os.CreateTemp(dir, ".aht-paused-*")
+	temp, err := os.CreateTemp(dir, ".aht-paused-*")
 	if err != nil {
 		return fmt.Errorf("create temporary pause state: %w", err)
 	}
 
-	defer func() { _ = os.Remove(tmp.Name()) }()
+	defer func() { _ = os.Remove(temp.Name()) }()
 
-	if err := writePauseTempFile(tmp, data); err != nil {
+	if err := writePauseTempFile(temp, data); err != nil {
 		return err
 	}
 
-	if err := os.Rename(tmp.Name(), path); err != nil {
+	if err := os.Rename(temp.Name(), path); err != nil {
 		return fmt.Errorf("publish pause state: %w", err)
 	}
 
@@ -312,7 +312,7 @@ func PauseSessions(
 		}
 	}
 
-	ordered := deduplicateOrderedSessions(sessions)
+	ordered := sortedUniqueSessions(sessions)
 
 	result := PauseResult{
 		DryRun:    opts.DryRun,
@@ -372,7 +372,7 @@ func pauseOneSession(
 		Status:   "skipped",
 	}
 
-	if reason, skip := pauseEligibilityReason(session, excluded); skip {
+	if reason, skip := pauseSkipReason(session, excluded); skip {
 		entry.Reason = reason
 		summary.Skipped++
 
@@ -388,7 +388,7 @@ func pauseOneSession(
 	}
 
 	entry.Method = target.Method
-	entry.Target = target.Target
+	entry.Target = target.ID
 
 	validation, err := signaler.ValidateTarget(ctx, session, target)
 	if err != nil {
@@ -399,7 +399,7 @@ func pauseOneSession(
 		return entry, false
 	}
 
-	if !validation.OK {
+	if !validation.Valid {
 		entry.Reason = validation.Reason
 		summary.Skipped++
 
@@ -427,7 +427,7 @@ func pauseOneSession(
 		ctx,
 		target.Kind,
 		target.ServerIdentity,
-		target.Target,
+		target.ID,
 	); err != nil {
 		entry.Status = "failed"
 		entry.Error = err.Error()
@@ -442,7 +442,7 @@ func pauseOneSession(
 	return entry, true
 }
 
-func pauseEligibilityReason(session registry.Session, excluded map[string]bool) (string, bool) {
+func pauseSkipReason(session registry.Session, excluded map[string]bool) (string, bool) {
 	if session.Presence() != registry.PresenceLive {
 		return "session is not live", true
 	}
@@ -545,7 +545,7 @@ func ResumeSessions(
 
 	sessionsByID := indexRegistrySessions(sessions)
 	pausedByID := indexPausedSessions(state.Sessions)
-	remaining := copyPausedMap(pausedByID)
+	remaining := clonePausedSessions(pausedByID)
 
 	targets := selectResumeTargets(state.Sessions, opts.SessionIDs)
 
@@ -631,7 +631,7 @@ func resumeOneSession(
 		Status:   "skipped",
 	}
 
-	if reason, keep, skip := resumeEligibilityReason(session); skip {
+	if reason, keep, skip := resumeSkipReason(session); skip {
 		entry.Reason = reason
 		summary.Skipped++
 
@@ -647,7 +647,7 @@ func resumeOneSession(
 	}
 
 	entry.Method = target.Method
-	entry.Target = target.Target
+	entry.Target = target.ID
 
 	validation, err := signaler.ValidateTarget(ctx, session, target)
 	if err != nil {
@@ -658,7 +658,7 @@ func resumeOneSession(
 		return entry, true
 	}
 
-	if !validation.OK {
+	if !validation.Valid {
 		entry.Reason = validation.Reason
 		summary.Skipped++
 
@@ -686,7 +686,7 @@ func resumeOneSession(
 		ctx,
 		target.Kind,
 		target.ServerIdentity,
-		target.Target,
+		target.ID,
 		message,
 	); err != nil {
 		entry.Status = "failed"
@@ -702,7 +702,7 @@ func resumeOneSession(
 	return entry, false
 }
 
-func resumeEligibilityReason(session registry.Session) (string, bool, bool) {
+func resumeSkipReason(session registry.Session) (string, bool, bool) {
 	if session.Presence() != registry.PresenceLive {
 		return "session is not live", false, true
 	}
@@ -794,8 +794,8 @@ func finalizeResumeResult(
 func (defaultPauseSignaler) ValidateTarget(
 	ctx context.Context,
 	session registry.Session,
-	target stopTarget,
-) (stopTargetValidation, error) {
+	target sessionTarget,
+) (targetValidation, error) {
 	latest := time.Time{}
 	if session.Observations.Process != nil {
 		latest = session.Observations.Process.ObservedAt
@@ -806,19 +806,19 @@ func (defaultPauseSignaler) ValidateTarget(
 		latest = session.Observations.Location.ObservedAt
 	}
 
-	if latest.IsZero() || time.Since(latest) > stopTargetMaxAge {
-		return stopTargetValidation{OK: false, Reason: "observation too old"}, nil
+	if latest.IsZero() || time.Since(latest) > targetMaxAge {
+		return targetValidation{Valid: false, Reason: "observation too old"}, nil
 	}
 
 	driver, ok := drivers.Find(target.Kind)
 	if !ok {
-		return stopTargetValidation{}, fmt.Errorf("%w: %q", errUnknownPauseMethod, target.Method)
+		return targetValidation{}, fmt.Errorf("%w: %q", errUnknownPauseMethod, target.Method)
 	}
 
 	switch target.Method {
-	case panePauseMethod(target.Kind):
+	case paneInterruptMethod(target.Kind):
 		if _, canInterrupt := driver.(mux.Interrupter); !canInterrupt {
-			return stopTargetValidation{}, fmt.Errorf(
+			return targetValidation{}, fmt.Errorf(
 				"%w: %q",
 				errUnknownPauseMethod,
 				target.Method,
@@ -826,17 +826,17 @@ func (defaultPauseSignaler) ValidateTarget(
 		}
 	case paneResumeMethod(target.Kind):
 		if _, canSubmit := driver.(mux.Submitter); !canSubmit {
-			return stopTargetValidation{}, fmt.Errorf(
+			return targetValidation{}, fmt.Errorf(
 				"%w: %q",
 				errUnknownResumeMethod,
 				target.Method,
 			)
 		}
 	default:
-		return stopTargetValidation{}, fmt.Errorf("%w: %q", errUnknownPauseMethod, target.Method)
+		return targetValidation{}, fmt.Errorf("%w: %q", errUnknownPauseMethod, target.Method)
 	}
 
-	return validatePaneStopTarget(ctx, session, driver)
+	return validatePaneTarget(ctx, session, driver)
 }
 
 func (defaultPauseSignaler) SendMultiplexerInterrupt(
@@ -880,63 +880,59 @@ func (defaultPauseSignaler) SubmitMultiplexerText(
 	return nil
 }
 
-func panePauseMethod(kind registry.MultiplexerKind) string {
-	return string(kind) + "-interrupt"
-}
-
 func paneResumeMethod(kind registry.MultiplexerKind) string {
 	return string(kind) + "-submit"
 }
 
-func pauseTargetForSession(session registry.Session) (stopTarget, bool) {
+func pauseTargetForSession(session registry.Session) (sessionTarget, bool) {
 	if session.Location.PaneID == "" || session.Location.ServerID == "" {
-		return stopTarget{}, false
+		return sessionTarget{}, false
 	}
 
 	driver, ok := drivers.Find(session.Location.Kind)
 	if !ok {
-		return stopTarget{}, false
+		return sessionTarget{}, false
 	}
 
 	if _, canInterrupt := driver.(mux.Interrupter); !canInterrupt {
-		return stopTarget{}, false
+		return sessionTarget{}, false
 	}
 
-	return stopTarget{
-		Method:         panePauseMethod(session.Location.Kind),
-		Target:         session.Location.PaneID,
+	return sessionTarget{
+		Method:         paneInterruptMethod(session.Location.Kind),
+		ID:             session.Location.PaneID,
 		Kind:           session.Location.Kind,
 		ServerIdentity: session.Location.ServerID,
 	}, true
 }
 
-func resumeTargetForSession(session registry.Session) (stopTarget, bool) {
+func resumeTargetForSession(session registry.Session) (sessionTarget, bool) {
 	if session.Location.PaneID == "" || session.Location.ServerID == "" {
-		return stopTarget{}, false
+		return sessionTarget{}, false
 	}
 
 	driver, ok := drivers.Find(session.Location.Kind)
 	if !ok {
-		return stopTarget{}, false
+		return sessionTarget{}, false
 	}
 
 	if _, canSubmit := driver.(mux.Submitter); !canSubmit {
-		return stopTarget{}, false
+		return sessionTarget{}, false
 	}
 
-	return stopTarget{
+	return sessionTarget{
 		Method:         paneResumeMethod(session.Location.Kind),
-		Target:         session.Location.PaneID,
+		ID:             session.Location.PaneID,
 		Kind:           session.Location.Kind,
 		ServerIdentity: session.Location.ServerID,
 	}, true
 }
 
-func targetDeduplicationKey(target stopTarget) string {
-	return target.Method + "\x00" + target.ServerIdentity + "\x00" + target.Target
+func targetDeduplicationKey(target sessionTarget) string {
+	return target.Method + "\x00" + target.ServerIdentity + "\x00" + target.ID
 }
 
-func deduplicateOrderedSessions(sessions []registry.Session) []registry.Session {
+func sortedUniqueSessions(sessions []registry.Session) []registry.Session {
 	ordered := append([]registry.Session(nil), sessions...)
 	sort.Slice(ordered, func(i int, j int) bool { return ordered[i].ID < ordered[j].ID })
 
@@ -999,7 +995,7 @@ func indexPausedSessions(sessions []PausedSession) map[string]PausedSession {
 	return indexed
 }
 
-func copyPausedMap(src map[string]PausedSession) map[string]PausedSession {
+func clonePausedSessions(src map[string]PausedSession) map[string]PausedSession {
 	copied := make(map[string]PausedSession, len(src))
 	maps.Copy(copied, src)
 

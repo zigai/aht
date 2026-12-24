@@ -125,9 +125,10 @@ func TestUpgradePreservesShimTargetWithoutInstallingNativeHooks(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			isolateUpgradeHome(t)
 
-			old, err := installShim(
+			shim := newManagedShim(registry.Harness("codex"))
+
+			old, err := shim.install(
 				Options{Binary: "/bin/old-aht", TargetBinary: test.target},
-				registry.Harness("codex"),
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -138,7 +139,7 @@ func TestUpgradePreservesShimTargetWithoutInstallingNativeHooks(t *testing.T) {
 				t.Fatalf("upgrade = %+v, %v", results, err)
 			}
 
-			got, exists, err := installedShim(registry.Harness("codex"))
+			got, exists, err := shim.installedTarget()
 			if err != nil || !exists || got != test.target {
 				t.Fatalf("target = %q, %v, %v", got, exists, err)
 			}

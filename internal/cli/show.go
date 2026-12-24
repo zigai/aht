@@ -61,7 +61,7 @@ func (app *application) newShowCommand() *cobra.Command {
 
 			var err error
 
-			sources, err = options.validate(cmd)
+			sources, err = options.parse(cmd)
 			if err != nil {
 				return exitCode(err, exitCodeUsage)
 			}
@@ -176,7 +176,7 @@ func (app *application) newShowCommand() *cobra.Command {
 	return command
 }
 
-func (options *showOptions) validate(cmd *cobra.Command) ([]history.Source, error) {
+func (options *showOptions) parse(cmd *cobra.Command) ([]history.Source, error) {
 	for _, name := range []string{"around-line", "context", "head", "tail"} {
 		value, err := cmd.Flags().GetInt(name)
 		if err != nil {
@@ -214,10 +214,10 @@ func (options *showOptions) validate(cmd *cobra.Command) ([]history.Source, erro
 		return nil, fmt.Errorf("show: %w", err)
 	}
 
-	return options.validateSources()
+	return options.parseSources()
 }
 
-func (options *showOptions) validateSources() ([]history.Source, error) {
+func (options *showOptions) parseSources() ([]history.Source, error) {
 	// Sources must stay nil when no --source was given: the library reads a
 	// non-nil empty slice as an explicit selection of nothing.
 	var sources []history.Source
@@ -239,7 +239,7 @@ func (options *showOptions) validateSources() ([]history.Source, error) {
 		if len(options.query.Harnesses) > 0 && !slices.Contains(options.query.Harnesses, id) {
 			return nil, fmt.Errorf(
 				"show: %w: --source %q; see aht show --help",
-				errSearchAgentConflict,
+				errSearchHarnessConflict,
 				value,
 			)
 		}
@@ -264,7 +264,7 @@ func (app *application) runShow(
 	opts.query.IgnorePaths = app.cfg.Filter.IgnorePaths
 	// Showing history works without creating a live registry or observer lock.
 	if _, statErr := os.Stat(app.resolvedStorePath()); statErr == nil {
-		sessions, listErr := app.registryStore().List(ctx, registry.Filter{})
+		sessions, listErr := app.registryClient().List(ctx, registry.Filter{})
 		if listErr == nil {
 			opts.query.Registry = sessions
 		} else {
@@ -311,7 +311,7 @@ func (app *application) writeShowResult(result history.ReadResult) error {
 		return err
 	}
 
-	tty := app.isColorEnabled()
+	tty := app.colorEnabled()
 	for offset, message := range result.Messages {
 		if err := app.writeShowMessage(result.StartIndex+offset+1, message, tty); err != nil {
 			return err
@@ -390,7 +390,7 @@ func (app *application) writeShowHeader(result history.ReadResult) error {
 
 func (app *application) writeShowMessage(number int, message history.Excerpt, tty bool) error {
 	label := []string{"#" + strconv.Itoa(number)}
-	if location := showLocation(message); location != "" {
+	if location := showLineRef(message); location != "" {
 		label = append(label, "["+location+"]")
 	}
 
@@ -423,9 +423,9 @@ func (app *application) writeShowMessage(number int, message history.Excerpt, tt
 	return nil
 }
 
-// showLocation names the message's transcript line, prefixed by the history
+// showLineRef names the message's transcript line, prefixed by the history
 // it came from when that is not the conversation's own.
-func showLocation(message history.Excerpt) string {
+func showLineRef(message history.Excerpt) string {
 	var parts []string
 	if message.Path != "" {
 		parts = append(parts, sanitizeHumanText(filepath.Base(message.Path)))

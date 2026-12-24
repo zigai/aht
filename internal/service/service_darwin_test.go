@@ -27,8 +27,6 @@ func TestLaunchdStatusClassifiesMissingService(t *testing.T) {
 		t.Fatal("expected exit error")
 	}
 
-	backend := darwinBackend{domain: "gui/501"}
-
 	for _, test := range []struct {
 		name    string
 		output  string
@@ -49,10 +47,11 @@ func TestLaunchdStatusClassifiesMissingService(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			state, err := backend.running(
-				t.Context(),
-				statusExecutor{output: []byte(test.output), err: test.cause},
-			)
+			backend := darwinBackend{
+				domain:   "gui/501",
+				executor: statusExecutor{output: []byte(test.output), err: test.cause},
+			}
+			state, err := backend.status(t.Context())
 			if state.Running {
 				t.Fatal("failed status command reported running")
 			}

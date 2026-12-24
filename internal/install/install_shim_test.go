@@ -71,7 +71,7 @@ func TestPersistedShimOwnershipAcrossManagement(t *testing.T) {
 					t.Fatalf("updated shim = %s, %v", data, err)
 				}
 
-				target, exists, err := installedShim(opts.Harness)
+				target, exists, err := newManagedShim(opts.Harness).installedTarget()
 				if err != nil || !exists || target != "/custom/native" {
 					t.Fatalf("shim target = %q, %v, %v", target, exists, err)
 				}

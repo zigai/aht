@@ -26,12 +26,12 @@ type ArtifactStatus string
 // modifying it. A directory is classified by its marker file. Content without
 // the managed marker, or that records another integration, is foreign.
 func classifyArtifact(path string, harnessID registry.Harness) (ArtifactStatus, error) {
-	return classifyArtifactWith(path, func(content string) ArtifactStatus {
+	return classifyArtifactFunc(path, func(content string) ArtifactStatus {
 		return classifyOwnedArtifactContent(content, harnessID)
 	})
 }
 
-func classifyArtifactWith(
+func classifyArtifactFunc(
 	path string,
 	classify func(string) ArtifactStatus,
 ) (ArtifactStatus, error) {
@@ -88,10 +88,10 @@ func classifyOwnedArtifactContent(content string, harnessID registry.Harness) Ar
 	return versionStatus(identity.Version, adapter.Definition())
 }
 
-// classifyArtifactContent classifies a shared config file, which identifies
+// classifySharedArtifactContent classifies a shared config file, which identifies
 // generated hooks by the managed marker or, when it cannot hold the marker, by
 // their reporter source. Every generated hook for harnessID must be current.
-func classifyArtifactContent(content string, harnessID registry.Harness) ArtifactStatus {
+func classifySharedArtifactContent(content string, harnessID registry.Harness) ArtifactStatus {
 	adapter, ok := adapters.Find(harnessID)
 	if !ok {
 		return ArtifactForeign

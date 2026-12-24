@@ -44,14 +44,14 @@ func (s *Service) Upgrade(ctx context.Context, opts UpgradeOptions) (Result, err
 
 	result.Installed = true
 
-	b, err := recoveredBackend(previous, opts.Binary)
+	b, err := recoveredBackend(previous, opts.Binary, s.executor)
 	if err != nil {
 		return result, err
 	}
 
 	result.Current = string(previous) == b.content()
 
-	state, err := b.running(ctx, s.executor)
+	state, err := b.status(ctx)
 	if err != nil {
 		return result, err
 	}
@@ -85,7 +85,7 @@ func (s *Service) upgradeDefinition(
 	}
 
 	if restart {
-		if err := b.restart(ctx, s.executor); err != nil {
+		if err := b.restart(ctx); err != nil {
 			return result, s.rollbackUpgrade(ctx, b, result, previous, restart, err)
 		}
 	}
@@ -116,7 +116,7 @@ func (s *Service) refreshUpgradeDefinition(
 	}
 
 	if !restart {
-		if err := b.reload(ctx, s.executor); err != nil {
+		if err := b.reload(ctx); err != nil {
 			return fmt.Errorf("reload upgraded tracker: %w", err)
 		}
 	}
@@ -134,7 +134,7 @@ func (s *Service) rollbackUpgrade(
 ) error {
 	// Upgrade restores the previous manager state: stopped systemd units stay
 	// stopped, while loaded launchd jobs must load the restored definition.
-	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceRollbackTime)
+	rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), serviceRollbackTimeout)
 	defer cancel()
 
 	if err := writeAtomic(result.ManagedPath, previous); err != nil {
@@ -143,9 +143,9 @@ func (s *Service) rollbackUpgrade(
 
 	failures := []error{cause}
 	if restart {
-		failures = append(failures, b.restart(rollbackCtx, s.executor))
+		failures = append(failures, b.restart(rollbackCtx))
 	} else {
-		failures = append(failures, b.reload(rollbackCtx, s.executor))
+		failures = append(failures, b.reload(rollbackCtx))
 	}
 
 	return errors.Join(failures...)
@@ -225,7 +225,11 @@ func applyInstalledValue(opts *Options, flag string, value string) error {
 	return nil
 }
 
-func recoveredBackend(previous []byte, binary string) (backend, error) {
+func recoveredBackend(
+	previous []byte,
+	binary string,
+	executor CommandExecutor,
+) (backend, error) {
 	args, err := installedArguments(previous)
 	if err != nil {
 		return nil, err
@@ -236,7 +240,7 @@ func recoveredBackend(previous []byte, binary string) (backend, error) {
 		return nil, err
 	}
 
-	b, err := platformBackend(options)
+	b, err := platformBackend(options, executor)
 	if err != nil {
 		return nil, err
 	}

@@ -36,7 +36,7 @@ func (app *application) resolveStopSessions(
 	all bool,
 ) ([]registry.Session, error) {
 	if all {
-		listed, err := app.registryStore().
+		listed, err := app.registryClient().
 			List(ctx, registry.Filter{Presence: registry.PresenceLive})
 		if err != nil {
 			return nil, fmt.Errorf("list live sessions: %w", err)
@@ -72,7 +72,7 @@ func (app *application) runStop(ctx context.Context, args []string, all bool, dr
 	}
 
 	result, err := manage.StopSessions(ctx, sessions, manage.StopOptions{DryRun: dryRun})
-	if writeErr := app.writeManageStopAllResult(result); writeErr != nil {
+	if writeErr := app.writeStopResult(result); writeErr != nil {
 		return writeErr
 	}
 
@@ -174,7 +174,7 @@ func (app *application) writeSessionActionTable(
 	return app.writeln(summaryLine)
 }
 
-func (app *application) writeManageStopAllResult(r manage.StopResult) error {
+func (app *application) writeStopResult(r manage.StopResult) error {
 	if app.outputJSON {
 		return app.writeJSON(r)
 	}

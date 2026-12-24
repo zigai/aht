@@ -19,8 +19,8 @@ import (
 )
 
 var (
-	errAllWithAgents          = errors.New("all cannot be combined with agent names")
-	errAgentRequired          = errors.New("at least one agent or all is required")
+	errAllWithHarnesses       = errors.New("all cannot be combined with agent names")
+	errHarnessRequired        = errors.New("at least one agent or all is required")
 	errTargetBinaryNeedsShim  = errors.New("--target-binary requires --shim")
 	errTargetBinaryWithAll    = errors.New("--target-binary cannot be used with all")
 	errInstallHarnessRequired = errors.New("install requires at least one harness or 'all'")
@@ -28,7 +28,7 @@ var (
 )
 
 //exhaustruct:optional
-type integrationCommandOptions struct {
+type integrationOptions struct {
 	binary       string
 	targetBinary string
 	dryRun       bool
@@ -39,14 +39,14 @@ type integrationCommandOptions struct {
 
 func (app *application) newIntegrationsCommand() *cobra.Command {
 	command := &cobra.Command{
-		Use:           integrationsCommand,
+		Use:           integrationsCommandName,
 		Short:         "Install, remove, and inspect agent integrations",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_ = cmd.Help()
-			return exitCode(errSilentUsageError, exitCodeUsage)
+			return exitCode(errSilentUsage, exitCodeUsage)
 		},
 	}
 	command.AddCommand(
@@ -60,7 +60,7 @@ func (app *application) newIntegrationsCommand() *cobra.Command {
 }
 
 func (app *application) newIntegrationsInstallCommand() *cobra.Command {
-	options := integrationCommandOptions{}
+	options := integrationOptions{}
 	command := &cobra.Command{
 		Use:           installCommandName + " <agent... | all>",
 		Short:         "Install or update agent integrations",
@@ -134,7 +134,7 @@ func (app *application) newIntegrationsInstallCommand() *cobra.Command {
 }
 
 func (app *application) newIntegrationsRemoveCommand() *cobra.Command {
-	options := integrationCommandOptions{}
+	options := integrationOptions{}
 	command := &cobra.Command{
 		Use:           "remove <agent... | all>",
 		Short:         "Remove aht-owned integrations",
@@ -283,7 +283,7 @@ func installIntegrations(
 	ctx context.Context,
 	manager *manage.Manager,
 	harnesses []registry.Harness,
-	opts integrationCommandOptions,
+	opts integrationOptions,
 ) ([]manage.IntegrationResult, error) {
 	results := make([]manage.IntegrationResult, 0, len(harnesses))
 
@@ -414,7 +414,7 @@ func selectedHarnesses(args []string, emptyMeansAll bool) ([]registry.Harness, e
 			return manage.InstallableHarnesses(), nil
 		}
 
-		return nil, errAgentRequired
+		return nil, errHarnessRequired
 	}
 
 	if len(args) == 1 && strings.EqualFold(args[0], "all") {
@@ -423,7 +423,7 @@ func selectedHarnesses(args []string, emptyMeansAll bool) ([]registry.Harness, e
 
 	for _, arg := range args {
 		if strings.EqualFold(arg, "all") {
-			return nil, errAllWithAgents
+			return nil, errAllWithHarnesses
 		}
 	}
 

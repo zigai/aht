@@ -37,7 +37,7 @@ func (app *application) newWaitCommand() *cobra.Command {
 			flags.hasActivity = cmd.Flags().Changed("activity")
 			flags.hasPresence = cmd.Flags().Changed("presence")
 
-			return app.executeWait(cmd.Context(), args[0], flags)
+			return app.runWait(cmd.Context(), args[0], flags)
 		},
 	}
 
@@ -69,7 +69,7 @@ func (app *application) newWaitCommand() *cobra.Command {
 	return command
 }
 
-func (app *application) executeWait(
+func (app *application) runWait(
 	ctx context.Context,
 	sessionArg string,
 	opts waitOptions,
@@ -79,7 +79,7 @@ func (app *application) executeWait(
 		return exitCode(err, exitCodeUsage)
 	}
 
-	res, err := app.registryStore().Wait(ctx, options)
+	res, err := app.registryClient().Wait(ctx, options)
 	if err != nil {
 		return fmt.Errorf("waiting for session: %w", err)
 	}

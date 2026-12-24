@@ -295,7 +295,7 @@ func (app *application) maxLineWidth() int {
 	return humanLineWidth
 }
 
-func (app *application) isColorEnabled() bool {
+func (app *application) colorEnabled() bool {
 	if os.Getenv("NO_COLOR") != "" || os.Getenv("NOCOLOR") != "" || os.Getenv("TERM") == "dumb" {
 		return false
 	}

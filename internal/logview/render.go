@@ -24,12 +24,12 @@ const (
 	relativeNowWindow   = 5 * time.Second
 	relativeDaysLimit   = 30
 
-	oneSecondMs    = 1000
-	oneMinuteMs    = 60_000
-	oneHourMs      = 3_600_000
-	oneSecondFloat = 1000.0
-	oneMinuteFloat = 60_000.0
-	oneHourFloat   = 3_600_000.0
+	millisPerSecond      = 1000
+	millisPerMinute      = 60_000
+	millisPerHour        = 3_600_000
+	millisPerSecondFloat = 1000.0
+	millisPerMinuteFloat = 60_000.0
+	millisPerHourFloat   = 3_600_000.0
 
 	sgrReset = "\x1b[0m"
 )
@@ -304,14 +304,14 @@ func humanizeDuration(ms int64) string {
 	switch {
 	case ms <= 0:
 		return "0ms"
-	case ms < oneSecondMs:
+	case ms < millisPerSecond:
 		return fmt.Sprintf("%dms", ms)
-	case ms < oneMinuteMs:
-		return fmt.Sprintf("%.1fs", float64(ms)/oneSecondFloat)
-	case ms < oneHourMs:
-		return fmt.Sprintf("%.1fm", float64(ms)/oneMinuteFloat)
+	case ms < millisPerMinute:
+		return fmt.Sprintf("%.1fs", float64(ms)/millisPerSecondFloat)
+	case ms < millisPerHour:
+		return fmt.Sprintf("%.1fm", float64(ms)/millisPerMinuteFloat)
 	default:
-		return fmt.Sprintf("%.1fh", float64(ms)/oneHourFloat)
+		return fmt.Sprintf("%.1fh", float64(ms)/millisPerHourFloat)
 	}
 }
 

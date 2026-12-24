@@ -11,18 +11,28 @@ import (
 	"github.com/zigai/aht/v2/pkg/registry"
 )
 
-func installRegisteredPlugin(
+type registeredPlugin struct {
+	plan      harness.PluginDirectoryInstallPlan
+	harnessID registry.Harness
+}
+
+func newRegisteredPlugin(
+	plan harness.PluginDirectoryInstallPlan,
+	harnessID registry.Harness,
+) registeredPlugin {
+	return registeredPlugin{plan: plan, harnessID: harnessID}
+}
+
+func (p registeredPlugin) install(
 	ctx context.Context,
 	opts Options,
-	harnessID registry.Harness,
-	plan harness.PluginDirectoryInstallPlan,
 	plugin pluginDirectoryInstall,
 	pluginChanged bool,
 	recovered bool,
 ) (Result, error) {
-	registration := plan.Registration
+	registration := p.plan.Registration
 
-	state, err := registration.Inspect(ctx, plan.Dir)
+	state, err := registration.Inspect(ctx, p.plan.Dir)
 	if err != nil {
 		return Result{}, fmt.Errorf("inspecting %s registration: %w", registration.ID(), err)
 	}
@@ -37,11 +47,11 @@ func installRegisteredPlugin(
 
 	needsWrite := pluginChanged || state != harness.PluginRegistrationCurrent
 	changed := needsWrite || recovered
-	label := installLabel(plan.Label, harnessID, "plugin")
+	label := installLabel(p.plan.Label, p.harnessID, "plugin")
 
 	result := Result{
-		Harness:  string(harnessID),
-		Path:     plan.Dir,
+		Harness:  string(p.harnessID),
+		Path:     p.plan.Dir,
 		Changed:  changed,
 		Message:  installMessage(label, changed, opts),
 		NextStep: "",
@@ -52,28 +62,22 @@ func installRegisteredPlugin(
 		return result, nil
 	}
 
-	if err := applyRegisteredPlugin(
-		ctx,
-		registration,
-		state,
-		plan.Dir,
-		plugin,
-		pluginChanged,
-	); err != nil {
+	if err := p.apply(ctx, state, plugin, pluginChanged); err != nil {
 		return Result{}, err
 	}
 
 	return result, nil
 }
 
-func applyRegisteredPlugin(
+func (p registeredPlugin) apply(
 	ctx context.Context,
-	registration harness.PluginRegistration,
 	state harness.PluginRegistrationState,
-	pluginDir string,
 	plugin pluginDirectoryInstall,
 	pluginChanged bool,
 ) error {
+	registration := p.plan.Registration
+	pluginDir := p.plan.Dir
+
 	if err := registration.EnsureMutable(pluginDir); err != nil {
 		return fmt.Errorf("checking whether %s registration is mutable: %w", registration.ID(), err)
 	}
@@ -114,16 +118,58 @@ func applyRegisteredPlugin(
 	return commit()
 }
 
-func removeRegisteredPlugin(
+func (p registeredPlugin) upgrade(ctx context.Context, opts Options) (Result, error) {
+	registration := p.plan.Registration
+
+	state, err := registration.Inspect(ctx, p.plan.Dir)
+	if err != nil {
+		return Result{}, fmt.Errorf("inspect %s for upgrade: %w", registration.Label(), err)
+	}
+
+	switch {
+	case state == harness.PluginRegistrationForeign:
+		return Result{}, fmt.Errorf("%w: %s", errForeignFile, registration.Label())
+	case state == harness.PluginRegistrationDisabled:
+		return Result{
+			Harness: string(p.harnessID),
+			Path:    p.plan.Dir,
+			Changed: false,
+			Snippet: "",
+			Error:   "",
+			Message: "registration disabled; preserved",
+			NextStep: "enable " + registration.Label() + " through the harness plugin settings; " +
+				"upgrade preserves disablement",
+		}, nil
+	case state == harness.PluginRegistrationMissing,
+		state == harness.PluginRegistrationStale && p.plan.UpgradeRegisters:
+		return installPluginDirectory(ctx, opts, p.harnessID, p.plan)
+	}
+
+	if !opts.DryRun {
+		if err := registration.EnsureMutable(p.plan.Dir); err != nil {
+			return Result{}, fmt.Errorf("check %s for upgrade: %w", registration.Label(), err)
+		}
+	}
+	// Re-registering through Install can enable disabled plugins or grant new
+	// permissions. Refresh their local source while preserving native policy.
+	opts.preserveRegistration = true
+
+	result, err := installPluginDirectory(ctx, opts, p.harnessID, p.plan)
+	if result.Changed {
+		result.NextStep = "restart the harness to load updated plugin code; registration and permissions preserved"
+	}
+
+	return result, err
+}
+
+func (p registeredPlugin) remove(
 	ctx context.Context,
 	opts Options,
-	harnessID registry.Harness,
-	plan harness.PluginDirectoryInstallPlan,
 	exists bool,
 ) (Result, error) {
-	registration := plan.Registration
+	registration := p.plan.Registration
 
-	state, err := registration.Inspect(ctx, plan.Dir)
+	state, err := registration.Inspect(ctx, p.plan.Dir)
 	if err != nil {
 		return Result{}, fmt.Errorf(
 			"inspecting %s registration before removal: %w",
@@ -140,10 +186,10 @@ func removeRegisteredPlugin(
 
 	changed := exists || registered
 	if !changed || opts.DryRun {
-		return removeResult(harnessID, plan.Dir, changed, opts), nil
+		return removeResult(p.harnessID, p.plan.Dir, changed, opts), nil
 	}
 
-	if err := registration.EnsureMutable(plan.Dir); err != nil {
+	if err := registration.EnsureMutable(p.plan.Dir); err != nil {
 		return Result{}, fmt.Errorf(
 			"checking whether %s registration is mutable: %w",
 			registration.ID(),
@@ -154,7 +200,7 @@ func removeRegisteredPlugin(
 	var unregister func() error
 	if registered {
 		unregister = func() error {
-			if err := registration.Remove(ctx, plan.Dir); err != nil {
+			if err := registration.Remove(ctx, p.plan.Dir); err != nil {
 				return fmt.Errorf("removing %s registration: %w", registration.ID(), err)
 			}
 
@@ -162,20 +208,16 @@ func removeRegisteredPlugin(
 		}
 	}
 
-	if err := removeRegisteredPluginFiles(plan, exists, unregister); err != nil {
+	if err := p.removeFiles(exists, unregister); err != nil {
 		return Result{}, err
 	}
 
-	return removeResult(harnessID, plan.Dir, true, opts), nil
+	return removeResult(p.harnessID, p.plan.Dir, true, opts), nil
 }
 
-func removeRegisteredPluginFiles(
-	plan harness.PluginDirectoryInstallPlan,
-	exists bool,
-	unregister func() error,
-) error {
-	if plan.StageRemoval {
-		return applyPluginRemoval(plan, exists, unregister, nil)
+func (p registeredPlugin) removeFiles(exists bool, unregister func() error) error {
+	if p.plan.StageRemoval {
+		return applyPluginRemoval(p.plan, exists, unregister, nil)
 	}
 
 	if unregister != nil {
@@ -185,21 +227,18 @@ func removeRegisteredPluginFiles(
 	}
 
 	if exists {
-		if err := os.RemoveAll(plan.Dir); err != nil {
-			return fmt.Errorf("removing managed plugin %s: %w", plan.Dir, err)
+		if err := os.RemoveAll(p.plan.Dir); err != nil {
+			return fmt.Errorf("removing managed plugin %s: %w", p.plan.Dir, err)
 		}
 	}
 
 	return nil
 }
 
-func inspectRegistration(
-	ctx context.Context,
-	plan harness.PluginDirectoryInstallPlan,
-) (inspectedArtifact, error) {
-	registration := plan.Registration
+func (p registeredPlugin) inspect(ctx context.Context) (inspectedArtifact, error) {
+	registration := p.plan.Registration
 
-	state, err := registration.Inspect(ctx, plan.Dir)
+	state, err := registration.Inspect(ctx, p.plan.Dir)
 	if err != nil {
 		return inspectedArtifact{}, fmt.Errorf(
 			"inspecting %s registration status: %w",
@@ -225,12 +264,8 @@ func inspectRegistration(
 	return inspectedArtifact{path: registration.Label(), status: status}, nil
 }
 
-func registeredPluginMissingMarker(
-	ctx context.Context,
-	plan harness.PluginDirectoryInstallPlan,
-	dir string,
-) (bool, error) {
-	if plan.Registration == nil || plan.RequireMarker {
+func (p registeredPlugin) missingMarker(ctx context.Context, dir string) (bool, error) {
+	if p.plan.Registration == nil || p.plan.RequireMarker {
 		return false, nil
 	}
 
@@ -253,7 +288,7 @@ func registeredPluginMissingMarker(
 		return false, fmt.Errorf("checking registered plugin marker: %w", err)
 	}
 
-	registration, err := inspectRegistration(ctx, plan)
+	registration, err := p.inspect(ctx)
 	if err != nil {
 		return false, err
 	}

@@ -353,7 +353,7 @@ func TestManageDetectionTestValidationErrors(t *testing.T) {
 	}
 }
 
-func TestManageDetectionTestExplicitVsAmbientErrors(t *testing.T) {
+func TestManageDetectionTestExplicitVsDefaultErrors(t *testing.T) {
 	t.Parallel()
 
 	fixtureDir := t.TempDir()

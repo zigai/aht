@@ -24,7 +24,7 @@ func (app *application) newHistoryCommand() *cobra.Command {
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			_ = cmd.Help()
-			return exitCode(errSilentUsageError, exitCodeUsage)
+			return exitCode(errSilentUsage, exitCodeUsage)
 		},
 	}
 	command.AddCommand(app.newHistoryRefreshCommand())
@@ -48,7 +48,7 @@ func (app *application) newHistoryRefreshCommand() *cobra.Command {
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			sources, err := sourceOptions.validateSources()
+			sources, err := sourceOptions.parseSources()
 			if err != nil {
 				return exitCode(err, exitCodeUsage)
 			}

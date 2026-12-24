@@ -257,7 +257,7 @@ func inspectTOMLMerge(
 
 	content := string(data)
 
-	status := classifyArtifactContent(content, harnessID)
+	status := classifySharedArtifactContent(content, harnessID)
 	if status == ArtifactCurrent || status == ArtifactStale {
 		return []inspectedArtifact{{path: plan.Path, status: status}}, nil
 	}

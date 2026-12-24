@@ -32,9 +32,9 @@ type recordedKeys struct {
 }
 
 type recordingStopSignaler struct {
-	validation  stopTargetValidation
+	validation  targetValidation
 	validateErr error
-	validate    func(registry.Session, stopTarget) (stopTargetValidation, error)
+	validate    func(registry.Session, sessionTarget) (targetValidation, error)
 	validated   []string
 	sendErr     error
 	pids        []int
@@ -45,11 +45,11 @@ type recordingStopSignaler struct {
 	alive       func(registry.Session) (bool, error)
 }
 
-func (signaler *recordingStopSignaler) ValidateStopTarget(
+func (signaler *recordingStopSignaler) ValidateTarget(
 	_ context.Context,
 	session registry.Session,
-	target stopTarget,
-) (stopTargetValidation, error) {
+	target sessionTarget,
+) (targetValidation, error) {
 	signaler.validated = append(signaler.validated, session.ID)
 	if signaler.validate != nil {
 		return signaler.validate(session, target)
@@ -155,7 +155,7 @@ func TestStopRevalidatesInterpretedHarness(t *testing.T) {
 	}}
 
 	validation, err := revalidateProcess(t.Context(), session)
-	if err != nil || !validation.OK {
+	if err != nil || !validation.Valid {
 		t.Fatalf("stop rejected discovered process: %+v, %v", validation, err)
 	}
 }
@@ -163,7 +163,7 @@ func TestStopRevalidatesInterpretedHarness(t *testing.T) {
 func TestStopSessionsStopsUniqueValidatedLiveTargets(t *testing.T) {
 	t.Parallel()
 
-	signaler := &recordingStopSignaler{validation: stopTargetValidation{OK: true}}
+	signaler := &recordingStopSignaler{validation: targetValidation{Valid: true}}
 	sA := liveSessionForStop("a", registry.Harness("codex"))
 	sA.Process = &registry.ProcessIdentity{PID: 101}
 	sB := liveSessionForStop("b", registry.Harness("codex"))
@@ -224,7 +224,7 @@ func TestStopSessionsSendsSecondCtrlCForDoubleCtrlCHarnessAndStopsEarlyIfExited(
 	t.Run("sends second C-c when still alive after first", func(t *testing.T) {
 		t.Parallel()
 
-		signaler := &recordingStopSignaler{validation: stopTargetValidation{OK: true}}
+		signaler := &recordingStopSignaler{validation: targetValidation{Valid: true}}
 		signaler.alive = func(registry.Session) (bool, error) {
 			return len(signaler.keys) < 2, nil
 		}
@@ -260,7 +260,7 @@ func TestStopSessionsSendsSecondCtrlCForDoubleCtrlCHarnessAndStopsEarlyIfExited(
 		t.Parallel()
 
 		signaler := &recordingStopSignaler{
-			validation: stopTargetValidation{OK: true},
+			validation: targetValidation{Valid: true},
 			alive:      func(registry.Session) (bool, error) { return false, nil },
 		}
 
@@ -295,7 +295,7 @@ func TestStopSessionsSendsCtrlDForPi(t *testing.T) {
 	t.Parallel()
 
 	signaler := &recordingStopSignaler{
-		validation: stopTargetValidation{OK: true},
+		validation: targetValidation{Valid: true},
 		alive:      func(registry.Session) (bool, error) { return false, nil },
 	}
 
@@ -331,7 +331,7 @@ func TestStopSessionsFallsBackToSigtermAndFailsIfStillAlive(t *testing.T) {
 	t.Run("fallback SIGTERM succeeds", func(t *testing.T) {
 		t.Parallel()
 
-		signaler := &recordingStopSignaler{validation: stopTargetValidation{OK: true}}
+		signaler := &recordingStopSignaler{validation: targetValidation{Valid: true}}
 		signaler.alive = func(registry.Session) (bool, error) {
 			return len(signaler.signals) == 0, nil
 		}
@@ -367,7 +367,7 @@ func TestStopSessionsFallsBackToSigtermAndFailsIfStillAlive(t *testing.T) {
 		t.Parallel()
 
 		signaler := &recordingStopSignaler{
-			validation: stopTargetValidation{OK: true},
+			validation: targetValidation{Valid: true},
 			alive:      func(registry.Session) (bool, error) { return true, nil },
 		}
 
@@ -429,7 +429,7 @@ func TestTmuxStopTargetValidationChecksEveryServer(t *testing.T) {
 			},
 		},
 	}
-	if validation := paneStopTargetValidation(session, panes); !validation.OK {
+	if validation := paneStopTargetValidation(session, panes); !validation.Valid {
 		t.Fatalf("matching pane on later server was rejected: %#v", validation)
 	}
 }
@@ -451,7 +451,7 @@ func TestTmuxStopTargetRejectsMissingStoredServerIdentity(t *testing.T) {
 			},
 		},
 	}
-	if validation := paneStopTargetValidation(session, panes); validation.OK {
+	if validation := paneStopTargetValidation(session, panes); validation.Valid {
 		t.Fatalf("missing stored server identity approved a custom-server pane: %#v", validation)
 	}
 
@@ -516,7 +516,7 @@ func TestTmuxStopTargetRejectsBackgroundAgent(t *testing.T) {
 	}
 
 	result := paneStopTargetValidation(session, []mux.Pane{{Location: loc}})
-	if result.OK {
+	if result.Valid {
 		t.Fatal(
 			"unchanged shell pane accepted tmux interrupt even though tracked agent was not foreground",
 		)
@@ -527,12 +527,12 @@ func TestStopSessionsValidatesBeforeDeduplicating(t *testing.T) {
 	t.Parallel()
 
 	signaler := &recordingStopSignaler{
-		validate: func(session registry.Session, _ stopTarget) (stopTargetValidation, error) {
+		validate: func(session registry.Session, _ sessionTarget) (targetValidation, error) {
 			if session.ID == "a-stale" {
-				return stopTargetValidation{Reason: "process identity changed"}, nil
+				return targetValidation{Reason: "process identity changed"}, nil
 			}
 
-			return stopTargetValidation{OK: true}, nil
+			return targetValidation{Valid: true}, nil
 		},
 	}
 	s1 := liveSessionForStop("a-stale", registry.Harness("codex"))
@@ -559,7 +559,7 @@ func TestStopSessionsDryRunStillValidatesTargets(t *testing.T) {
 	t.Parallel()
 
 	signaler := &recordingStopSignaler{
-		validation: stopTargetValidation{Reason: "process identity changed"},
+		validation: targetValidation{Reason: "process identity changed"},
 	}
 	session := liveSessionForStop("stale", registry.Harness("codex"))
 	session.Process = &registry.ProcessIdentity{PID: 101}
@@ -593,7 +593,7 @@ func TestStopSessionsReportsSignalFailure(t *testing.T) {
 	t.Parallel()
 
 	signaler := &recordingStopSignaler{
-		validation: stopTargetValidation{OK: true},
+		validation: targetValidation{Valid: true},
 		sendErr:    errTestSignal,
 	}
 	session := liveSessionForStop("a", registry.Harness("codex"))
@@ -652,9 +652,9 @@ func TestStopSessionsSkipsSignalsAfterCancel(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	signaler := &recordingStopSignaler{
-		validate: func(registry.Session, stopTarget) (stopTargetValidation, error) {
+		validate: func(registry.Session, sessionTarget) (targetValidation, error) {
 			cancel()
-			return stopTargetValidation{OK: true}, nil
+			return targetValidation{Valid: true}, nil
 		},
 	}
 
@@ -693,7 +693,7 @@ func TestStopSessionsDoubleCtrlCForAgyAndClaude(t *testing.T) {
 		t.Run(string(harnessID)+"/double C-c exits tracked session", func(t *testing.T) {
 			t.Parallel()
 
-			signaler := &recordingStopSignaler{validation: stopTargetValidation{OK: true}}
+			signaler := &recordingStopSignaler{validation: targetValidation{Valid: true}}
 			signaler.alive = func(registry.Session) (bool, error) {
 				return len(signaler.keys) < 2, nil
 			}
@@ -735,7 +735,7 @@ func TestStopSessionsDoubleCtrlCForAgyAndClaude(t *testing.T) {
 			func(t *testing.T) {
 				t.Parallel()
 
-				signaler := &recordingStopSignaler{validation: stopTargetValidation{OK: true}}
+				signaler := &recordingStopSignaler{validation: targetValidation{Valid: true}}
 
 				session := liveSessionForStop(string(harnessID)+"-untracked", harnessID)
 				session.Location = registry.Location{
@@ -767,7 +767,7 @@ func TestStopSessionsDoubleCtrlCForAgyAndClaude(t *testing.T) {
 				t.Parallel()
 
 				signaler := &recordingStopSignaler{
-					validation: stopTargetValidation{OK: true},
+					validation: targetValidation{Valid: true},
 					alive:      func(registry.Session) (bool, error) { return true, nil },
 					sendErr:    nil,
 				}
@@ -807,7 +807,7 @@ func TestStopSessionsDoubleCtrlCForAgyAndClaude(t *testing.T) {
 			t.Parallel()
 
 			signaler := &recordingStopSignaler{
-				validation: stopTargetValidation{OK: true},
+				validation: targetValidation{Valid: true},
 				alive:      func(registry.Session) (bool, error) { return true, nil },
 			}
 

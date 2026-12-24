@@ -13,7 +13,7 @@ type sseEvent struct {
 	hasContent bool
 }
 
-type eventWriter struct {
+type eventCollector struct {
 	events   []sseEvent
 	marked   bool
 	sequence int
@@ -122,7 +122,7 @@ type responsesCompleted struct {
 	Response       responseObject `json:"response"`
 }
 
-func (w *eventWriter) add(name string, payload any, carriesContent bool) {
+func (w *eventCollector) add(name string, payload any, carriesContent bool) {
 	if w.err != nil {
 		return
 	}
@@ -136,7 +136,7 @@ func (w *eventWriter) add(name string, payload any, carriesContent bool) {
 	w.addRaw(name, string(data), carriesContent)
 }
 
-func (w *eventWriter) addRaw(name string, data string, carriesContent bool) {
+func (w *eventCollector) addRaw(name string, data string, carriesContent bool) {
 	event := sseEvent{name: name, data: data, hasContent: carriesContent && !w.marked}
 	if event.hasContent {
 		w.marked = true
@@ -145,7 +145,7 @@ func (w *eventWriter) addRaw(name string, data string, carriesContent bool) {
 	w.events = append(w.events, event)
 }
 
-func (w *eventWriter) nextSequence() int {
+func (w *eventCollector) nextSequence() int {
 	n := w.sequence
 	w.sequence++
 
@@ -158,7 +158,7 @@ func streamEvents(protocol Protocol, model string, reply Reply) ([]sseEvent, err
 		return nil, err
 	}
 
-	var out eventWriter
+	var out eventCollector
 
 	switch protocol {
 	case ProtocolAnthropicMessages:
@@ -178,7 +178,7 @@ func streamEvents(protocol Protocol, model string, reply Reply) ([]sseEvent, err
 	return out.events, nil
 }
 
-func anthropicStream(out *eventWriter, model string, reply Reply, calls []callJSON) {
+func anthropicStream(out *eventCollector, model string, reply Reply, calls []callJSON) {
 	out.add(
 		"message_start",
 		anthropicMessageStart{
@@ -223,7 +223,7 @@ func anthropicStream(out *eventWriter, model string, reply Reply, calls []callJS
 	out.add("message_stop", anthropicMessageStop{Type: "message_stop"}, false)
 }
 
-func anthropicBlock(out *eventWriter, index int, start any, delta any) {
+func anthropicBlock(out *eventCollector, index int, start any, delta any) {
 	out.add(
 		"content_block_start",
 		anthropicBlockStart{Type: "content_block_start", Index: index, ContentBlock: start},
@@ -241,7 +241,7 @@ func anthropicBlock(out *eventWriter, index int, start any, delta any) {
 	)
 }
 
-func chatStream(out *eventWriter, model string, reply Reply, calls []callJSON) {
+func chatStream(out *eventCollector, model string, reply Reply, calls []callJSON) {
 	delta := chatDelta{Role: "assistant", Content: reply.Text, ToolCalls: chatToolCalls(calls)}
 	out.add("", newChatChunk(model, delta, nil), true)
 	out.add(
@@ -266,7 +266,7 @@ func newChatChunk(model string, delta chatDelta, finishReason *string) chatChunk
 	}
 }
 
-func responsesStream(out *eventWriter, model string, reply Reply, calls []callJSON) {
+func responsesStream(out *eventCollector, model string, reply Reply, calls []callJSON) {
 	index := 0
 
 	if includesText(reply) {
@@ -354,7 +354,7 @@ func responsesStream(out *eventWriter, model string, reply Reply, calls []callJS
 	)
 }
 
-func geminiStream(out *eventWriter, reply Reply, calls []callJSON) {
+func geminiStream(out *eventCollector, reply Reply, calls []callJSON) {
 	out.add("", newGeminiResponse(geminiParts(reply, calls), "", nil), true)
 	out.add("", newGeminiResponse([]any{}, "STOP", defaultGeminiUsage()), false)
 }

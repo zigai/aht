@@ -7,9 +7,9 @@ import (
 )
 
 const (
-	launchModelName     = "AHT fakeprovider"
-	launchContextWindow = 32000
-	launchMaxTokens     = 4096
+	piModelName     = "AHT fakeprovider"
+	piContextWindow = 32000
+	piMaxTokens     = 4096
 )
 
 func piPlan(
@@ -18,7 +18,7 @@ func piPlan(
 ) (Plan, error) {
 	agentDir := filepath.Join(paths.Root, "pi-agent")
 
-	modelsJSON, err := launchModelsJSON(model)
+	modelsJSON, err := piModelsJSON(model)
 	if err != nil {
 		return Plan{}, err
 	}
@@ -63,7 +63,7 @@ func piPlan(
 	}, nil
 }
 
-func launchModelsJSON(model Model) ([]byte, error) {
+func piModelsJSON(model Model) ([]byte, error) {
 	config := map[string]any{
 		"providers": map[string]any{
 			ProviderName: map[string]any{
@@ -76,11 +76,11 @@ func launchModelsJSON(model Model) ([]byte, error) {
 				},
 				"models": []any{map[string]any{
 					"id":            model.Model,
-					"name":          launchModelName,
+					"name":          piModelName,
 					"reasoning":     false,
 					"input":         []string{"text"},
-					"contextWindow": launchContextWindow,
-					"maxTokens":     launchMaxTokens,
+					"contextWindow": piContextWindow,
+					"maxTokens":     piMaxTokens,
 				}},
 			},
 		},

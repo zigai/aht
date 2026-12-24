@@ -14,7 +14,7 @@ func (app *application) newCurrentCommand() *cobra.Command {
 			return err
 		},
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			session, err := app.registryStore().Current(cmd.Context())
+			session, err := app.registryClient().Current(cmd.Context())
 			if err != nil {
 				return err
 			}

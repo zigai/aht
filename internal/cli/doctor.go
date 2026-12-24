@@ -155,11 +155,11 @@ func (app *application) newDoctorCommand() *cobra.Command {
 				}
 			}
 
-			if err := app.writeDoctorReport(app.newDoctorReport(result, fixes)); err != nil {
+			if err := app.writeDoctorReport(app.buildDoctorReport(result, fixes)); err != nil {
 				return err
 			}
 
-			if pending := automaticDoctorFixes(result); !fix && pending > 0 {
+			if pending := automaticDoctorFixCount(result); !fix && pending > 0 {
 				app.warnf(
 					"Run 'aht doctor --fix' to apply %s.\n",
 					countNoun(pending, "fix", "fixes"),
@@ -238,7 +238,7 @@ func (app *application) applyDoctorFixes(
 	return fixes, fixFailed, nil
 }
 
-func (app *application) newDoctorReport(
+func (app *application) buildDoctorReport(
 	result manage.DoctorResult,
 	fixes []doctorFixResult,
 ) doctorReport {
@@ -391,7 +391,7 @@ func (app *application) writeDoctorReport(report doctorReport) error {
 	layout := doctorLayout{
 		nameWidth: 0,
 		width:     terminalWidth(app.stdout),
-		color:     app.isColorEnabled(),
+		color:     app.colorEnabled(),
 	}
 	for _, check := range report.Checks {
 		layout.nameWidth = max(layout.nameWidth, len(check.Name()))
@@ -582,7 +582,7 @@ func doctorVerdict(summary manage.DoctorSummary) string {
 	}
 }
 
-func automaticDoctorFixes(result manage.DoctorResult) int {
+func automaticDoctorFixCount(result manage.DoctorResult) int {
 	count := 0
 
 	for _, check := range result.Checks {

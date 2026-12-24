@@ -47,27 +47,27 @@ type stateBackend struct {
 
 func (b *stateBackend) describe() Result { return describeDefinition("/tmp/state-backend") }
 func (b *stateBackend) content() string  { return b.rendered }
-func (b *stateBackend) reload(context.Context, CommandExecutor) error {
+func (b *stateBackend) reload(context.Context) error {
 	b.calls = append(b.calls, "reload")
 	return nil
 }
 
-func (b *stateBackend) load(context.Context, CommandExecutor) error {
+func (b *stateBackend) load(context.Context) error {
 	b.calls = append(b.calls, "load")
 	return nil
 }
 
-func (b *stateBackend) restart(context.Context, CommandExecutor) error {
+func (b *stateBackend) restart(context.Context) error {
 	b.calls = append(b.calls, "restart")
 	return nil
 }
 
-func (b *stateBackend) unload(context.Context, CommandExecutor) error {
+func (b *stateBackend) unload(context.Context) error {
 	b.calls = append(b.calls, "unload")
 	return nil
 }
 
-func (b *stateBackend) running(context.Context, CommandExecutor) (runtimeState, error) {
+func (b *stateBackend) status(context.Context) (runtimeState, error) {
 	return b.state, nil
 }
 
@@ -620,7 +620,7 @@ func TestNormalizeOptionsResolvesBinaryFromPath(t *testing.T) {
 
 	t.Setenv("PATH", binDir)
 
-	options, err := normalizeOptions(
+	options, err := resolveOptions(
 		Options{Binary: "aht", StorePath: "state.json", Interval: time.Second},
 	)
 	if err != nil {
@@ -631,7 +631,7 @@ func TestNormalizeOptionsResolvesBinaryFromPath(t *testing.T) {
 		t.Fatalf("resolved executable = %q, want %q", options.Binary, binary)
 	}
 
-	_, err = normalizeOptions(
+	_, err = resolveOptions(
 		Options{Binary: "missing-aht", StorePath: "state.json", Interval: time.Second},
 	)
 	if !errors.Is(err, exec.ErrNotFound) {
@@ -642,9 +642,10 @@ func TestNormalizeOptionsResolvesBinaryFromPath(t *testing.T) {
 func TestStatusPropagatesManagerFailures(t *testing.T) {
 	t.Parallel()
 
-	backend := linuxBackend{}
 	for _, cause := range []error{exec.ErrNotFound, os.ErrPermission, errManagerTestFailure, context.Canceled} {
-		state, err := backend.running(t.Context(), &recordingExecutor{err: cause})
+		backend := linuxBackend{executor: &recordingExecutor{err: cause}}
+
+		state, err := backend.status(t.Context())
 		if state.Running || !errors.Is(err, cause) {
 			t.Errorf("status for %v = (%v, %v), want original failure", cause, state.Running, err)
 		}
@@ -815,7 +816,7 @@ func TestNormalizeOptionsResolvesAndRejectsConfig(t *testing.T) {
 	relative := base
 	relative.ConfigPath = "relative.toml"
 
-	resolved, err := normalizeOptions(relative)
+	resolved, err := resolveOptions(relative)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -828,7 +829,7 @@ func TestNormalizeOptionsResolvesAndRejectsConfig(t *testing.T) {
 	stdin := base
 
 	stdin.ConfigPath = "-"
-	if _, err := normalizeOptions(stdin); !errors.Is(err, errConfigStdin) {
+	if _, err := resolveOptions(stdin); !errors.Is(err, errConfigStdin) {
 		t.Fatalf("stdin config error = %v", err)
 	}
 
@@ -837,7 +838,7 @@ func TestNormalizeOptionsResolvesAndRejectsConfig(t *testing.T) {
 	conflict.ConfigPath = "/tmp/config.toml"
 
 	conflict.NoConfig = true
-	if _, err := normalizeOptions(conflict); !errors.Is(err, errConfigConflict) {
+	if _, err := resolveOptions(conflict); !errors.Is(err, errConfigConflict) {
 		t.Fatalf("conflicting config error = %v", err)
 	}
 }

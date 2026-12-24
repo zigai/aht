@@ -217,14 +217,14 @@ func (plugin pluginDirectoryInstall) collectRecovery(
 		return nil
 	}
 
-	backup := plugin.temporaryName(entry.Name(), "backup")
-	if !backup && !plugin.temporaryName(entry.Name(), "stage") {
+	isBackup := plugin.isTemporaryName(entry.Name(), "backup")
+	if !isBackup && !plugin.isTemporaryName(entry.Name(), "stage") {
 		return nil
 	}
 
 	path := filepath.Join(filepath.Dir(plugin.dir), entry.Name())
 
-	original, owned, err := plugin.recoveryCandidate(path, backup)
+	original, owned, err := plugin.recoveryCandidate(path, isBackup)
 	if err != nil || !owned {
 		return err
 	}
@@ -249,9 +249,9 @@ func (plugin pluginDirectoryInstall) collectRecovery(
 
 func (plugin pluginDirectoryInstall) recoveryCandidate(
 	path string,
-	backup bool,
+	isBackup bool,
 ) (string, bool, error) {
-	if backup {
+	if isBackup {
 		marker, err := readPluginRecoveryMarker(filepath.Join(path, pluginBackupMarker))
 		if err != nil {
 			return "", false, err
@@ -270,7 +270,7 @@ func (plugin pluginDirectoryInstall) recoveryCandidate(
 	}
 
 	owned := plugin.ownsRecoveryMarker(marker)
-	if owned && backup {
+	if owned && isBackup {
 		return path, true, nil
 	}
 
@@ -341,7 +341,7 @@ func inspectBackupContainer(path string) (string, bool, error) {
 	return original, true, nil
 }
 
-func (plugin pluginDirectoryInstall) temporaryName(name string, kind string) bool {
+func (plugin pluginDirectoryInstall) isTemporaryName(name string, kind string) bool {
 	suffix, ok := strings.CutPrefix(name, "."+filepath.Base(plugin.dir)+"."+kind+"-")
 	if !ok {
 		return false

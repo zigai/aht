@@ -177,9 +177,9 @@ func aboveMaximum(spec harnessSpec, version string) (bool, error) {
 	return slices.Compare(current[:], maximum[:]) > 0, nil
 }
 
-// regression reports a current-source failure within the supported range. A
+// isRegression reports a current-source failure within the supported range. A
 // failure above MaxVersion is the documented reason for that cap.
-func regression(spec harnessSpec, record checkedRelease) bool {
+func isRegression(spec harnessSpec, record checkedRelease) bool {
 	if record.Source != spec.sourceKey() || record.Outcome != "failure" {
 		return false
 	}
@@ -293,7 +293,7 @@ func observe(
 	return item
 }
 
-func checkedVersion(log string, id string, version string) bool {
+func logContainsVersion(log string, id string, version string) bool {
 	expected := strings.TrimPrefix(version, "v")
 
 	for line := range strings.SplitSeq(log, "\n") {

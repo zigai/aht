@@ -18,7 +18,7 @@ func sortListSessions(ss []registry.Session, opts listOptions) error {
 		return e
 	}
 
-	compare, e := listSortLess(key)
+	compare, e := listSortCompare(key)
 	if e != nil {
 		return e
 	}
@@ -35,7 +35,7 @@ func sortListSessions(ss []registry.Session, opts listOptions) error {
 	return nil
 }
 
-func listSortLess(k string) (sessionCompareFunc, error) {
+func listSortCompare(k string) (sessionCompareFunc, error) {
 	if c, ok := map[string]sessionCompareFunc{
 		"multiplexer": compareSessionMultiplexer,
 		"tmux":        compareSessionTmux,
