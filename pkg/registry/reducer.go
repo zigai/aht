@@ -7,6 +7,7 @@ import (
 	"maps"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -189,6 +190,10 @@ func (r Reducer) reduceSession(
 		return session, fmt.Errorf("%w: incarnation evidence", errObservationDropped)
 	}
 
+	if lateUnsequencedStart(session, observation, transition) {
+		return session, fmt.Errorf("%w: late start report", errObservationDropped)
+	}
+
 	resumed := transition.reset && session.Incarnation.Process.Complete()
 	if err := r.applyObservation(&session, observation, at, receivedAt, transition); err != nil {
 		return session, err
@@ -290,6 +295,34 @@ func (r Reducer) applyObservation(
 	session.UpdatedAt = maxTime(session.UpdatedAt, receivedAt)
 
 	return nil
+}
+
+// Asynchronous hook emitters can deliver a start or resume hook after a
+// turn-start hook from the same process wins the store lock.
+func lateUnsequencedStart(
+	session Session,
+	observation Observation,
+	transition incarnationTransition,
+) bool {
+	if transition.reset || transition.terminal || observation.Kind() != EvidenceReport {
+		return false
+	}
+
+	report := observation.Report()
+	previous := session.Observations.Native
+
+	return report != nil &&
+		previous != nil &&
+		report.starts() &&
+		report.Reporter.Sequence == nil &&
+		previous.Reporter.Sequence == nil &&
+		previous.Lifecycle == nil &&
+		activityEqual(report.Activity, new(ActivityIdle)) &&
+		activityEqual(previous.Activity, new(ActivityRunning)) &&
+		sameReportProcess(previous, report) &&
+		strings.TrimSpace(previous.Reporter.Integration) == strings.TrimSpace(
+			report.Reporter.Integration,
+		)
 }
 
 func applyIdentity(session *Session, observation Observation) {

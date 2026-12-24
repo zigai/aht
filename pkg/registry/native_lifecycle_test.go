@@ -1348,3 +1348,96 @@ func TestLaterResumeCommandReplacesEarlierOne(t *testing.T) {
 		t.Fatalf("ResumeCommand = %q, want %q", got, want)
 	}
 }
+
+func TestLateUnsequencedStartDoesNotOverwriteRunningTurn(t *testing.T) {
+	t.Parallel()
+
+	base := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	process := reducerProcess(200)
+	live := registry.PresenceLive
+	idle := registry.ActivityIdle
+	running := registry.ActivityRunning
+	start := registry.NativeLifecycleStart
+	resume := registry.NativeLifecycleResume
+
+	hook := func(
+		at time.Time,
+		event string,
+		lifecycle *registry.NativeLifecycle,
+		activity *registry.Activity,
+		proc *registry.ProcessIdentity,
+	) registry.Observation {
+		return registry.Observation{
+			Harness: registry.Harness("jcode"),
+			At:      at,
+			Subject: registry.ObservationIdentity{SessionID: "raced"},
+			Evidence: &registry.Report{
+				Reporter:  registry.Reporter{Integration: "jcode-hook"},
+				Event:     event,
+				Lifecycle: lifecycle,
+				Claim:     &live,
+				Activity:  activity,
+				Process:   proc,
+			},
+		}
+	}
+
+	t.Run("initial_start", func(t *testing.T) {
+		t.Parallel()
+
+		state := registry.State{Sessions: map[string]registry.Session{}}
+		state = applyObservations(
+			t,
+			state,
+			base.Add(time.Second),
+			hook(base, "turn_start", nil, &running, &process),
+			hook(base.Add(10*time.Millisecond), "session_start", &start, &idle, &process),
+		)
+
+		session := sessionWithID(t, state, "raced")
+		if session.Activity() == nil || *session.Activity() != registry.ActivityRunning ||
+			session.Observations.Native == nil ||
+			session.Observations.Native.Event != "turn_start" {
+			t.Fatalf("late session_start overwrote running turn: %#v", session)
+		}
+	})
+
+	t.Run("resumed_process", func(t *testing.T) {
+		t.Parallel()
+
+		end := registry.NativeLifecycleEnd
+		gone := registry.PresenceGone
+		resumed := reducerProcess(201)
+
+		endObs := registry.Observation{
+			Harness: registry.Harness("jcode"),
+			At:      base.Add(time.Second),
+			Subject: registry.ObservationIdentity{SessionID: "raced"},
+			Evidence: &registry.Report{
+				Reporter:  registry.Reporter{Integration: "jcode-hook"},
+				Event:     "session_end",
+				Lifecycle: &end,
+				Claim:     &gone,
+				Process:   &process,
+			},
+		}
+
+		state := registry.State{Sessions: map[string]registry.Session{}}
+		state = applyObservations(
+			t,
+			state,
+			base.Add(2*time.Second),
+			hook(base, "session_start", &start, &idle, &process),
+			endObs,
+			hook(base.Add(1500*time.Millisecond), "turn_start", nil, &running, &resumed),
+			hook(base.Add(1510*time.Millisecond), "session_start", &resume, &idle, &resumed),
+		)
+
+		session := sessionWithID(t, state, "raced")
+		if session.Activity() == nil || *session.Activity() != registry.ActivityRunning ||
+			session.Observations.Native == nil ||
+			session.Observations.Native.Event != "turn_start" {
+			t.Fatalf("late resumed session_start overwrote running turn: %#v", session)
+		}
+	})
+}
