@@ -10,6 +10,7 @@ import (
 	"github.com/zigai/aht/v2/internal/reporting"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 )
 
 var errHookHarnessRequired = errors.New("hook requires exactly one harness argument")
@@ -51,7 +52,8 @@ func (app *application) newHookCommand() *cobra.Command {
 			return app.runManagedHook(cmd.Context(), stdin, args[0], options)
 		},
 	}
-	cmd.Flags().StringVar(&options.event, "event", "", "native hook event `<name>`")
+	cmd.Flags().StringVar(&options.event, "event", "", "native hook event name")
+	naja.SetMetavar(cmd.Flags().Lookup("event"), "<name>")
 
 	return cmd
 }

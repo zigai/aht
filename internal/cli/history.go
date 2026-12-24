@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/pkg/history"
@@ -56,9 +57,11 @@ func (app *application) newHistoryRefreshCommand() *cobra.Command {
 		},
 	}
 	command.Flags().
-		StringSliceVar(&harnesses, "harness", nil, "refresh only harness `<name,...>` histories")
+		StringSliceVar(&harnesses, "harness", nil, "refresh only selected harness histories")
 	command.Flags().
-		StringArrayVar(&sourceOptions.sources, "source", nil, "refresh only this native history `<agent=path>`")
+		StringArrayVar(&sourceOptions.sources, "source", nil, "refresh only this native history")
+	naja.SetMetavar(command.Flags().Lookup("harness"), "<name,...>")
+	naja.SetMetavar(command.Flags().Lookup("source"), "<agent=path>")
 	_ = command.Flags().MarkHidden("source")
 
 	return command

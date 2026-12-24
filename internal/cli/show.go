@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/pkg/history"
@@ -52,7 +53,9 @@ func (app *application) newShowCommand() *cobra.Command {
 			"  aht show 0f3c2a --include-tools --offset 20 --limit 10 --json",
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		Args:          cobra.ExactArgs(1),
+		Args: naja.ExactArgs(
+			naja.Argument{Name: "session-id", Description: "Session ID or unique prefix"},
+		),
 		PreRunE: func(cmd *cobra.Command, args []string) error {
 			options.query.SessionID = args[0]
 
@@ -76,19 +79,19 @@ func (app *application) newShowCommand() *cobra.Command {
 		&options.harnesses,
 		"harness",
 		nil,
-		"look up the session in harness `<name,...>` (repeatable)",
+		"look up the session in harness (repeatable)",
 	)
 	flags.StringArrayVar(
 		&options.sources,
 		"source",
 		nil,
-		"read only this native history `<agent=path>` (repeatable)",
+		"read only this native history (repeatable)",
 	)
 	flags.StringVar(
 		&options.role,
 		"role",
 		"",
-		"show only messages from `<user|agent|context|tool|tool-call|tool-output|all>` [default: user and agent]",
+		"show only messages from this role [default: user and agent]",
 	)
 	flags.BoolVar(
 		&options.query.IncludeTools,
@@ -112,35 +115,49 @@ func (app *application) newShowCommand() *cobra.Command {
 		&options.query.Highlight,
 		"highlight",
 		nil,
-		"highlight `<text>` in the shown messages, case-insensitively (repeatable)",
+		"highlight matching text case-insensitively (repeatable)",
 	)
 	flags.IntVar(
 		&options.query.AroundLine,
 		"around-line",
 		0,
-		"show messages around transcript line `<line>`, as reported by aht search",
+		"show messages around a transcript line reported by aht search",
 	)
 	flags.StringVar(
 		&options.query.AroundFile,
 		"around-file",
 		"",
-		"anchor --around-line in the history `<path>` a folded subagent message came from",
+		"anchor --around-line in the history file a folded subagent message came from",
 	)
 	flags.IntVar(
 		&options.query.Context,
 		"context",
 		0,
-		"show `<count>` messages on each side of --around-line [default: 3]",
+		"number of messages on each side of --around-line [default: 3]",
 	)
-	flags.IntVar(&options.query.Head, "head", 0, "show the first `<count>` messages")
-	flags.IntVar(&options.query.Tail, "tail", 0, "show the last `<count>` messages")
-	flags.IntVar(&options.query.Offset, "offset", 0, "skip the first `<count>` messages")
+	flags.IntVar(&options.query.Head, "head", 0, "show the first N messages")
+	flags.IntVar(&options.query.Tail, "tail", 0, "show the last N messages")
+	flags.IntVar(&options.query.Offset, "offset", 0, "skip the first N messages")
 	flags.IntVar(
 		&options.query.Limit,
 		"limit",
 		0,
-		"show at most `<count>` messages (0 means unlimited)",
+		"show at most N messages (0 means unlimited)",
 	)
+	naja.SetMetavar(flags.Lookup("harness"), "<name,...>")
+	naja.SetMetavar(flags.Lookup("source"), "<agent=path>")
+	naja.SetMetavar(
+		flags.Lookup("role"),
+		"<user|agent|context|tool|tool-call|tool-output|all>",
+	)
+	naja.SetMetavar(flags.Lookup("highlight"), "<text>")
+	naja.SetMetavar(flags.Lookup("around-line"), "<line>")
+	naja.SetMetavar(flags.Lookup("around-file"), "<path>")
+	naja.SetMetavar(flags.Lookup("context"), "<count>")
+	naja.SetMetavar(flags.Lookup("head"), "<count>")
+	naja.SetMetavar(flags.Lookup("tail"), "<count>")
+	naja.SetMetavar(flags.Lookup("offset"), "<count>")
+	naja.SetMetavar(flags.Lookup("limit"), "<count>")
 
 	for _, name := range []string{
 		"role",

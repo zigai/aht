@@ -20,6 +20,17 @@ func (app *application) confirmAction(
 	prompt string,
 	correctiveFlag string,
 ) (bool, error) {
+	if app.outputJSON {
+		return false, exitCode(
+			fmt.Errorf(
+				"%w in --json mode; use %s to confirm non-interactively",
+				errTerminalRequired,
+				correctiveFlag,
+			),
+			exitCodeUsage,
+		)
+	}
+
 	if in == nil {
 		in = app.stdin
 	}

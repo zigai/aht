@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/config"
 	"github.com/zigai/aht/v2/pkg/manage"
@@ -66,15 +67,18 @@ func (app *application) newTrackerEnableCommand() *cobra.Command {
 		},
 	}
 	flags := command.Flags()
-	flags.StringVar(&options.binary, "binary", "", "AHT binary `<path>` run by the tracker")
+	flags.StringVar(&options.binary, "binary", "", "AHT binary run by the tracker")
 	flags.DurationVar(
 		&options.interval,
 		"interval",
 		options.interval,
-		"reconciliation `<duration>`, slower while session state is unchanged",
+		"reconciliation interval, slower while session state is unchanged",
 	)
-	flags.DurationVar(&options.grace, "grace-period", options.grace, "absence grace `<duration>`")
+	flags.DurationVar(&options.grace, "grace-period", options.grace, "absence grace period")
 	flags.BoolVarP(&dryRun, "dry-run", "n", false, "show changes without writing")
+	naja.SetMetavar(flags.Lookup("binary"), "<path>")
+	naja.SetMetavar(flags.Lookup("interval"), "<duration>")
+	naja.SetMetavar(flags.Lookup("grace-period"), "<duration>")
 
 	return command
 }
@@ -127,19 +131,22 @@ func (app *application) newTrackerStatusCommand() *cobra.Command {
 		},
 	}
 	flags := command.Flags()
-	flags.StringVar(&options.binary, "binary", "", "expected AHT binary `<path>`")
+	flags.StringVar(&options.binary, "binary", "", "expected AHT binary path")
 	flags.DurationVar(
 		&options.interval,
 		"interval",
 		options.interval,
-		"expected reconciliation `<duration>`",
+		"expected reconciliation interval",
 	)
 	flags.DurationVar(
 		&options.grace,
 		"grace-period",
 		options.grace,
-		"expected absence grace `<duration>`",
+		"expected absence grace period",
 	)
+	naja.SetMetavar(flags.Lookup("binary"), "<path>")
+	naja.SetMetavar(flags.Lookup("interval"), "<duration>")
+	naja.SetMetavar(flags.Lookup("grace-period"), "<duration>")
 
 	return command
 }

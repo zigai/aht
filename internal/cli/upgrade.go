@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/pkg/manage"
 )
@@ -70,7 +71,8 @@ func (app *application) newUpgradeCommand() *cobra.Command {
 		},
 	}
 	command.Flags().
-		StringVar(&binary, "binary", "", "new AHT binary `<path>` used by integrations and tracker")
+		StringVar(&binary, "binary", "", "new AHT binary used by integrations and tracker")
+	naja.SetMetavar(command.Flags().Lookup("binary"), "<path>")
 	command.Flags().
 		BoolVarP(&dryRun, "dry-run", "n", false, "preview upgrades without writing or restarting")
 

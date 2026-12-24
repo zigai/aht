@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/pkg/manage"
 )
@@ -46,7 +47,8 @@ func (app *application) newIntegrationsUpgradeCommand() *cobra.Command {
 		},
 	}
 	command.Flags().
-		StringVar(&binary, "binary", "", "AHT binary `<path>` used by installed integrations")
+		StringVar(&binary, "binary", "", "AHT binary used by installed integrations")
+	naja.SetMetavar(command.Flags().Lookup("binary"), "<path>")
 	command.Flags().
 		BoolVarP(&dryRun, "dry-run", "n", false, "preview integration upgrades without writing")
 

@@ -131,6 +131,35 @@ func applySearchDefaults(flags *pflag.FlagSet) {
 	naja.SetDefaultText(flags.Lookup("sort"), "updated")
 }
 
+func applySearchMetavars(flags *pflag.FlagSet) {
+	naja.SetMetavar(flags.Lookup("harness"), "<name,...>")
+	naja.SetMetavar(flags.Lookup("exclude-harness"), "<name,...>")
+	naja.SetMetavar(flags.Lookup("exclude-id"), "<id,...>")
+	naja.SetMetavar(flags.Lookup("file"), "<pattern>")
+	naja.SetMetavar(flags.Lookup("tool"), "<name,...>")
+	naja.SetMetavar(flags.Lookup("dir"), "<path>")
+	naja.SetMetavar(flags.Lookup("exclude-dir"), "<path>")
+	naja.SetMetavar(flags.Lookup("since"), "<when>")
+	naja.SetMetavar(flags.Lookup("until"), "<when>")
+	naja.SetMetavar(flags.Lookup("presence"), "<live|gone>")
+	naja.SetMetavar(flags.Lookup("branch"), "<name>")
+	naja.SetMetavar(flags.Lookup("model"), "<text>")
+	naja.SetMetavar(flags.Lookup("min-messages"), "<count>")
+	naja.SetMetavar(flags.Lookup("not"), "<text>")
+	naja.SetMetavar(flags.Lookup("any-of"), "<text,...>")
+	naja.SetMetavar(
+		flags.Lookup("role"),
+		"<user|agent|context|tool|tool-call|tool-output|all>",
+	)
+	naja.SetMetavar(flags.Lookup("excerpts"), "<count>")
+	naja.SetMetavar(flags.Lookup("excerpt-chars"), "<count>")
+	naja.SetMetavar(flags.Lookup("sort"), "<updated|created|matches|messages|relevance>")
+	naja.SetMetavar(flags.Lookup("limit"), "<count>")
+	naja.SetMetavar(flags.Lookup("group-by"), "<project|harness|day>")
+	naja.SetMetavar(flags.Lookup("format"), "<id|path|resume>")
+	naja.SetMetavar(flags.Lookup("source"), "<agent=path>")
+}
+
 func (app *application) newSearchCommand() *cobra.Command {
 	var (
 		options searchOptions
@@ -190,19 +219,19 @@ func (app *application) newSearchCommand() *cobra.Command {
 		&options.harnesses,
 		"harness",
 		nil,
-		"filter by harness `<name,...>` (repeatable)",
+		"filter by harness (repeatable)",
 	)
 	flags.StringSliceVar(
 		&options.excludeHarnesses,
 		"exclude-harness",
 		nil,
-		"skip harness `<name,...>` (repeatable)",
+		"skip harness (repeatable)",
 	)
 	flags.StringSliceVar(
 		&options.query.ExcludeSessionIDs,
 		"exclude-id",
 		nil,
-		"skip conversations with session ID `<id,...>` (repeatable)",
+		"skip conversations with session ID (repeatable)",
 	)
 	flags.BoolVar(
 		&options.query.ExcludeSubagents,
@@ -220,67 +249,67 @@ func (app *application) newSearchCommand() *cobra.Command {
 		&options.query.Files,
 		"file",
 		nil,
-		"keep conversations whose tool calls name a path containing `<pattern>` (repeatable)",
+		"keep conversations whose tool calls reference a matching path (repeatable)",
 	)
 	flags.StringSliceVar(
 		&options.query.Tools,
 		"tool",
 		nil,
-		"keep conversations that called tool `<name,...>` (repeatable)",
+		"keep conversations that called a matching tool (repeatable)",
 	)
 	flags.StringArrayVar(
 		&options.query.Dirs,
 		"dir",
 		nil,
-		"match recorded working directories or workspace roots under `<path>` (repeatable)",
+		"match recorded working directories or workspace roots under path (repeatable)",
 	)
 	flags.StringArrayVar(
 		&options.query.ExcludeDirs,
 		"exclude-dir",
 		nil,
-		"skip conversations under `<path>` (repeatable)",
+		"skip conversations under path (repeatable)",
 	)
 	flags.StringVar(
 		&options.since,
 		"since",
 		"",
-		"keep conversations active since `<when>`: a duration such as 12h or 7d, a date, or RFC3339",
+		"keep conversations active since a duration (12h, 7d), date, or RFC3339",
 	)
 	flags.StringVar(
 		&options.until,
 		"until",
 		"",
-		"keep conversations started before `<when>`: a duration, a date, or RFC3339",
+		"keep conversations started before a duration, date, or RFC3339",
 	)
 	flags.StringVar(
 		&options.presence,
 		"presence",
 		"",
-		"keep conversations whose tracked session is `<live|gone>`",
+		"keep conversations with matching tracked session presence",
 	)
 	flags.StringVar(
 		&options.query.GitBranch,
 		"branch",
 		"",
-		"keep conversations recorded on git branch `<name>`",
+		"keep conversations recorded on git branch",
 	)
 	flags.StringVar(
 		&options.query.Model,
 		"model",
 		"",
-		"keep conversations whose model contains `<text>`",
+		"keep conversations whose model contains text",
 	)
 	flags.IntVar(
 		&options.minMessages,
 		"min-messages",
 		1,
-		"keep conversations with at least `<count>` user and assistant messages",
+		"minimum user and assistant messages per conversation",
 	)
 	flags.StringArrayVar(
 		&options.query.Exclude,
 		"not",
 		nil,
-		"exclude conversations containing `<text>` (repeatable)",
+		"exclude conversations containing text (repeatable)",
 	)
 	flags.BoolVar(
 		&options.query.Any,
@@ -293,7 +322,7 @@ func (app *application) newSearchCommand() *cobra.Command {
 		"any-of",
 		nil,
 		"match conversations containing at least one comma-separated term in this group "+
-			"`<text,...>` (repeatable; all groups must match)",
+			"(repeatable; all groups must match)",
 	)
 	flags.BoolVar(
 		&options.query.SameMessage,
@@ -330,33 +359,32 @@ func (app *application) newSearchCommand() *cobra.Command {
 		&options.role,
 		"role",
 		"",
-		"search only messages from this role "+
-			"`<user|agent|context|tool|tool-call|tool-output|all>`",
+		"search only messages from this role",
 	)
 	flags.IntVar(
 		&options.query.Excerpts,
 		"excerpts",
 		0,
-		"show at most `<count>` excerpts per conversation",
+		"maximum excerpts shown per conversation",
 	)
 	flags.IntVar(
 		&options.query.ExcerptRunes,
 		"excerpt-chars",
 		0,
-		"show excerpts of about `<count>` characters",
+		"approximate excerpt length in characters",
 	)
 	flags.StringVar(
 		&options.sort,
 		"sort",
 		"",
-		"order by `<updated|created|matches|messages|relevance>`",
+		"order conversations by field",
 	)
 	applySearchDefaults(flags)
 	flags.IntVar(
 		&options.query.Limit,
 		"limit",
 		0,
-		"return at most `<count>` conversations in sort order (0 means unlimited)",
+		"maximum conversations returned in sort order (0 means unlimited)",
 	)
 	flags.BoolVar(
 		&options.stream,
@@ -380,9 +408,9 @@ func (app *application) newSearchCommand() *cobra.Command {
 		&options.groupBy,
 		"group-by",
 		"",
-		"count conversations by `<project|harness|day>`",
+		"count conversations by group",
 	)
-	flags.StringVar(&options.format, "format", "", "print one `<id|path|resume>` per conversation")
+	flags.StringVar(&options.format, "format", "", "print one value per conversation")
 	flags.BoolVarP(
 		&options.verbose,
 		"verbose",
@@ -394,8 +422,9 @@ func (app *application) newSearchCommand() *cobra.Command {
 		&options.sources,
 		"source",
 		nil,
-		"search only this native history `<agent=path>` (repeatable)",
+		"search only this native history (repeatable)",
 	)
+	applySearchMetavars(flags)
 
 	for _, name := range []string{
 		"since",

@@ -8,14 +8,10 @@ import (
 
 	"github.com/pelletier/go-toml/v2"
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 	"github.com/zigai/strata"
 
 	"github.com/zigai/aht/v2/internal/config"
-)
-
-const (
-	configSetArgsCount = 2
-	configGetArgsCount = 1
 )
 
 var (
@@ -209,7 +205,7 @@ func (app *application) newConfigGetCommand() *cobra.Command {
 		Short:         "Get a configuration setting by key",
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		Args:          cobra.ExactArgs(configGetArgsCount),
+		Args:          naja.ExactArgs(naja.Argument{Name: "key", Description: "Configuration key"}),
 		PreRunE: func(_ *cobra.Command, _ []string) error {
 			_, err := app.loadConfig()
 			return err
@@ -287,7 +283,10 @@ func (app *application) newConfigSetCommand() *cobra.Command {
 		Short:         "Set a configuration key in the active config file",
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		Args:          cobra.ExactArgs(configSetArgsCount),
+		Args: naja.ExactArgs(
+			naja.Argument{Name: "key", Description: "Configuration key"},
+			naja.Argument{Name: "value", Description: "New value"},
+		),
 		PreRunE: func(_ *cobra.Command, _ []string) error {
 			if app.noConfig {
 				return exitCode(errNoConfigDisallowsSet, exitCodeUsage)

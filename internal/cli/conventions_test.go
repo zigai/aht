@@ -446,3 +446,64 @@ func TestReportValidationErrorsExitUsage(t *testing.T) {
 		})
 	}
 }
+
+func TestJSONUsageErrorUsesInvalidArgumentCode(t *testing.T) {
+	t.Parallel()
+
+	for _, args := range [][]string{
+		{"list", "--json", "--presence", "invalid"},
+		{"manage", "state", "clean", "--json", "--all", "--older-than", "1h"},
+		{"manage", "state", "reset", "--json"},
+		{"logs", "--json", "--lines", "-1"},
+		{"report", "--json"},
+		{"report", "codex", "--json", "--presence", "invalid"},
+	} {
+		t.Run(strings.Join(args, "_"), func(t *testing.T) {
+			t.Parallel()
+
+			var stdout, stderr bytes.Buffer
+
+			code := executeCLI(t.Context(), args, strings.NewReader(""), &stdout, &stderr)
+			if code != exitCodeUsage {
+				t.Fatalf(
+					"%v exit code = %d, want %d; stderr=%s",
+					args,
+					code,
+					exitCodeUsage,
+					stderr.String(),
+				)
+			}
+
+			if stdout.Len() != 0 {
+				t.Fatalf("%v wrote stdout %q", args, stdout.String())
+			}
+
+			var envelope struct {
+				Error struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal(stderr.Bytes(), &envelope); err != nil {
+				t.Fatalf("%v stderr is not JSON: %v; stderr=%q", args, err, stderr.String())
+			}
+
+			if envelope.Error.Code != "invalid_argument" {
+				t.Fatalf("%v error.code = %q, want invalid_argument", args, envelope.Error.Code)
+			}
+		})
+	}
+}
+
+func TestConfirmActionRefusesJSONMode(t *testing.T) {
+	t.Parallel()
+
+	var stderr bytes.Buffer
+
+	app := &application{outputJSON: true, stderr: &stderr}
+
+	confirmed, err := app.confirmAction(t.Context(), os.Stdin, "Proceed? [y/N]: ", "--yes")
+	if confirmed || err == nil || !strings.Contains(err.Error(), "--yes") {
+		t.Fatalf("confirmAction in JSON mode = (%t, %v), want false and --yes hint", confirmed, err)
+	}
+}

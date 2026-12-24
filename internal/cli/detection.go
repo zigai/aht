@@ -8,6 +8,7 @@ import (
 
 	"github.com/jedib0t/go-pretty/v6/text"
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/agentstate"
 	"github.com/zigai/aht/v2/internal/harness/adapters"
@@ -109,13 +110,17 @@ func (app *application) newDetectionTestCommand() *cobra.Command {
 	}
 
 	command.Flags().
-		StringVar(&options.screenPath, "screen", "", "saved terminal screen fixture `<path>` or - for stdin")
+		StringVar(&options.screenPath, "screen", "", "saved terminal screen fixture path, or - for stdin")
 	command.Flags().
-		StringVar(&options.manifestPath, "manifest", "", "explicit detection manifest `<path>`")
+		StringVar(&options.manifestPath, "manifest", "", "explicit detection manifest path")
 	command.Flags().
-		StringVar(&options.configDir, "config-dir", "", "detection manifest override `<dir>`")
-	command.Flags().StringVar(&options.title, "title", "", "terminal window or pane `<text>`")
+		StringVar(&options.configDir, "config-dir", "", "detection manifest override directory")
+	command.Flags().StringVar(&options.title, "title", "", "terminal window or pane title")
 	command.Flags().BoolVar(&options.showScreen, "show-screen", false, "echo screen text in output")
+	naja.SetMetavar(command.Flags().Lookup("screen"), "<path>")
+	naja.SetMetavar(command.Flags().Lookup("manifest"), "<path>")
+	naja.SetMetavar(command.Flags().Lookup("config-dir"), "<dir>")
+	naja.SetMetavar(command.Flags().Lookup("title"), "<text>")
 
 	return command
 }

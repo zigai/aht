@@ -37,6 +37,7 @@ const (
 	exitCodeGeneral       = 1
 	exitCodeUsage         = 2
 	exitCodeInterrupted   = 130
+	exitCodeTerminated    = 143
 	integrationsCommand   = "integrations"
 	trackerCommand        = "tracker"
 	stateCommandName      = "state"
@@ -54,6 +55,7 @@ var (
 	errUnknownCommand       = errors.New("unknown command")
 	errUnknownHelpShorthand = errors.New("unknown shorthand flag: 'h' in -h")
 	errSilentUsageError     = errors.New("")
+	errTerminated           = errors.New("terminated")
 )
 
 type application struct {
@@ -77,6 +79,8 @@ type application struct {
 	outputJSON bool
 	//exhaustruct:optional
 	jsonErrors bool
+	//exhaustruct:optional
+	allowCleanSignalStop bool
 	//exhaustruct:optional
 	journalRunner logview.Runner
 	//exhaustruct:optional
@@ -105,14 +109,55 @@ func (e *exitCodeError) ExitCode() int {
 }
 
 func Execute() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := executeCLI(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
 
-	stop()
+	done := make(chan struct{})
+
+	go func() {
+		select {
+		case sig := <-sigCh:
+			if sig == syscall.SIGTERM {
+				cancel(errTerminated)
+			} else {
+				cancel(context.Canceled)
+			}
+		case <-done:
+		}
+	}()
+
+	args := os.Args[1:]
+	app := &application{
+		stdin:      os.Stdin,
+		stdout:     os.Stdout,
+		stderr:     os.Stderr,
+		jsonErrors: hasJSONFlag(args),
+	}
+	code := app.execute(ctx, args)
+
+	signal.Stop(sigCh)
+	close(done)
+
+	if code == 0 && ctx.Err() != nil && !app.allowCleanSignalStop {
+		code = signalExitCode(context.Cause(ctx))
+	} else if code == exitCodeInterrupted && errors.Is(context.Cause(ctx), errTerminated) {
+		code = exitCodeTerminated
+	}
+
+	cancel(nil)
 
 	if code != 0 {
 		os.Exit(code)
 	}
+}
+
+func signalExitCode(cause error) int {
+	if errors.Is(cause, errTerminated) {
+		return exitCodeTerminated
+	}
+
+	return exitCodeInterrupted
 }
 
 func exitCode(err error, code int) error {
@@ -165,8 +210,10 @@ func (app *application) newRootCommand() *cobra.Command {
 		root.SetIn(app.stdin)
 	}
 
-	root.PersistentFlags().StringVar(&app.storePath, "store", "", "registry state `<path>`")
-	root.PersistentFlags().StringVar(&app.configPath, "config", "", "config file `<path>`")
+	root.PersistentFlags().StringVar(&app.storePath, "store", "", "registry state file path")
+	root.PersistentFlags().StringVar(&app.configPath, "config", "", "config file path")
+	naja.SetMetavar(root.PersistentFlags().Lookup("store"), "<path>")
+	naja.SetMetavar(root.PersistentFlags().Lookup("config"), "<path>")
 	root.PersistentFlags().
 		BoolVar(&app.noConfig, "no-config", false, "bypass all configuration files")
 	root.PersistentFlags().
@@ -245,16 +292,21 @@ func executeCLI(
 		stderr:     stderr,
 		jsonErrors: hasJSONFlag(args),
 	}
+
+	return app.execute(ctx, args)
+}
+
+func (app *application) execute(ctx context.Context, args []string) int {
 	//nolint:contextcheck // Command tree is built before ExecuteContext receives the context.
 	root := app.newRootCommand()
 	root.SetArgs(args)
 
-	if stdin != nil {
-		root.SetIn(stdin)
+	if app.stdin != nil {
+		root.SetIn(app.stdin)
 	}
 
-	root.SetOut(stdout)
-	root.SetErr(stderr)
+	root.SetOut(app.stdout)
+	root.SetErr(app.stderr)
 
 	cmd, err := root.ExecuteContextC(ctx)
 	if err != nil {
@@ -347,13 +399,22 @@ func (app *application) printError(err error) {
 
 	if app.outputJSON || app.jsonErrors {
 		code := naja.CodeInternalError
-		if _, ok := errors.AsType[*naja.UsageError](err); ok || isUsageErrorMessage(err) {
+
+		var exitCoder interface{ ExitCode() int }
+		if _, ok := errors.AsType[*naja.UsageError](err); ok || isUsageErrorMessage(err) ||
+			(errors.As(err, &exitCoder) && exitCoder.ExitCode() == exitCodeUsage) {
 			code = naja.CodeInvalidArgument
 		}
 
 		payload := map[string]any{"error": map[string]string{"code": code, "message": err.Error()}}
-		if encoded, marshalErr := json.Marshal(payload); marshalErr == nil {
-			_, _ = fmt.Fprintln(app.stderr, string(encoded))
+
+		var buf strings.Builder
+
+		encoder := json.NewEncoder(&buf)
+		encoder.SetEscapeHTML(false)
+
+		if marshalErr := encoder.Encode(payload); marshalErr == nil {
+			_, _ = fmt.Fprint(app.stderr, buf.String())
 
 			return
 		}

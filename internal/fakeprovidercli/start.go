@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 	gotmux "github.com/zigai/gotmux/tmux"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/harness"
 	"github.com/zigai/aht/v2/internal/harness/adapters"
@@ -66,7 +67,9 @@ func (app *application) newStartCommand() *cobra.Command {
 			"By default the AHT integration and tracker from the aht executable on PATH observe the session. " +
 			"Attach with the printed command. The command stays in the foreground until Ctrl-C or the harness exits. " +
 			"The root stays on disk.",
-		Args:          cobra.ExactArgs(1),
+		Args: naja.ExactArgs(
+			naja.Argument{Name: "harness", Description: "Coding-agent harness name"},
+		),
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -94,14 +97,14 @@ func (app *application) newStartCommand() *cobra.Command {
 		"root",
 		"r",
 		"",
-		"launch root `<dir>` [default: new directory under the user cache directory]",
+		"launch root directory [default: new directory under the user cache directory]",
 	)
-	flags.StringVarP(&options.prompt, "prompt", "p", "", "initial prompt `<text>`")
+	flags.StringVarP(&options.prompt, "prompt", "p", "", "initial prompt text")
 	flags.StringVar(
 		&options.aht,
 		"aht",
 		"",
-		"aht executable `<path>` for the integration and tracker [default: aht on PATH]",
+		"AHT executable path for the integration and tracker [default: aht on PATH]",
 	)
 	flags.BoolVar(
 		&options.noIntegration,
@@ -109,6 +112,9 @@ func (app *application) newStartCommand() *cobra.Command {
 		false,
 		"skip the AHT integration and tracker",
 	)
+	naja.SetMetavar(flags.Lookup("root"), "<dir>")
+	naja.SetMetavar(flags.Lookup("prompt"), "<text>")
+	naja.SetMetavar(flags.Lookup("aht"), "<path>")
 
 	return command
 }

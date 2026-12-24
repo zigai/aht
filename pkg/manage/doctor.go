@@ -194,9 +194,12 @@ func checkHistoryRefresh(ctx context.Context) DoctorCheck {
 	var historyCatalog history.Catalog
 
 	status, err := historyCatalog.RefreshStatus(ctx)
-	if err != nil {
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+		check.Status, check.Message = DoctorStatusWarn, "History index has not been refreshed yet"
+	case err != nil:
 		check.Status, check.Message = DoctorStatusWarn, sentence(err.Error())
-	} else {
+	default:
 		coverage := "complete"
 
 		if status.Incomplete {

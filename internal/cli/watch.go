@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/pkg/registry"
 
@@ -527,7 +528,8 @@ func (app *application) newWatchCommand() *cobra.Command {
 	flags := command.Flags()
 	configureSessionFilterFlags(flags, &options)
 	flags.BoolVar(&noSnapshot, "no-snapshot", false, "start with future changes only")
-	flags.StringVar(&watchFormat, "format", "", "output format: `<table|plain>`")
+	flags.StringVar(&watchFormat, "format", "", "output format")
+	naja.SetMetavar(flags.Lookup("format"), "<table|plain>")
 
 	return command
 }

@@ -11,7 +11,7 @@ import (
 
 func (app *application) newStartCommand() *cobra.Command {
 	return &cobra.Command{
-		Use:   "start <harness> [prompt]",
+		Use:   "start <harness>",
 		Short: "Start a harness session against fakeprovider (unsupported on Windows)",
 		RunE: func(_ *cobra.Command, _ []string) error {
 			return fmt.Errorf(

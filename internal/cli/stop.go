@@ -26,7 +26,7 @@ var (
 	errTerminalRequired    = errors.New("confirmation requires a terminal")
 	errStopSelection       = errors.New("provide one or more sessions, or --all")
 	errStopAllConfirmation = errors.New(
-		"stopping all sessions was not confirmed (pass -y to confirm)",
+		"stopping all sessions was not confirmed (pass --yes to confirm)",
 	)
 )
 

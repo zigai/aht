@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/pkg/client"
 	"github.com/zigai/aht/v2/pkg/registry"
@@ -29,7 +30,9 @@ func (app *application) newWaitCommand() *cobra.Command {
 		Short:         "Wait for a session condition",
 		SilenceErrors: true,
 		SilenceUsage:  true,
-		Args:          cobra.ExactArgs(1),
+		Args: naja.ExactArgs(
+			naja.Argument{Name: "session", Description: "Session ID or selector"},
+		),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			flags.hasActivity = cmd.Flags().Changed("activity")
 			flags.hasPresence = cmd.Flags().Changed("presence")
@@ -43,21 +46,25 @@ func (app *application) newWaitCommand() *cobra.Command {
 		&flags.activity,
 		"activity",
 		"",
-		"wait for activity `<val>`: running, waiting, idle, failed, interrupted, unknown",
+		"wait for activity: running, waiting, idle, failed, interrupted, unknown",
 	)
 	cmdFlags.StringVar(
 		&flags.presence,
 		"presence",
 		"",
-		"wait for presence `<val>`: live, gone (also met when the tracker removes the session), unknown",
+		"wait for presence: live, gone (also met when the tracker removes the session), unknown",
 	)
-	cmdFlags.DurationVar(&flags.timeout, "timeout", 0, "maximum time to wait `<duration>`")
+	cmdFlags.DurationVar(&flags.timeout, "timeout", 0, "maximum time to wait")
 	cmdFlags.DurationVar(
 		&flags.stableFor,
 		"stable-for",
 		0,
-		"duration condition must hold continuously `<duration>`",
+		"duration condition must hold continuously",
 	)
+	naja.SetMetavar(cmdFlags.Lookup("activity"), "<val>")
+	naja.SetMetavar(cmdFlags.Lookup("presence"), "<val>")
+	naja.SetMetavar(cmdFlags.Lookup("timeout"), "<duration>")
+	naja.SetMetavar(cmdFlags.Lookup("stable-for"), "<duration>")
 
 	return command
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/brokerserver"
 	"github.com/zigai/aht/v2/internal/config"
@@ -120,6 +121,7 @@ func (app *application) newTrackerRunCommand() *cobra.Command {
 				Store:      store,
 				SocketPath: broker.SocketPath(store.Path()),
 			})
+			app.allowCleanSignalStop = true
 
 			return app.runRealtimeObserver(cmd.Context(), o, watcher, store, server)
 		},
@@ -130,9 +132,11 @@ func (app *application) newTrackerRunCommand() *cobra.Command {
 		&o.interval,
 		"interval",
 		o.interval,
-		"reconciliation `<duration>`, slower while session state is unchanged",
+		"reconciliation interval, slower while session state is unchanged",
 	)
-	flags.DurationVar(&o.grace, "grace-period", o.grace, "absence grace `<duration>`")
+	flags.DurationVar(&o.grace, "grace-period", o.grace, "absence grace period")
+	naja.SetMetavar(flags.Lookup("interval"), "<duration>")
+	naja.SetMetavar(flags.Lookup("grace-period"), "<duration>")
 	flags.BoolVarP(&o.quiet, "quiet", "q", false, "suppress human cycle output and diagnostics")
 	flags.BoolVar(
 		&screenInspection,

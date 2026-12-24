@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/pkg/client"
 	"github.com/zigai/aht/v2/pkg/manage"
@@ -129,12 +130,16 @@ func (app *application) newInfoCommand() *cobra.Command {
 	}
 	command.Flags().
 		BoolVar(&options.explain, "explain", false, "explain how the activity state was selected")
-	command.Flags().StringVar(&options.paneID, "pane", "", "multiplexer pane `<id>`")
-	command.Flags().StringVar(&options.serverID, "server", "", "multiplexer server `<id>`")
+	command.Flags().StringVar(&options.paneID, "pane", "", "multiplexer pane ID")
+	command.Flags().StringVar(&options.serverID, "server", "", "multiplexer server ID")
 	command.Flags().
-		StringVar(&options.multiplexerKind, "multiplexer", "", "multiplexer `<kind>`: tmux, zellij, herdr, tern")
+		StringVar(&options.multiplexerKind, "multiplexer", "", "multiplexer kind: tmux, zellij, herdr, tern")
 	command.Flags().
-		StringVar(&options.configDir, "config-dir", "", "detection manifest override `<dir>`")
+		StringVar(&options.configDir, "config-dir", "", "detection manifest override directory")
+	naja.SetMetavar(command.Flags().Lookup("pane"), "<id>")
+	naja.SetMetavar(command.Flags().Lookup("server"), "<id>")
+	naja.SetMetavar(command.Flags().Lookup("multiplexer"), "<kind>")
+	naja.SetMetavar(command.Flags().Lookup("config-dir"), "<dir>")
 	command.Flags().
 		BoolVar(&screenInspection, "screen-inspection", true, "enable terminal multiplexer screen inspection")
 

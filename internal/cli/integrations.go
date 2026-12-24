@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/pkg/manage"
 	"github.com/zigai/aht/v2/pkg/registry"
@@ -109,14 +110,16 @@ func (app *application) newIntegrationsInstallCommand() *cobra.Command {
 		&options.binary,
 		"binary",
 		"",
-		"AHT binary `<path>` used by installed integrations",
+		"AHT binary used by installed integrations",
 	)
 	flags.StringVar(
 		&options.targetBinary,
 		"target-binary",
 		"",
-		"real agent binary `<path>` for shim installs",
+		"real agent binary for shim installs",
 	)
+	naja.SetMetavar(flags.Lookup("binary"), "<path>")
+	naja.SetMetavar(flags.Lookup("target-binary"), "<path>")
 	flags.BoolVarP(&options.dryRun, "dry-run", "n", false, "show changes without writing")
 	flags.BoolVarP(&options.force, "force", "f", false, "replace a foreign integration file")
 	flags.BoolVar(&options.shim, "shim", false, "install the documented process-lifetime fallback")
@@ -197,7 +200,8 @@ func (app *application) newIntegrationsStatusCommand() *cobra.Command {
 			return app.runIntegrationsStatus(cmd.Context(), args, app.manager(binary))
 		},
 	}
-	command.Flags().StringVar(&binary, "binary", "", "expected AHT binary `<path>`")
+	command.Flags().StringVar(&binary, "binary", "", "expected AHT binary path")
+	naja.SetMetavar(command.Flags().Lookup("binary"), "<path>")
 
 	return command
 }

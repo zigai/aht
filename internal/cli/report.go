@@ -10,6 +10,7 @@ import (
 	"github.com/zigai/aht/v2/internal/reporting"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/pkg/registry"
 )
@@ -75,72 +76,96 @@ func (app *application) newReportCommand() *cobra.Command {
 		&options.Presence,
 		"presence",
 		options.Presence,
-		"presence: `<val>` (live, gone, unknown)",
+		"presence: live, gone, unknown",
 	)
 	f.StringVar(
 		&options.Activity,
 		"activity",
 		options.Activity,
-		"reported activity hint: `<val>` (running, waiting, idle, failed, interrupted, unknown)",
+		"reported activity hint: running, waiting, idle, failed, interrupted, unknown",
 	)
 	f.StringVar(
 		&options.Lifecycle,
 		"lifecycle",
 		options.Lifecycle,
-		"native lifecycle: `<val>` (start, resume, end)",
+		"native lifecycle: start, resume, end",
 	)
 	_ = f.MarkHidden("lifecycle")
-	f.StringVar(&options.SessionID, "session-id", options.SessionID, "harness session `<id>`")
+	f.StringVar(&options.SessionID, "session-id", options.SessionID, "harness session ID")
 	f.StringVar(
 		&options.SessionPath,
 		"session-path",
 		options.SessionPath,
-		"harness session file `<path>`",
+		"harness session file path",
 	)
-	f.StringVar(&options.CWD, "cwd", options.CWD, "agent current working `<dir>`")
-	f.StringVar(&options.ProjectRoot, "project-root", options.ProjectRoot, "project `<root>`")
-	f.IntVar(&options.PID, "pid", options.PID, "agent process `<id>`")
-	f.IntVar(&options.PPID, "ppid", options.PPID, "agent parent process `<id>`")
+	f.StringVar(&options.CWD, "cwd", options.CWD, "agent current working directory")
+	f.StringVar(&options.ProjectRoot, "project-root", options.ProjectRoot, "project root directory")
+	f.IntVar(&options.PID, "pid", options.PID, "agent process ID")
+	f.IntVar(&options.PPID, "ppid", options.PPID, "agent parent process ID")
 	f.IntVar(
 		&options.ProcessGroupID,
 		"process-group-id",
 		options.ProcessGroupID,
-		"agent process group `<id>`",
+		"agent process group ID",
 	)
 	f.StringVar(
 		&options.StartIdentity,
 		"start-identity",
 		options.StartIdentity,
-		"process start `<identity>`",
+		"process start identity",
 	)
 	f.StringVar(
 		&options.Executable,
 		"executable",
 		options.Executable,
-		"resolved executable `<path>`",
+		"resolved executable path",
 	)
-	f.StringVar(&options.TTY, "tty", options.TTY, "agent `<tty>`")
-	f.StringVar(&options.Event, "event", options.Event, "native harness event `<name>`")
-	f.StringVar(&options.ObservedAt, "observed-at", options.ObservedAt, "RFC3339 `<timestamp>`")
+	f.StringVar(&options.TTY, "tty", options.TTY, "agent terminal device")
+	f.StringVar(&options.Event, "event", options.Event, "native harness event name")
+	f.StringVar(
+		&options.ObservedAt,
+		"observed-at",
+		options.ObservedAt,
+		"observation RFC3339 timestamp",
+	)
 	f.StringVar(
 		&options.Sequence,
 		"sequence",
 		options.Sequence,
-		"strictly increasing integration report `<seq>`",
+		"strictly increasing integration report sequence",
 	)
-	f.StringArrayVar(&options.Attributes, "attribute", nil, "extra `<key=value>` attribute")
+	f.StringArrayVar(&options.Attributes, "attribute", nil, "extra key=value attribute")
 	f.StringArrayVar(
 		&options.ResumeCommand,
 		"resume-command",
 		nil,
-		"resume command argv `<item>`, repeatable",
+		"resume command argv item (repeatable)",
 	)
 	f.StringVar(
 		&options.Evidence,
 		"evidence",
 		options.Evidence,
-		"evidence `<kind>` (managed shims)",
+		"evidence kind (managed shims)",
 	)
+	naja.SetMetavar(f.Lookup("presence"), "<val>")
+	naja.SetMetavar(f.Lookup("activity"), "<val>")
+	naja.SetMetavar(f.Lookup("lifecycle"), "<val>")
+	naja.SetMetavar(f.Lookup("session-id"), "<id>")
+	naja.SetMetavar(f.Lookup("session-path"), "<path>")
+	naja.SetMetavar(f.Lookup("cwd"), "<dir>")
+	naja.SetMetavar(f.Lookup("project-root"), "<root>")
+	naja.SetMetavar(f.Lookup("pid"), "<id>")
+	naja.SetMetavar(f.Lookup("ppid"), "<id>")
+	naja.SetMetavar(f.Lookup("process-group-id"), "<id>")
+	naja.SetMetavar(f.Lookup("start-identity"), "<val>")
+	naja.SetMetavar(f.Lookup("executable"), "<path>")
+	naja.SetMetavar(f.Lookup("tty"), "<device>")
+	naja.SetMetavar(f.Lookup("event"), "<name>")
+	naja.SetMetavar(f.Lookup("observed-at"), "<timestamp>")
+	naja.SetMetavar(f.Lookup("sequence"), "<seq>")
+	naja.SetMetavar(f.Lookup("attribute"), "<key=value>")
+	naja.SetMetavar(f.Lookup("resume-command"), "<item>")
+	naja.SetMetavar(f.Lookup("evidence"), "<kind>")
 	f.BoolVar(
 		&options.RawStdin,
 		"raw-stdin",

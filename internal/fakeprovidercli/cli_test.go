@@ -32,11 +32,11 @@ func TestStartRejectsBadInvocationBeforeCreatingRoot(t *testing.T) {
 		args     []string
 		wantText string
 	}{
-		{name: "missing harness", args: nil, wantText: "accepts 1 arg"},
+		{name: "missing harness", args: nil, wantText: "missing required argument <harness>"},
 		{
 			name:     "extra argument",
 			args:     []string{"no-such-harness", "another-missing"},
-			wantText: "accepts 1 arg",
+			wantText: "unexpected argument",
 		},
 		{name: "unknown harness", args: []string{"no-such-harness"}, wantText: "unknown harness"},
 		{name: "aht missing from PATH", args: []string{launchable}, wantText: "--no-integration"},
@@ -133,5 +133,41 @@ func TestServeRejectsBadArgumentsBeforeListening(t *testing.T) {
 				t.Fatalf("%v omitted stderr diagnostic", args)
 			}
 		})
+	}
+}
+
+func TestRootFlagsFollowNajaConventions(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	if code := execute(t.Context(), []string{"-h"}, &stdout, &stderr); code != exitCodeUsage {
+		t.Fatalf("-h exit code = %d, want %d; stderr=%q", code, exitCodeUsage, stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+
+	if code := execute(t.Context(), []string{"-V", "--json"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("-V --json exit code = %d; stderr=%q", code, stderr.String())
+	}
+
+	if !strings.Contains(stdout.String(), `"version"`) {
+		t.Fatalf("-V --json stdout = %q, want version field", stdout.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+
+	if code := execute(
+		t.Context(),
+		[]string{"--json", "start"},
+		&stdout,
+		&stderr,
+	); code != exitCodeUsage {
+		t.Fatalf("--json start exit code = %d, want %d", code, exitCodeUsage)
+	}
+
+	if stdout.Len() != 0 || !strings.Contains(stderr.String(), `"invalid_argument"`) {
+		t.Fatalf("--json start stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }

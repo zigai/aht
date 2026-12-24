@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/pkg/fakeprovider"
 )
@@ -55,7 +56,8 @@ func (app *application) newServeCommand() *cobra.Command {
 		},
 	}
 	command.Flags().
-		StringVar(&address, "address", "", "listen address `<host:port>` [default: 127.0.0.1:0]")
+		StringVar(&address, "address", "", "listen address [default: 127.0.0.1:0]")
+	naja.SetMetavar(command.Flags().Lookup("address"), "<host:port>")
 
 	return command
 }

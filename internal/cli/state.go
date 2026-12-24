@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/pkg/registry"
 
@@ -19,7 +20,7 @@ var (
 	errCleanSelection       = errors.New("choose exactly one of --all or --older-than")
 	errNegativeCleanAge     = errors.New("older-than must be nonnegative")
 	errCleanAllConfirmation = errors.New(
-		"cleaning all gone sessions was not confirmed (pass -y to confirm)",
+		"cleaning all gone sessions was not confirmed (pass --yes to confirm)",
 	)
 )
 
@@ -96,7 +97,8 @@ func (app *application) newStateCleanCommand() *cobra.Command {
 	command.Flags().
 		BoolVarP(&yes, "yes", "y", false, "confirm deleting all gone records without prompting")
 	command.Flags().
-		DurationVar(&options.olderThan, "older-than", 0, "delete gone records older than this `<duration>`")
+		DurationVar(&options.olderThan, "older-than", 0, "delete gone records older than duration")
+	naja.SetMetavar(command.Flags().Lookup("older-than"), "<duration>")
 
 	return command
 }

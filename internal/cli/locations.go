@@ -8,6 +8,7 @@ import (
 
 	"github.com/jedib0t/go-pretty/v6/text"
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/pkg/harness"
@@ -48,8 +49,9 @@ func (app *application) newLocationsCommand() *cobra.Command {
 		},
 	}
 	command.Flags().
-		StringVar(&options.projectDir, "project", "", "project `<dir>` for project-scoped locations [default: "+
+		StringVar(&options.projectDir, "project", "", "directory for project-scoped locations [default: "+
 			"current directory]")
+	naja.SetMetavar(command.Flags().Lookup("project"), "<dir>")
 
 	return command
 }

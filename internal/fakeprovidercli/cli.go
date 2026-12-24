@@ -20,19 +20,21 @@ const (
 	exitCodeGeneral     = 1
 	exitCodeUsage       = 2
 	exitCodeInterrupted = 130
+	exitCodeTerminated  = 143
 )
 
 var (
 	version = "dev"
 	commit  = "none"
 	date    = "unknown"
-)
 
-var errSilentUsage = errors.New("")
+	errTerminated = errors.New("terminated")
+)
 
 type application struct {
 	stdout     io.Writer
 	outputJSON bool
+	jsonErrors bool
 }
 
 type detail struct {
@@ -49,15 +51,40 @@ func (e usageError) Error() string { return e.err.Error() }
 func (e usageError) Unwrap() error { return e.err }
 
 func Execute() {
-	ctx, stop := signal.NotifyContext(
-		context.Background(),
-		os.Interrupt,
-		syscall.SIGTERM,
-		syscall.SIGHUP,
-	)
+	ctx, cancel := context.WithCancelCause(context.Background())
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+
+	done := make(chan struct{})
+
+	go func() {
+		select {
+		case sig := <-sigCh:
+			if sig == syscall.SIGTERM {
+				cancel(errTerminated)
+			} else {
+				cancel(context.Canceled)
+			}
+		case <-done:
+		}
+	}()
+
 	code := execute(ctx, os.Args[1:], os.Stdout, os.Stderr)
 
-	stop()
+	signal.Stop(sigCh)
+	close(done)
+
+	if code == 0 && ctx.Err() != nil {
+		if errors.Is(context.Cause(ctx), errTerminated) {
+			code = exitCodeTerminated
+		} else {
+			code = exitCodeInterrupted
+		}
+	} else if code == exitCodeInterrupted && errors.Is(context.Cause(ctx), errTerminated) {
+		code = exitCodeTerminated
+	}
+
+	cancel(nil)
 
 	if code != 0 {
 		os.Exit(code)
@@ -65,53 +92,114 @@ func Execute() {
 }
 
 func execute(ctx context.Context, args []string, stdout io.Writer, stderr io.Writer) int {
-	app := &application{stdout: stdout, outputJSON: false}
+	app := &application{stdout: stdout, outputJSON: false, jsonErrors: hasJSONFlag(args)}
 	//nolint:contextcheck // The command tree is built before ExecuteContext receives the context.
 	root := app.newRootCommand()
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 
-	err := root.ExecuteContext(ctx)
+	cmd, err := root.ExecuteContextC(ctx)
 	if err == nil {
 		return 0
 	}
 
+	if errors.Is(err, naja.ErrSubcommandRequired) {
+		_ = cmd.Help()
+
+		return exitCodeUsage
+	}
+
 	if errors.Is(err, context.Canceled) {
+		if errors.Is(context.Cause(ctx), errTerminated) {
+			return exitCodeTerminated
+		}
+
 		return exitCodeInterrupted
 	}
 
-	if err.Error() != "" {
-		_, _ = fmt.Fprintln(stderr, err.Error())
-	}
+	code := exitCodeGeneral
+	errCode := naja.CodeInternalError
 
 	var usage usageError
 	if _, ok := errors.AsType[*naja.UsageError](err); ok || errors.As(err, &usage) ||
 		strings.Contains(err.Error(), "unknown ") || strings.Contains(err.Error(), "flag needs") ||
 		strings.Contains(err.Error(), " arg") {
-		return exitCodeUsage
+		code = exitCodeUsage
+		errCode = naja.CodeInvalidArgument
 	}
 
-	return exitCodeGeneral
+	if err.Error() != "" {
+		app.printError(stderr, errCode, err.Error())
+	}
+
+	return code
+}
+
+func (app *application) printError(stderr io.Writer, errCode string, message string) {
+	if app.outputJSON || app.jsonErrors {
+		payload := map[string]any{"error": map[string]string{"code": errCode, "message": message}}
+		if err := json.MarshalWrite(stderr, payload); err == nil {
+			_, _ = fmt.Fprintln(stderr)
+
+			return
+		}
+	}
+
+	_, _ = fmt.Fprintln(stderr, message)
+}
+
+func hasJSONFlag(args []string) bool {
+	for _, arg := range args {
+		if arg == "--" {
+			return false
+		}
+
+		if arg == "--json" || arg == "--json=true" {
+			return true
+		}
+	}
+
+	return false
 }
 
 func (app *application) newRootCommand() *cobra.Command {
+	var showVersion bool
+
 	root := &cobra.Command{
 		Use:           "fakeprovider",
 		Short:         "Serve a scripted fake model provider and launch coding-agent harnesses against it",
-		Version:       version + " (commit: " + commit + ", built: " + date + ")",
-		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
+		Args:          cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			_ = cmd.Help()
-			return usageError{err: errSilentUsage}
+			if showVersion {
+				if app.outputJSON {
+					return app.writeJSON(map[string]string{
+						"version": version,
+						"commit":  commit,
+						"built":   date,
+					})
+				}
+
+				return app.writef(
+					"fakeprovider %s (commit: %s, built: %s)\n",
+					version,
+					commit,
+					date,
+				)
+			}
+
+			return naja.ErrSubcommandRequired
 		},
-		CompletionOptions: cobra.CompletionOptions{HiddenDefaultCmd: true},
 	}
 	root.PersistentFlags().
 		BoolVar(&app.outputJSON, "json", false, "emit JSON (JSON Lines for streams)")
+	root.PersistentFlags().Bool("help", false, "show help")
+	root.Flags().BoolVarP(&showVersion, "version", "V", false, "print version")
 	root.AddCommand(app.newServeCommand(), app.newStartCommand())
+	naja.OrderBuiltins(root, nil)
+	naja.Apply(root)
 
 	return root
 }

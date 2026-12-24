@@ -230,7 +230,7 @@ func Defaults() Config {
 // It prioritizes $XDG_CONFIG_HOME, then $HOME/.config (consistent across Linux
 // and macOS), before falling back to the operating system's user config directory.
 func UserConfigDir() string {
-	if val := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); val != "" {
+	if val := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); val != "" && filepath.IsAbs(val) {
 		return val
 	}
 

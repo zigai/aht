@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/pkg/manage"
 )
@@ -41,8 +42,9 @@ func (app *application) newSetupCommand() *cobra.Command {
 		&options.binary,
 		"binary",
 		"",
-		"AHT binary `<path>` used by integrations and tracker",
+		"AHT binary used by integrations and tracker",
 	)
+	naja.SetMetavar(flags.Lookup("binary"), "<path>")
 	flags.BoolVarP(&options.dryRun, "dry-run", "n", false, "show changes without writing")
 	flags.BoolVarP(&options.force, "force", "f", false, "replace foreign integration files")
 

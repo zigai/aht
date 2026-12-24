@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/pkg/harness"
@@ -56,7 +57,8 @@ func (app *application) newCapabilitiesCommand() *cobra.Command {
 			return app.writeCapabilitiesTable(all)
 		},
 	}
-	command.Flags().StringVar(&options.harness, "harness", "", "filter capabilities to `<name>`")
+	command.Flags().StringVar(&options.harness, "harness", "", "filter capabilities to one harness")
+	naja.SetMetavar(command.Flags().Lookup("harness"), "<name>")
 
 	return command
 }

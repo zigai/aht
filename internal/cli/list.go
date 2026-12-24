@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/config"
 
@@ -95,17 +96,19 @@ func (app *application) newListCommand() *cobra.Command {
 		&o.sortBy,
 		"sort",
 		"",
-		"sort by: `<field>` (updated, created, harness, presence, "+
+		"sort by: updated, created, harness, presence, "+
 			"activity, cwd, id, multiplexer, tmux, presence-changed, "+
-			"activity-changed)",
+			"activity-changed",
 	)
+	naja.SetMetavar(f.Lookup("sort"), "<field>")
 	f.BoolVar(&o.summary, "summary", false, "summarize agent counts by multiplexer session")
 	f.StringVar(
 		&o.groupBy,
 		"group-by",
 		"",
-		"group summaries by: `<field>` (multiplexer-session, project, harness)",
+		"group summaries by: multiplexer-session, project, harness",
 	)
+	naja.SetMetavar(f.Lookup("group-by"), "<field>")
 	f.BoolVar(&o.absoluteTime, "absolute-time", false, "show full timestamps")
 	f.BoolVar(&o.desc, "desc", false, "sort descending")
 	f.BoolVar(&o.full, "full", false, "show complete values using an adaptive layout")
@@ -114,42 +117,52 @@ func (app *application) newListCommand() *cobra.Command {
 }
 
 func configureSessionFilterFlags(f *pflag.FlagSet, opts *listOptions) {
-	f.StringVar(&opts.harness, "harness", "", "filter by harness `<name>`")
+	f.StringVar(&opts.harness, "harness", "", "filter by harness")
 	f.StringVar(
 		&opts.presence,
 		"presence",
 		"",
-		"filter by presence `<val>`: live, gone, unknown, all",
+		"filter by presence: live, gone, unknown, all",
 	)
 	f.StringVar(
 		&opts.activity,
 		"activity",
 		"",
-		"filter by activity `<val>`: running, waiting, idle, failed, interrupted, unknown",
+		"filter by activity: running, waiting, idle, failed, interrupted, unknown",
 	)
-	f.StringVar(&opts.tmuxSession, "tmux-session", "", "filter by tmux session `<name>`")
+	f.StringVar(&opts.tmuxSession, "tmux-session", "", "filter by tmux session")
 	f.StringVar(
 		&opts.multiplexerSession,
 		"multiplexer-session",
 		"",
-		"filter by multiplexer session `<name>`",
+		"filter by multiplexer session",
 	)
-	f.StringVar(&opts.project, "project", "", "filter by project `<dir>`")
+	f.StringVar(&opts.project, "project", "", "filter by project directory")
 	f.BoolVar(
 		&opts.projectSubtree,
 		"project-subtree",
 		false,
 		"include sessions within project subtrees",
 	)
-	f.StringVar(&opts.cwd, "cwd", "", "filter by session working directory `<dir>`")
+	f.StringVar(&opts.cwd, "cwd", "", "filter by session working directory")
 	f.StringVar(
 		&opts.multiplexerKind,
 		"multiplexer",
 		"",
-		"filter by multiplexer `<kind>`: tmux, zellij, herdr, tern",
+		"filter by multiplexer: tmux, zellij, herdr, tern",
 	)
-	f.StringVar(&opts.multiplexerServer, "server", "", "filter by multiplexer server `<id>`")
-	f.StringVar(&opts.multiplexerPane, "pane", "", "filter by multiplexer pane `<id>`")
+	f.StringVar(&opts.multiplexerServer, "server", "", "filter by multiplexer server")
+	f.StringVar(&opts.multiplexerPane, "pane", "", "filter by multiplexer pane")
+	naja.SetMetavar(f.Lookup("harness"), "<name>")
+	naja.SetMetavar(f.Lookup("presence"), "<val>")
+	naja.SetMetavar(f.Lookup("activity"), "<val>")
+	naja.SetMetavar(f.Lookup("tmux-session"), "<name>")
+	naja.SetMetavar(f.Lookup("multiplexer-session"), "<name>")
+	naja.SetMetavar(f.Lookup("project"), "<dir>")
+	naja.SetMetavar(f.Lookup("cwd"), "<dir>")
+	naja.SetMetavar(f.Lookup("multiplexer"), "<kind>")
+	naja.SetMetavar(f.Lookup("server"), "<id>")
+	naja.SetMetavar(f.Lookup("pane"), "<id>")
 }
 
 func applyListConfig(opts *listOptions, cmd *cobra.Command, cfg config.Config) {

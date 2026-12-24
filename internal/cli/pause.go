@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/zigai/naja"
 
 	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/pkg/manage"
@@ -67,22 +68,28 @@ func (app *application) newPauseCommand() *cobra.Command {
 	}
 
 	flags := command.Flags()
-	flags.StringVar(&opts.harness, "harness", "", "filter by harness `<name>`")
-	flags.StringVar(&opts.project, "project", "", "filter by project `<dir>`")
-	flags.StringVar(&opts.cwd, "cwd", "", "filter by session working directory `<dir>`")
+	flags.StringVar(&opts.harness, "harness", "", "filter by harness")
+	flags.StringVar(&opts.project, "project", "", "filter by project directory")
+	flags.StringVar(&opts.cwd, "cwd", "", "filter by session working directory")
 	flags.StringVar(
 		&opts.multiplexerKind,
 		"multiplexer",
 		"",
-		"filter by multiplexer `<kind>`: tmux, tern, zellij, herdr",
+		"filter by multiplexer: tmux, tern, zellij, herdr",
 	)
 	flags.StringVar(
 		&opts.multiplexerSession,
 		"multiplexer-session",
 		"",
-		"filter by multiplexer session `<name>`",
+		"filter by multiplexer session",
 	)
-	flags.StringVar(&opts.tmuxSession, "tmux-session", "", "filter by tmux session `<name>`")
+	flags.StringVar(&opts.tmuxSession, "tmux-session", "", "filter by tmux session")
+	naja.SetMetavar(flags.Lookup("harness"), "<name>")
+	naja.SetMetavar(flags.Lookup("project"), "<dir>")
+	naja.SetMetavar(flags.Lookup("cwd"), "<dir>")
+	naja.SetMetavar(flags.Lookup("multiplexer"), "<kind>")
+	naja.SetMetavar(flags.Lookup("multiplexer-session"), "<name>")
+	naja.SetMetavar(flags.Lookup("tmux-session"), "<name>")
 	flags.BoolVar(&opts.includeSelf, "include-self", false, "include the caller's own session")
 	flags.BoolVarP(
 		&opts.dryRun,
@@ -286,8 +293,9 @@ func (app *application) newResumeCommand() *cobra.Command {
 		"message",
 		"m",
 		manage.DefaultResumeMessage,
-		"prompt `<text>` to submit to each resumed session",
+		"prompt text to submit to each resumed session",
 	)
+	naja.SetMetavar(flags.Lookup("message"), "<text>")
 	flags.BoolVarP(
 		&dryRun,
 		"dry-run",
