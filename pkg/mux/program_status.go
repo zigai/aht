@@ -28,7 +28,7 @@ var ErrProgramStatusUnsignaled = errors.New("multiplexer does not signal program
 // that signal a program status change.
 type ProgramStatusWatcher interface {
 	// WatchProgramStatus calls changed with the server's panes once the watch
-	// is set, and again after the state or kind of a pane's own record changes.
+	// is set, and again after a pane's program name, state, or kind changes.
 	// It returns nil when ctx ends, [ErrProgramStatusUnsignaled] when the
 	// server cannot signal changes, and another error when the server stops
 	// answering.

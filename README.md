@@ -38,7 +38,7 @@ Supported harnesses: [`claude`](https://code.claude.com/docs/en/overview),
 go install github.com/zigai/aht/v2@latest
 ```
 
-Requires Linux, macOS, or Windows, and Go 1.27.4 or newer.
+Requires Linux, macOS, or Windows, and Go 1.27.5 or newer.
 
 ## Quick start
 
@@ -108,9 +108,9 @@ API guide and examples.
 
 ## Fake model provider
 
-`fakeprovider` serves a scripted Anthropic- and OpenAI-compatible model API for tests. It also
-starts an installed harness against that API in a separate home directory. Release archives
-include it.
+`fakeprovider` serves a scripted Anthropic-, OpenAI-, and Gemini-compatible model API for tests.
+On Linux and macOS it also starts an installed harness against that API in a separate home
+directory. Release archives include it.
 
 ```sh
 go install github.com/zigai/aht/v2/cmd/fakeprovider@latest

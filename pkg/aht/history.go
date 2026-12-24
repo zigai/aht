@@ -23,13 +23,13 @@ const (
 var (
 	ErrHistoryIncomplete   = history.ErrIncomplete
 	ErrInvalidHistoryQuery = history.ErrInvalidQuery
-	// ErrHistoryIndexUnavailable identifies a history index refresh that could
-	// not use the disposable index.
+	// ErrHistoryIndexUnavailable identifies a history operation that could not
+	// use the disposable index.
 	ErrHistoryIndexUnavailable = history.ErrIndexUnavailable
 	// ErrHistoryConversationNotFound reports a session ID that selects no
 	// conversation in [ReadHistory].
 	ErrHistoryConversationNotFound = history.ErrConversationNotFound
-	// ErrHistoryAmbiguousSession reports a session ID prefix that selects
+	// ErrHistoryAmbiguousSession reports a session ID or prefix that selects
 	// several conversations in [ReadHistory].
 	ErrHistoryAmbiguousSession = history.ErrAmbiguousSession
 )
@@ -64,10 +64,11 @@ type (
 
 // SearchHistory searches retained local histories independently of the tracker.
 // User and assistant text is included by default; HistoryQuery.IncludeTools
-// adds tool calls and tool output. Matching is literal and case-insensitive
-// with Unicode case folding unless HistoryQuery.CaseSensitive is set.
+// adds tool calls and tool output. Matching is literal, or regular expressions
+// when HistoryQuery.Regex is set, and case-insensitive with Unicode case folding
+// unless HistoryQuery.CaseSensitive is set.
 //
-// The returned [HistoryResult] carries partial matches even when the error is
+// The returned [HistoryResult] may carry partial matches even when the error is
 // non-nil, so callers must inspect both. Errors can be classified with
 // [errors.Is]: [ErrInvalidHistoryQuery] reports options rejected before any
 // history is read, [ErrHistoryIncomplete] reports sources that could not be

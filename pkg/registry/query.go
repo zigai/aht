@@ -26,7 +26,8 @@ func SessionCWD(session Session) string {
 	return session.Location.PaneCurrentPath
 }
 
-// CanonicalPath returns an absolute, symlink-resolved, cleaned path for p.
+// CanonicalPath returns a cleaned path for p, made absolute and with symlink
+// targets resolved where possible.
 func CanonicalPath(p string) string {
 	if p == "" {
 		return ""
@@ -40,7 +41,7 @@ func CanonicalPath(p string) string {
 	return canonicalizeExistingOrParent(cleaned)
 }
 
-// PathsEqual reports whether p1 and p2 resolve to the same canonical path.
+// PathsEqual reports whether two nonempty paths resolve to the same canonical path.
 func PathsEqual(p1 string, p2 string) bool {
 	if p1 == "" || p2 == "" {
 		return false
@@ -91,7 +92,7 @@ func MatchesProject(session Session, project string, subtree bool) bool {
 	return PathsEqual(sessionProj, project)
 }
 
-// MatchesServer reports whether session matches server on either Location or Tmux context.
+// MatchesServer reports whether session's multiplexer server matches server.
 func MatchesServer(session Session, server string) bool {
 	if session.Location.ServerID == server {
 		return true

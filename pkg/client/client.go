@@ -12,8 +12,9 @@ import (
 )
 
 const (
-	// ModeAuto routes operations through the realtime broker and falls back to
-	// the durable registry on disk when the broker is offline.
+	// ModeAuto routes registry operations through the realtime broker and falls
+	// back to the durable registry on disk when the broker is unavailable;
+	// observations also fall back when a sent request loses its reply.
 	// This is the default mode.
 	ModeAuto Mode = "auto"
 
@@ -22,8 +23,9 @@ const (
 	// [broker.ErrUnavailable] without reading disk or taking filesystem locks.
 	ModeRealtimeOnly Mode = "realtime"
 
-	// ModeDurableOnly directs all operations directly to the on-disk registry file,
-	// bypassing the realtime broker entirely.
+	// ModeDurableOnly directs registry operations to the on-disk registry file,
+	// bypassing the realtime broker. [Client.Subscribe] is unavailable there and [Client.Ping]
+	// still uses the broker.
 	ModeDurableOnly Mode = "durable"
 )
 
@@ -84,7 +86,7 @@ type realtimeClient interface {
 }
 
 // New returns a client for the configured local AHT instance. An unsupported
-// Mode makes all operations return ErrInvalidMode without performing I/O.
+// Mode makes state operations return ErrInvalidMode without performing I/O.
 func New(config Config) *Client {
 	mode := config.Mode
 	if mode == "" {

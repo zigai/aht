@@ -74,7 +74,8 @@ func List(ctx context.Context) ([]Process, error) {
 	return ListWithEnv(ctx, nil, nil)
 }
 
-// ListWithEnv is List that also records the values of envKeys in Process.Env.
+// ListWithEnv is List that also records Process.CWD and the values of envKeys
+// in Process.Env for processes includeEnv accepts.
 func ListWithEnv(
 	ctx context.Context,
 	envKeys []string,

@@ -30,8 +30,8 @@ const (
 // WatchProgramStatus calls changed with the server's panes once the watch is
 // set, and again after a pane's program name, state, or kind changes. The
 // global hook signals a wait-for channel and stays on the server after ctx
-// ends. WatchProgramStatus returns
-// [mux.ErrProgramStatusUnsignaled] when the server's tmux has no such hook.
+// ends. WatchProgramStatus returns [mux.ErrProgramStatusUnsignaled] when the
+// server cannot install the program status hook.
 func WatchProgramStatus(
 	ctx context.Context,
 	serverIdentity string,

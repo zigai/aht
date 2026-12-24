@@ -9,7 +9,7 @@ import (
 )
 
 // Parse returns the supported harness identified by value. Harness names and
-// documented aliases are matched without punctuation or case sensitivity.
+// documented aliases ignore case and space, ".", "-", "_", ":", and "!" separators.
 func Parse(value string) (registry.Harness, error) {
 	harnessID, err := adapters.Parse(value)
 	if err != nil {

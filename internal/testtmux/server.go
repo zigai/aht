@@ -39,8 +39,9 @@ type Server struct {
 	identity gotmux.ServerIdentity
 }
 
-// Executable bypasses personal PATH wrappers for test server lifecycle commands.
-// AHT_TEST_TMUX_EXECUTABLE can select a different installed tmux binary.
+// Executable prefers fixed system paths over personal PATH wrappers for test server
+// lifecycle commands. AHT_TEST_TMUX_EXECUTABLE can select a different installed
+// tmux binary.
 func Executable(t *testing.T) string {
 	t.Helper()
 

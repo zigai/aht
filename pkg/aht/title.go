@@ -12,14 +12,14 @@ import (
 
 // SessionTitles returns native display titles in session order. The caller can
 // pair titles with sessions by index. A native SessionID is required. An empty
-// title means no title is recorded or the harness has no title reader.
+// title means no title was returned for that session.
 // [Capabilities] reports which harnesses support lookup. This function reads
 // harness metadata when called and does not change registry List or Watch results.
 // Titles are display text, never session or resume identities. Claude's persistent
 // OS cache assumes append-only growth; replacement, truncation and same-size
-// rewrites reset it. Native file-watch hooks refresh that cache. Pi still scans
-// transcripts; latency-sensitive callers should cache its results. Successful
-// titles remain alongside read or cache errors.
+// rewrites reset it. Claude's SessionStart and Stop hooks refresh that cache.
+// Pi still scans transcripts; latency-sensitive callers should cache its results.
+// Successful titles remain alongside read or cache errors.
 func SessionTitles(ctx context.Context, sessions []Session) ([]string, error) {
 	titles := make([]string, len(sessions))
 	if err := ctx.Err(); err != nil {

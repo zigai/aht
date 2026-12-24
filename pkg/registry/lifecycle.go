@@ -299,7 +299,7 @@ func (r *Report) starts() bool {
 		(*r.Lifecycle == NativeLifecycleStart || *r.Lifecycle == NativeLifecycleResume)
 }
 
-// Ends reports whether the report ends its session, by lifecycle or by a gone claim.
+// Ends reports whether the report declares an end, by lifecycle or gone claim.
 func (r *Report) Ends() bool {
 	return r != nil && (r.Claim != nil && *r.Claim == PresenceGone ||
 		r.Lifecycle != nil && *r.Lifecycle == NativeLifecycleEnd)

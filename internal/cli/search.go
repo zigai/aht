@@ -947,7 +947,8 @@ func configuredIgnoreHarnesses(
 
 // searchFailure maps a history search error onto the CLI contract: an incomplete
 // search is one concise line with exit code 1, cancellation keeps its context
-// error so the process still exits 130, and any other failure stays wrapped.
+// error so the process keeps its signal exit code, and any other failure stays
+// wrapped.
 func searchFailure(err error) error {
 	switch {
 	case err == nil:

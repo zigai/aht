@@ -47,18 +47,18 @@ type WaitOptions struct {
 	Presence registry.Presence
 
 	// Timeout is the maximum duration to wait for the condition to be satisfied.
-	// A zero duration means no timeout (wait until context cancellation).
+	// A zero duration means no timeout (wait until the context ends).
 	Timeout time.Duration
 
-	// StableFor specifies the duration the condition must hold continuously
-	// before the wait is considered satisfied.
+	// StableFor specifies the duration the condition must keep matching observed
+	// snapshots before the wait is considered satisfied.
 	StableFor time.Duration
 }
 
 type WaitResult struct {
 	Session registry.Session `json:"session"`
 
-	// Initial reports whether the condition was already satisfied by the initial snapshot.
+	// Initial reports whether the wait returned on the initial snapshot without waiting.
 	Initial bool `json:"initial"`
 }
 
@@ -139,10 +139,10 @@ func (o WaitOptions) validateConditions() error {
 // tombstone: immediately for sessions known only by their process, and after
 // the tombstone TTL for sessions with a native identity. A session that
 // disappears after Wait has seen it satisfies a gone presence condition; the
-// result is the last observed session with a Gone liveness whose reason is
-// "session_removed". For any other condition it returns ErrSessionDisappeared.
-// A reference that matches no session in the first snapshot returns
-// registry.ErrSessionNotFound.
+// result is the last observed session, with a Gone liveness whose reason is
+// "session_removed" when it was not already gone. For any other condition it
+// returns ErrSessionDisappeared. A reference that matches no session in the
+// first snapshot returns registry.ErrSessionNotFound.
 func (c *Client) Wait(ctx context.Context, opts WaitOptions) (WaitResult, error) {
 	if c.configErr != nil {
 		return WaitResult{}, c.configErr

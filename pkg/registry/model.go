@@ -69,7 +69,7 @@ type MultiplexerKind string
 
 // Location identifies an addressable terminal pane. Window fields
 // represent tmux windows, while workspace and tab fields represent native
-// Zellij and Herdr containers.
+// Zellij, Herdr, and Tern containers.
 type Location struct {
 	Kind            MultiplexerKind `json:"kind"`
 	ServerID        string          `json:"server_id,omitempty"`
@@ -320,7 +320,8 @@ func (k MultiplexerKind) Valid() bool {
 }
 
 // SameAddress reports whether two locations name the same multiplexer pane at
-// the same place, ignoring display names, paths, processes, and terminals.
+// the same place, ignoring window, workspace, and tab names, paths, processes,
+// and terminals.
 func (l Location) SameAddress(other Location) bool {
 	l.WindowName, other.WindowName = "", ""
 	l.TabName, other.TabName = "", ""

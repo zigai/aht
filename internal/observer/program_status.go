@@ -65,7 +65,8 @@ func programStatusReading(
 		stored = nil
 	}
 
-	// An unchanged record is not sent again, so a quiet session writes nothing.
+	// An unchanged record that already applies is not sent again, so a quiet
+	// session writes nothing.
 	if stored != nil && stored.Activity == activity && stored.Detail == detail &&
 		programStatusApplied(session, activity, at) {
 		return unchanged, false, true

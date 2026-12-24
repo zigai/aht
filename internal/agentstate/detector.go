@@ -89,7 +89,7 @@ type ruleResult struct {
 // InspectScreen evaluates a saved screen with the same normalization and
 // matching as live tracking. An explicit manifest fails on invalid input;
 // ambient overrides keep the bundled fallback. Custom harness names require
-// an explicit manifest.
+// a manifest file.
 func InspectScreen(
 	ctx context.Context,
 	harnessID registry.Harness,

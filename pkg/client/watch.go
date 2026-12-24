@@ -55,10 +55,11 @@ type sessionStream struct {
 	retry *time.Ticker
 }
 
-// Watch calls yield with the initial filtered snapshot and each newer one until
-// ctx is canceled. Watch returns nil after cancellation. ModeAuto follows the
-// realtime broker and switches to watching the durable registry when the broker
-// is unavailable or its stream closes, then back to the broker once it
+// Watch calls yield with the initial filtered snapshot and each later snapshot
+// it observes (intermediate changes may be coalesced) until ctx is canceled.
+// Cancellation alone returns nil; a yield error is returned. ModeAuto follows
+// the realtime broker and switches to watching the durable registry when the
+// broker is unavailable or its stream closes, then back to the broker once it
 // accepts a subscription again; ModeDurableOnly watches the durable registry
 // only. Durable snapshots have no revision.
 func (c *Client) Watch(

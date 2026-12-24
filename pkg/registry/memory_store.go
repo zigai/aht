@@ -434,10 +434,10 @@ func (s *MemoryStore) Reset(ctx context.Context) (ResetResult, error) {
 
 // RunPersistence writes consumer-visible changes as durable atomic snapshots
 // at most once per visible interval and expires tombstones. Evidence-only
-// refreshes, such as observer heartbeats, are neither journaled nor written
-// promptly; they are persisted with the next snapshot, on a slow background
-// interval, or on shutdown. The caller owns this loop and must cancel ctx
-// before discarding the store.
+// refreshes are not written promptly; non-report refreshes, such as observer
+// heartbeats, are not journaled either. They are persisted with the next
+// snapshot, on a slow background interval, or on shutdown. The caller owns this
+// loop and must cancel ctx before discarding the store.
 func (s *MemoryStore) RunPersistence(ctx context.Context) error {
 	var timer *time.Timer
 	defer stopTimer(&timer)

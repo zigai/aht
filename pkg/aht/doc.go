@@ -35,14 +35,15 @@
 // default) if it has a native session ID or transcript path. Keep your own
 // records of ended sessions if you need them, and use [SearchHistory] for past
 // conversations. A process AHT finds only by its command name becomes a
-// session after it has run for a few seconds, unless a native report or
-// catalog entry confirms it sooner.
+// session after the observer has seen it for a few seconds, unless a native
+// report or catalog entry confirms it sooner.
 //
 // # Following changes
 //
-// [client.Client.Watch] calls a function with the current state and after every change
-// until the context is canceled. [client.Client.Subscribe] provides the same stream as
-// channels. A session the tracker removes is absent from the next snapshot.
+// [client.Client.Watch] calls a function with the current state and on later
+// snapshots until the context is canceled; intermediate changes may be coalesced.
+// [client.Client.Subscribe] provides a broker subscription as channels.
+// A session the tracker removes is absent from the next snapshot.
 // [client.Client.Wait] blocks until one session reaches a presence or
 // activity, optionally for a minimum duration; removal of a session it has
 // seen satisfies a wait for [PresenceGone].
@@ -67,12 +68,14 @@
 // # Reporting state
 //
 // Integrations normally report through the aht report command. From Go, pass an
-// [Observation] to [client.Client.Observe]. Its Evidence is one of [Report], [Sighting],
-// [Placement], [Listing], or [Reading]. Set [Reporter] Sequence to have AHT
-// reject out-of-order reports.
+// [Observation] to [client.Client.Observe]. Its Evidence is one of [Report],
+// [Sighting], [Placement], [Listing], [Reading], or [Verification]. Set
+// [Reporter] Sequence to reject out-of-order reports from the same reporter and
+// process.
 //
 // # Compatibility
 //
-// The client and the running tracker must be the same AHT version; restart the
-// tracker after upgrading. Session JSON has liveness and location objects.
+// The client and the running tracker must use the same broker protocol version;
+// restart the tracker after upgrading. Session JSON has liveness and location
+// objects.
 package aht

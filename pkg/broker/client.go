@@ -33,9 +33,9 @@ type Client struct {
 	dialTimeout time.Duration
 }
 
-// Subscription streams independently owned effective-state snapshots until its
-// context is canceled. Callers may modify a received snapshot without affecting
-// the broker or subsequent snapshots.
+// Subscription streams effective-state snapshots until its context is canceled
+// or the stream fails. Broker-created snapshots are independently owned: callers
+// may modify a received snapshot without affecting the broker or later snapshots.
 type Subscription struct {
 	Snapshots <-chan registry.StateSnapshot
 	Errors    <-chan error
@@ -306,7 +306,7 @@ func IsStreamClosed(err error) bool {
 	return errors.Is(err, ErrStreamClosed)
 }
 
-// IsNoReply reports whether a sent request lost its transport before a reply.
+// IsNoReply reports whether a request attempt lost its transport before a reply.
 func IsNoReply(err error) bool {
 	return errors.Is(err, ErrNoReply)
 }

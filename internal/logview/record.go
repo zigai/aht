@@ -41,8 +41,8 @@ var (
 	}
 )
 
-// Record is one normalized log entry. Fields holds structured values other
-// than time, level, component, and message.
+// Record is one normalized log entry. Fields holds structured values,
+// including non-string time, level, component, and message values.
 type Record struct {
 	Time      time.Time
 	Level     string

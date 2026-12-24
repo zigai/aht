@@ -4,9 +4,9 @@
 // Use [NewClient] to connect directly to the broker daemon.
 // Unlike [github.com/zigai/aht/v2/pkg/client], operations against a broker Client
 // never fall back to durable disk files or take filesystem locks; if the broker
-// is stopped, operations fail immediately with [ErrUnavailable].
+// is stopped, operations fail with [ErrUnavailable] instead of reading disk.
 // Context cancellation interrupts both request and subscription-handshake I/O.
 // Responses are newline-delimited JSON frames capped at [MaxResponseBytes];
-// oversized frames fail with [ErrProtocol]. Close subscriptions to cancel and
-// join their reader goroutines.
+// oversized frames fail with [ErrProtocol]. Close broker subscriptions to
+// cancel and join their reader goroutines.
 package broker

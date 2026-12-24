@@ -58,7 +58,7 @@ func resolveDarwinLsofPath(name string) string {
 	}
 
 	// lsof escapes unprintable bytes but prints a literal ^ or \ unchanged, so
-	// an escape-like name is only decoded when no file has that exact name.
+	// an escape-like name is decoded unless Lstat finds that exact name.
 	if _, err := os.Lstat(name); err == nil {
 		return name
 	}

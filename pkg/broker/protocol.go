@@ -69,7 +69,8 @@ var (
 	ErrUnavailable = errors.New("aht broker unavailable")
 	// ErrBusy means the broker refused a connection because all slots are occupied.
 	ErrBusy = errors.New("aht broker busy")
-	// ErrNoReply means a sent request lost its transport before a reply arrived.
+	// ErrNoReply means a request attempt lost its transport before a reply; the
+	// request may or may not have been applied.
 	ErrNoReply      = errors.New("aht broker request sent without reply")
 	ErrStreamClosed = errors.New("aht broker stream closed")
 	ErrProtocol     = errors.New("aht broker protocol error")

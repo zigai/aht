@@ -12,7 +12,7 @@ import (
 )
 
 // CurrentOptions identifies the process whose enclosing agent session is requested.
-// A zero PID uses the calling process.
+// A nonpositive PID uses the calling process.
 type CurrentOptions struct{ PID int }
 
 type currentInspectors struct {

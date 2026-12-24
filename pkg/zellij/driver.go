@@ -42,8 +42,8 @@ func (d Driver) LocationFromEnv(env func(string) string) registry.Location {
 	return locationFromEnv(env)
 }
 
-// ListPanes enumerates live Zellij panes. When a process snapshot is supplied,
-// it skips probing when no Zellij process is running.
+// ListPanes enumerates live Zellij panes. With the default runner and socket
+// directory, a process snapshot skips probing when no Zellij process is running.
 func (d Driver) ListPanes(ctx context.Context, processes []mux.Process) ([]mux.Pane, error) {
 	if processes != nil && d.ListOptions.Run == nil && d.ListOptions.SocketDir == "" &&
 		!hasZellijProcess(processes) {

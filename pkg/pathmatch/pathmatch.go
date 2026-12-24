@@ -10,8 +10,9 @@ import (
 const doubleStar = "**"
 
 // Match reports whether path or one of its ancestor directories matches
-// pattern. Pattern segments are [filepath.Match] globs, "**" matches zero or
-// more segments, and a trailing "/*" also matches the directory itself.
+// pattern. Pattern segments match literally or as [filepath.Match] globs, "**"
+// matches zero or more segments, and a trailing "/*" also matches the directory
+// itself.
 func Match(path string, pattern string) bool {
 	if pattern == "" || path == "" {
 		return false

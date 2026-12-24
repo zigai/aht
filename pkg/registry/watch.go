@@ -62,8 +62,9 @@ type watchRunState struct {
 }
 
 // Watch yields serialized snapshots until ctx is canceled or yield returns an
-// error. It observes the store directory before the initial scan and keeps its
-// parent watched so atomic replacement and directory recreation remain visible.
+// error. It observes the store directory before the initial scan and watches
+// its parent when possible, so atomic replacement and directory recreation
+// remain visible; a periodic scan rechecks the snapshot.
 func (s *FileStore) Watch(
 	ctx context.Context,
 	opts WatchOptions,

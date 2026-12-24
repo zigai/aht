@@ -26,7 +26,7 @@ var (
 	// session ID or starts with it.
 	ErrConversationNotFound = errors.New("history conversation not found")
 	// ErrAmbiguousSession means a session ID or prefix selects several
-	// conversations. The error message lists the candidates.
+	// conversations. The error message lists up to ten candidates and counts the rest.
 	ErrAmbiguousSession = errors.New("history session ID is ambiguous")
 )
 
@@ -40,7 +40,7 @@ var (
 // transcript instead of the index, because the index holds no tool output, and
 // so does IncludeToolCalls or RoleToolCall unless NoRefresh is set. NoRefresh
 // reads the existing index without refreshing it and cannot be combined with
-// tool output; tool calls read from the index keep their first 512 bytes.
+// tool output; tool calls read from the index keep at most their first 512 bytes.
 //
 // Head and Tail keep the first or last messages; AroundLine keeps Context
 // messages, three when zero, on each side of the message on or nearest the
@@ -75,8 +75,9 @@ type ReadQuery struct {
 
 // ReadResult is one conversation's selected messages in conversation order,
 // with child histories that share its session after its own messages.
-// Messages carry their full text, with match spans only for Highlight, and the
-// Path of the history they came from when it is not the conversation's own.
+// Messages carry their full text, except indexed tool calls keep at most their
+// first 512 bytes, with match spans only for Highlight, and the Path of the
+// history they came from when it is not the conversation's own.
 // TotalMessages counts the
 // messages the role selects before windowing, StartIndex is the zero-based
 // position of the first returned message among them, and Truncated reports

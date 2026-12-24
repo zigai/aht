@@ -19,7 +19,7 @@ const (
 	maxSnapshotBytes = 64 << 20
 
 	// IntegrationActivityLease is the maximum age of a matching integration
-	// transition before multiplexer screen evidence becomes authoritative again.
+	// transition before [ActivityAuthority] treats it as stale.
 	IntegrationActivityLease = 30 * time.Second
 )
 

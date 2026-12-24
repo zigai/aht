@@ -35,8 +35,8 @@ const (
 	// defaultProcessConfirmation is how long a process found only by command
 	// name must keep running before it becomes a registry session.
 	defaultProcessConfirmation = 3 * time.Second
-	// healthWriteInterval bounds how stale the health file may get while the
-	// observer status and error category stay unchanged.
+	// healthWriteInterval is the age threshold for rewriting unchanged observer
+	// status and error category.
 	healthWriteInterval        = 30 * time.Second
 	initialScreenConfirmations = 2
 )
@@ -102,8 +102,9 @@ type Options struct {
 	// PaneList is set.
 	ProgramStatusWatch mux.ProgramStatusWatchFunc
 	// IdleInterval is how long a continuously running observer waits after a
-	// cycle that changed nothing in a store that reports revisions. Zero uses a
-	// 20 second default; a negative value keeps polling at Interval.
+	// steady cycle that changed nothing in a store that reports revisions;
+	// pending work, errors, and screen polling use their own intervals. Zero
+	// uses a 20 second default; a negative value keeps polling at Interval.
 	//exhaustruct:optional
 	IdleInterval time.Duration
 	Now          func() time.Time
@@ -1688,7 +1689,7 @@ func goneVerificationCount(observations []registry.Observation) int {
 
 // holdUnconfirmedProcesses removes processes matched only by command name from
 // this cycle until they are confirmed, so short-lived commands that share a
-// harness executable name never become registry sessions.
+// harness executable name do not become registry sessions until confirmed.
 func (o *Observer) holdUnconfirmedProcesses(
 	sessionsByProcess map[processKey]registry.Session,
 	catalogByPID map[int]CatalogEntry,

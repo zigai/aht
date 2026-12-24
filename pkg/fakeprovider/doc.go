@@ -1,2 +1,2 @@
-// Package fakeprovider serves scripted Anthropic and OpenAI model APIs for tests.
+// Package fakeprovider serves scripted Anthropic, OpenAI, and Gemini model APIs for tests.
 package fakeprovider

@@ -22,7 +22,7 @@ const (
 )
 
 // ErrCatalogUnavailable means a native catalog is not running or installed on
-// this host. Catalog aggregation omits the provider without degrading results.
+// this host. Catalog aggregation suppresses it without degrading results.
 var ErrCatalogUnavailable = errors.New("native catalog unavailable")
 
 type (

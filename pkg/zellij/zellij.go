@@ -25,7 +25,8 @@ const (
 var errPaneRequired = errors.New("zellij session and pane are required")
 
 // CommandRunner runs zellij with args. A runner should pass [SocketDir] of ctx
-// as ZELLIJ_SOCKET_DIR so the command reaches only the targeted session.
+// as ZELLIJ_SOCKET_DIR so the command reaches only the targeted session when
+// scoping is possible.
 type CommandRunner func(ctx context.Context, args ...string) (string, error)
 
 type socketDirKey struct{}

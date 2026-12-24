@@ -29,8 +29,8 @@ type Selector struct {
 	ID string
 
 	// Reference matches a session using reference precedence:
-	// exact registry ID, followed by registry ID prefix, native session ID,
-	// or session path.
+	// an exact registry ID, then a unique match among registry ID prefix,
+	// native session ID, and session path.
 	Reference string
 
 	// Filter narrows the candidates before ID and Reference are applied.

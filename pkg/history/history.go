@@ -51,20 +51,22 @@ const (
 
 var (
 	ErrInvalidQuery = errors.New("invalid history query")
-	// ErrIncomplete means some history could not be searched. The result still
-	// contains matches and structured diagnostics; callers must inspect both.
+	// ErrIncomplete means some history could not be searched. The result may still
+	// contain matches and structured diagnostics; callers must inspect both.
 	ErrIncomplete         = errors.New("history search incomplete")
 	ErrUnsupportedHarness = errors.New("local history reader unavailable for this harness")
 	ErrInvalidSource      = errors.New("history source path must not be empty")
 	// ErrIndexUnavailable reports that the disposable index could not be used.
-	// Search, List, and Stream fall back to scanning native history; Refresh fails.
+	// Search, List, and Read fall back to scanning native history unless NoRefresh
+	// is set; Refresh fails, and Stream fails once it has yielded a match.
 	ErrIndexUnavailable = errors.New("history index unavailable")
 	errRecordSize       = transcript.ErrRecordSize
 	errUnknownFormat    = transcript.ErrUnknownFormat
 )
 
-// Source identifies a harness's transcript directory or native SQLite database.
-// Explicit sources replace default discovery, allowing custom profiles and exports.
+// Source identifies a harness's transcript directory, transcript file, or native
+// SQLite database. Explicit sources replace default discovery, allowing custom
+// profiles and exports.
 type Source struct {
 	Harness registry.Harness `json:"harness"`
 	Path    string           `json:"path"`
@@ -74,7 +76,7 @@ type Source struct {
 type Sort string
 
 // Filter selects conversations by native metadata. Every set field must match.
-// Dir and ExcludeDirs match recorded working directories or workspace roots and
+// Dirs and ExcludeDirs match recorded working directories or workspace roots and
 // their descendants. ExcludeHarnesses skips harnesses even when Harnesses names
 // them; ExcludeSessionIDs drops conversations whose SessionID equals one exactly.
 // ExcludeSubagents drops conversations with a ParentSessionID; GroupSubagents
@@ -86,16 +88,16 @@ type Sort string
 // the named tools, compared case-insensitively. Both look at tool calls only,
 // never at tool output.
 // Since keeps conversations active at or after Since; Until keeps conversations
-// started at or before Until; conversations without native timestamps never
+// started at or before Until; conversations with no effective timestamps never
 // match a time bound. GitBranch matches exactly; Model matches a
 // case-insensitive substring. Presence is PresenceLive or PresenceGone and is
 // evaluated against Registry, an optional snapshot also used for live-state
 // enrichment; its absence means unknown.
 //
-// NoRefresh reads the existing index as it is, without discovering native
-// history or refreshing changed files. A missing or unusable index returns
-// ErrIndexUnavailable instead of scanning native history, and searches of tool
-// output are invalid because the index holds no tool output.
+// NoRefresh reads the existing index as it is, without refreshing changed files
+// or falling back to scanning native history. A missing or unusable index
+// returns ErrIndexUnavailable, and searches of tool output are invalid because
+// the index holds no tool output.
 type Filter struct {
 	Harnesses         []registry.Harness `json:"harnesses,omitempty"`
 	ExcludeHarnesses  []registry.Harness `json:"exclude_harnesses,omitempty"`
@@ -131,12 +133,12 @@ type Filter struct {
 // IncludeTools also searches tool calls and tool output; IncludeToolCalls
 // searches tool calls without their output. RoleTool selects both halves,
 // RoleToolCall only calls, and RoleToolOutput only output. The searchable text
-// of one tool call is its first 512 bytes.
+// of one tool call is at most its first 512 bytes, cut on a rune boundary.
 //
 // Terms are literal and case-insensitive with Unicode case folding unless
 // CaseSensitive is set. Regex treats terms and exclusions as Go regular
-// expressions; Word requires matches to start and end at word boundaries.
-// Regex and Word use Go regular-expression case folding.
+// expressions, with Go case folding unless CaseSensitive is set; Word requires
+// matches to start and end at word boundaries.
 //
 // Excerpts caps excerpts per conversation; zero means three. Several terms
 // select the excerpts that cover the most terms, in conversation order.
@@ -202,9 +204,10 @@ type Progress struct {
 
 // Conversation identifies native history, including histories never seen by AHT.
 // Path is the transcript or database, not an AHT registry path. Title is the
-// harness's native display name and Prompt the first meaningful user prompt.
-// Messages counts user and assistant message parts. Unknown metadata is omitted;
-// UpdatedAt falls back to transcript modification time when native times are absent.
+// harness's native display name and Prompt the first meaningful user prompt,
+// normalized and clipped. Messages counts user and assistant message parts.
+// Unknown metadata is omitted; for file transcripts UpdatedAt falls back to
+// modification time when neither timestamp is recorded.
 type Conversation struct {
 	Harness     registry.Harness `json:"harness"`
 	SessionID   string           `json:"session_id"`
@@ -230,11 +233,12 @@ type Span struct {
 	End   int `json:"end"`
 }
 
-// Excerpt is a bounded window around the first match in a message. Matches lists
-// every term match inside Text. Line is a one-based JSONL line, or zero for
-// databases. MessageID is native when available. Path names the history the
-// excerpt came from when it is not the conversation's own Path, as for a
-// folded child or subagent history; Line counts lines of that history.
+// Excerpt is a bounded window around the first match in a message. Spans holds
+// ordered, merged byte ranges inside Text that matched query terms. Line is a
+// one-based JSONL line or document message position, or zero for databases.
+// MessageID is native when available. Path names the history the excerpt came
+// from when it is not the conversation's own Path, as for a folded child or
+// subagent history; Line counts lines of that history.
 // Reasoning and system text are excluded.
 type Excerpt struct {
 	Role      Role      `json:"role"`
@@ -255,7 +259,8 @@ type RegistryState struct {
 }
 
 // Match is one selected conversation. Search fills Excerpts and MatchingParts,
-// the number of message parts matching any term; List leaves them empty.
+// the number of message parts matching the query (all terms under SameMessage);
+// List leaves them empty.
 // Score is set only by searches sorted by SortRelevance: it grows with the
 // distinct terms matched, terms matched together in one part, terms matched in
 // titles, and, with diminishing returns, matching parts relative to the
@@ -291,7 +296,7 @@ type Issue struct {
 	IsRecord bool   `json:"record,omitempty"`
 }
 
-// Result includes partial matches even when an error reports ErrIncomplete.
+// Result may include partial matches even when an error reports ErrIncomplete.
 // Truncated means more conversations matched than Limit allowed. Sources
 // distinguishes skipped, missing, and unsupported histories from searched ones.
 type Result struct {
@@ -563,10 +568,9 @@ func (c Catalog) List(ctx context.Context, query ListQuery) (Result, error) {
 	return c.run(ctx, &s)
 }
 
-// Stream calls yield with each matching conversation as soon as it is found, in
-// discovery order rather than Sort order. Returning false stops the search
-// without error. The returned Result carries coverage and diagnostics but no
-// matches. Sort and Limit must be zero.
+// Stream calls yield with each matching conversation in scan order rather than
+// Sort order. Returning false stops further yields. The returned Result carries
+// coverage and diagnostics but no matches. Sort and Limit must be zero.
 func (c Catalog) Stream(ctx context.Context, query Query, yield func(Match) bool) (Result, error) {
 	if query.Limit != 0 || query.Sort != "" {
 		return Result{
@@ -595,10 +599,10 @@ func (c Catalog) Stream(ctx context.Context, query Query, yield func(Match) bool
 
 // LastMessage returns the last message with role, user or assistant, of the
 // conversation sessionID in the catalog's sources. It reads the sources
-// directly instead of the index, so it sees what the harness wrote last; name
-// the conversation's transcript as the only source to read just that file.
-// Text parts of one native message are joined with newlines. found is false
-// when the conversation has no such message or is not in the sources.
+// directly instead of the index, in source scan order; name the conversation's
+// transcript as the only source to read just that file. Text parts sharing a
+// nonempty message ID are joined with newlines. found is false when the
+// conversation has no such message or is not in the sources.
 func (c Catalog) LastMessage(
 	ctx context.Context,
 	sessionID string,
@@ -634,8 +638,8 @@ func (c Catalog) LastMessage(
 // Refresh brings the disposable index up to date with the catalog's sources
 // without searching, then compacts what it wrote. It returns
 // ErrIndexUnavailable when the index cannot be used.
-// Completed and partial refreshes publish RefreshStatus. A status write failure
-// is returned without undoing committed index changes.
+// Completed and partial refreshes publish RefreshStatus when the index remains
+// usable. A status write failure is returned without undoing committed changes.
 func (c Catalog) Refresh(ctx context.Context) (Result, error) {
 	var s search
 

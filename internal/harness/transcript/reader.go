@@ -51,7 +51,8 @@ type Conversation struct {
 	ParentSessionID string    `json:"parent_session_id,omitempty"`
 	Messages        int       `json:"messages"`
 	CreatedAt       time.Time `json:"created_at,omitzero"`
-	// UpdatedAt falls back to the transcript's modification time when no record has a timestamp.
+	// UpdatedAt falls back to the file's modification time for JSONL and document
+	// transcripts when neither timestamp is recorded.
 	UpdatedAt time.Time `json:"updated_at,omitzero"`
 }
 

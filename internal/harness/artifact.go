@@ -97,8 +97,8 @@ func ParseArtifactIdentity(content string) (ArtifactIdentity, bool) {
 }
 
 // ParseReporterIdentities returns the source and version of each report
-// command in content that names its reporter, in order. Version is zero for a
-// command without a reporter version.
+// command in content that names its reporter, in order. Version is zero when no
+// reporter version precedes the reporter.
 func ParseReporterIdentities(content string) []ArtifactIdentity {
 	var (
 		reporters []ArtifactIdentity

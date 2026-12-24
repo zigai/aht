@@ -44,8 +44,8 @@ var (
 	emptyPayloadDefaults harness.PayloadDefaults
 	emptyHookResult      harness.HookResult
 
-	// tokenPunctuation strips separators so that names and aliases match without
-	// punctuation, mirroring the documented contract of adapters.Parse.
+	// tokenPunctuation strips the separators and punctuation accepted when
+	// matching harness names and aliases.
 	tokenPunctuation = strings.NewReplacer(
 		" ", "",
 		".", "",
@@ -125,8 +125,8 @@ func All() []harness.Adapter {
 
 // NativeCatalog lists sessions from every adapter with a native provider.
 // Successful and partial provider results are retained when another provider
-// fails. An unavailable provider is expected on hosts that do not run it and is
-// therefore omitted without degrading the result.
+// fails. [harness.ErrCatalogUnavailable] suppresses an expected provider error
+// without degrading the result, while keeping any rows it returned.
 func NativeCatalog(ctx context.Context) ([]NativeCatalogEntry, error) {
 	return nativeCatalog(ctx, adapters)
 }

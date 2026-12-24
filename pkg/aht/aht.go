@@ -18,7 +18,7 @@ const (
 	// ModeRealtimeOnly connects strictly to the broker socket, failing if offline.
 	ModeRealtimeOnly Mode = client.ModeRealtimeOnly
 
-	// ModeDurableOnly reads directly from the on-disk registry file.
+	// ModeDurableOnly uses the on-disk registry file directly; Subscribe is unavailable.
 	ModeDurableOnly Mode = client.ModeDurableOnly
 
 	PresenceLive Presence = registry.PresenceLive
@@ -127,7 +127,7 @@ var (
 	// ErrSessionRequired means no session reference was given: a registry ID,
 	// registry ID prefix, native session ID, or session path.
 	ErrSessionRequired = client.ErrSessionRequired
-	// ErrObservationConflict means an incoming observation contradicts or precedes accepted evidence.
+	// ErrObservationConflict means an observation conflicts with accepted evidence or reporter sequencing.
 	ErrObservationConflict = registry.ErrObservationConflict
 
 	ErrInvalidObservation = registry.ErrInvalidObservation
@@ -216,7 +216,7 @@ type (
 
 	ObservationIdentity = registry.ObservationIdentity
 
-	// Summary represents aggregate session counts for a terminal session.
+	// Summary represents aggregate session counts for one session group.
 	Summary = registry.Summary
 
 	SummaryGroupBy = registry.SummaryGroupBy
@@ -225,7 +225,7 @@ type (
 
 	GroupedSummarizer = registry.GroupedSummarizer
 
-	// Subscription streams immutable state snapshots from the realtime broker.
+	// Subscription streams independently owned state snapshots from the realtime broker.
 	Subscription = broker.Subscription
 
 	Store = registry.Store

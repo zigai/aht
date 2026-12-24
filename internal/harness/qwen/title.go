@@ -111,8 +111,8 @@ func readSessionTitle(sessionID string, path string) (string, error) {
 	return scanTitleWindow(file, 0, sessionID)
 }
 
-// scanTitleWindow returns the last title in the window starting at offset.
-// Lines cut by the window edges fail to decode and are skipped.
+// scanTitleWindow returns the last nonempty title for sessionID in the window
+// starting at offset. Lines that do not decode as a matching record are skipped.
 func scanTitleWindow(file *os.File, offset int64, sessionID string) (string, error) {
 	buffer := make([]byte, titleWindowBytes)
 

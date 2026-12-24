@@ -17,7 +17,7 @@ var (
 // Store routes operations through the realtime broker and falls back to the
 // durable snapshot when the broker is offline. The fallback keeps one-shot CLI
 // use functional; a running broker remains the authoritative hot path.
-// Observations alone may also be retried once after a sent request loses its
+// Observations alone may also be retried once after a request attempt loses its
 // reply; equivalent accepted evidence makes that retry idempotent.
 type Store struct {
 	client   *Client

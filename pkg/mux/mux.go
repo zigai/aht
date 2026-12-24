@@ -19,10 +19,11 @@ import (
 //   - LocationFromEnv returns the pane a process environment places the process
 //     in, or an empty location when the environment does not name one.
 //   - ListPanes enumerates live panes for this multiplexer. processes is the
-//     caller's current process snapshot, or nil to let the driver list them.
-//     If the multiplexer binary is not installed or no active server/session exists,
-//     it returns nil, nil. A non-nil error indicates an operational failure.
-//   - CapturePane captures the visible terminal screen and title of the given pane.
+//     caller's current process snapshot, or nil; drivers may use it to skip
+//     probing. If the multiplexer binary is not installed or no active
+//     server/session exists, it returns nil, nil. A non-nil error indicates an
+//     operational failure.
+//   - CapturePane captures the visible terminal screen of the given pane.
 //   - Presence reports whether location is still a live pane. Drivers that
 //     cannot check a single pane return [registry.PresenceUnknown].
 //   - SamePane reports whether two locations of this multiplexer name the same
@@ -39,7 +40,7 @@ type Driver interface {
 }
 
 // Interrupter is an optional capability interface for multiplexers that
-// support sending interrupt signals directly to a multiplexer pane.
+// support sending an interrupt key directly to a multiplexer pane.
 type Interrupter interface {
 	SendInterrupt(ctx context.Context, serverIdentity, paneID string) error
 }
@@ -57,7 +58,7 @@ type Submitter interface {
 }
 
 // BatchCapturer is an optional capability interface for multiplexers that
-// capture several panes in one round trip.
+// capture several panes together.
 type BatchCapturer interface {
 	// CapturePanes returns one capture per pane, in the given order.
 	CapturePanes(ctx context.Context, panes []Pane) []ScreenCapture
@@ -113,7 +114,8 @@ type (
 	ScreenCaptureFunc func(context.Context, Pane) (ScreenSnapshot, error)
 )
 
-// BoundBottomLines normalizes line endings, strips any trailing empty line, and returns at most limit bottom lines.
+// BoundBottomLines normalizes line endings, drops one trailing empty line, and
+// returns at most limit bottom lines (all when limit is nonpositive).
 func BoundBottomLines(text string, limit int) []string {
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	text = strings.ReplaceAll(text, "\r", "\n")

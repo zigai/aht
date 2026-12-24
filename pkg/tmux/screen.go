@@ -25,8 +25,8 @@ func CapturePane(ctx context.Context, pane Pane) (mux.ScreenSnapshot, error) {
 	return capture.Snapshot, capture.Err
 }
 
-// CapturePanes captures the given panes with one tmux call per server. The
-// result holds one capture per pane, in the given order.
+// CapturePanes captures the given panes with one tmux call per distinct server
+// identity. The result holds one capture per pane, in the given order.
 func CapturePanes(ctx context.Context, panes []Pane) []mux.ScreenCapture {
 	captures := make([]mux.ScreenCapture, len(panes))
 	byServer := make(map[string][]int)

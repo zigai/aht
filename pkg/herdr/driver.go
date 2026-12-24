@@ -44,8 +44,8 @@ func (d Driver) LocationFromEnv(env func(string) string) registry.Location {
 	return locationFromEnv(env)
 }
 
-// ListPanes enumerates live Herdr panes. When a process snapshot is supplied,
-// it skips probing when no Herdr process is running.
+// ListPanes enumerates live Herdr panes. With the default runner and a process
+// snapshot, it skips probing when no Herdr process is running.
 func (d Driver) ListPanes(ctx context.Context, processes []mux.Process) ([]mux.Pane, error) {
 	if processes != nil && d.ListOptions.Run == nil && !hasHerdrProcess(processes) {
 		return nil, nil

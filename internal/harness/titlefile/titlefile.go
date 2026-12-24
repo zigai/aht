@@ -19,7 +19,7 @@ var (
 	ErrRecordTooLarge = errors.New("title record exceeds 64 KiB")
 )
 
-// Open rejects directories and special files before reading metadata.
+// Open returns a handle only when path is a regular file.
 func Open(path string) (*os.File, error) {
 	return openRegularFile(path)
 }

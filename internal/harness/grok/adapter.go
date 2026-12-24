@@ -80,7 +80,7 @@ func (grokHarness) PayloadCompatible(rawPayload json.RawMessage) bool {
 }
 
 // Grok fires a second Stop at session end, at the same time as SessionEnd.
-// Only a Stop with reason end_turn ends a turn.
+// Stop payloads with reason channel_closed or shutdown are that teardown.
 func (grokHarness) IsTeardownPayload(event string, payload map[string]any) bool {
 	if !strings.EqualFold(event, "Stop") {
 		return false

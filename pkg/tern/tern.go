@@ -122,7 +122,8 @@ type surfaceCapture struct {
 	Text  *string     `json:"text"`
 }
 
-// FindExecutable locates the tern CLI binary, preferring tern.com on Windows.
+// FindExecutable locates the tern CLI binary, falling back to well-known paths
+// (tern.com before tern.exe on Windows).
 func FindExecutable(lookPath func(string) (string, error)) (string, bool) {
 	if lookPath == nil {
 		lookPath = exec.LookPath
