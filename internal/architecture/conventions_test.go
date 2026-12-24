@@ -511,7 +511,7 @@ func visitRepository(t *testing.T, include func(string) bool, visit func(string,
 	}
 }
 
-func TestSourcesSupportLinuxOrDarwin(t *testing.T) {
+func TestSourcesSupportTargetPlatforms(t *testing.T) {
 	t.Parallel()
 	visitGo(t, func(path string, data []byte) {
 		if strings.HasSuffix(path, "_other.go") || strings.HasSuffix(path, "_other_test.go") {

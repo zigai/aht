@@ -33,7 +33,7 @@ func readTranscriptDocument(ctx context.Context, t *transcript.Decoder, data []b
 	t.Conversation.Title = transcript.Str(r, "title")
 
 	t.Conversation.GitBranch = ampBranch(transcript.Obj(r, "env"))
-	if dir := ampDirectory(transcript.Obj(r, "env")); dir != "" {
+	if dir := workspaceDir(transcript.Obj(r, "env")); dir != "" {
 		t.Conversation.CWD = dir
 		t.Conversation.ProjectRoot = dir
 	}
@@ -62,7 +62,7 @@ func parseAmpMessages(raw json.RawMessage) ([]transcript.Record, error) {
 	return messages, nil
 }
 
-func ampTree(env transcript.Record) transcript.Record {
+func initialTree(env transcript.Record) transcript.Record {
 	var trees []transcript.Record
 	if json.Unmarshal(transcript.Obj(env, "initial")["trees"], &trees) != nil || len(trees) == 0 {
 		return nil
@@ -72,7 +72,7 @@ func ampTree(env transcript.Record) transcript.Record {
 }
 
 func ampBranch(env transcript.Record) string {
-	ref := transcript.Str(transcript.Obj(ampTree(env), "repository"), "ref")
+	ref := transcript.Str(transcript.Obj(initialTree(env), "repository"), "ref")
 	if branch, ok := strings.CutPrefix(ref, "refs/heads/"); ok {
 		return branch
 	}
@@ -80,8 +80,8 @@ func ampBranch(env transcript.Record) string {
 	return ""
 }
 
-func ampDirectory(env transcript.Record) string {
-	uri := transcript.Str(ampTree(env), "uri")
+func workspaceDir(env transcript.Record) string {
+	uri := transcript.Str(initialTree(env), "uri")
 	if dir, ok := strings.CutPrefix(uri, "file://"); ok {
 		return dir
 	}

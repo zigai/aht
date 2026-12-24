@@ -24,8 +24,8 @@ const (
 )
 
 var (
-	ErrNotInTmux         = errors.New("not inside tmux")
-	errMissingTmuxPaneID = errors.New("missing tmux pane id")
+	ErrNotInTmux     = errors.New("not inside tmux")
+	errMissingPaneID = errors.New("missing tmux pane id")
 )
 
 type Pane struct {
@@ -130,7 +130,7 @@ func PanePresence(ctx context.Context, location registry.Location) (registry.Pre
 		return registry.PresenceUnknown, nil
 	}
 
-	panes, err := queryServerPanesGotmux(ctx, serverSpec{Identity: location.ServerID})
+	panes, err := queryServerPanesGotmux(ctx, serverSpec{identity: location.ServerID})
 	if errors.Is(err, gotmux.ErrNoServer) {
 		return registry.PresenceGone, nil
 	}
@@ -149,7 +149,7 @@ func PanePresence(ctx context.Context, location registry.Location) (registry.Pre
 }
 
 func ListPanesWithOptions(ctx context.Context, opts ListOptions) ([]Pane, error) {
-	return listPanesWithOptions(ctx, opts, queryServerPanesGotmux)
+	return listServerPanes(ctx, opts, queryServerPanesGotmux)
 }
 
 func SendInterrupt(ctx context.Context, serverIdentity string, paneID string) error {
@@ -158,7 +158,7 @@ func SendInterrupt(ctx context.Context, serverIdentity string, paneID string) er
 
 func SendKeys(ctx context.Context, serverIdentity string, paneID string, keys ...string) error {
 	if strings.TrimSpace(paneID) == "" {
-		return errMissingTmuxPaneID
+		return errMissingPaneID
 	}
 
 	if len(keys) == 0 {
@@ -184,7 +184,7 @@ func SendKeys(ctx context.Context, serverIdentity string, paneID string, keys ..
 
 func SubmitText(ctx context.Context, serverIdentity string, paneID string, text string) error {
 	if strings.TrimSpace(paneID) == "" {
-		return errMissingTmuxPaneID
+		return errMissingPaneID
 	}
 
 	if text == "" {
@@ -222,7 +222,7 @@ func resolvePaneHandle(serverIdentity string, paneID string) (gotmux.Pane, error
 	return pane, nil
 }
 
-func listPanesWithOptions(
+func listServerPanes(
 	ctx context.Context,
 	opts ListOptions,
 	query func(context.Context, serverSpec) ([]Pane, error),
@@ -269,14 +269,14 @@ func listPanesWithOptions(
 			if !errors.Is(queryErr, gotmux.ErrNoServer) {
 				queryErrors = append(
 					queryErrors,
-					fmt.Errorf("tmux server %q: %w", server.Identity, queryErr),
+					fmt.Errorf("tmux server %q: %w", server.identity, queryErr),
 				)
 			}
 
 			continue
 		}
 
-		panes = appendCanonicalPanes(panes, serverPanes, server.Identity, seenPanes)
+		panes = appendCanonicalPanes(panes, serverPanes, server.identity, seenPanes)
 	}
 
 	return panes, errors.Join(queryErrors...)
@@ -307,12 +307,12 @@ func resolveCurrentWindow(info gotmux.CurrentInfo) (string, string, string) {
 		if name == "" {
 			name = link.WindowName
 		}
-	} else if windex, ok := info.Pane.WindowIndex.Get(); ok {
-		index = strconv.Itoa(windex)
+	} else if windowIndex, ok := info.Pane.WindowIndex.Get(); ok {
+		index = strconv.Itoa(windowIndex)
 	}
 
-	if wname, ok := info.Pane.WindowName.Get(); ok && name == "" {
-		name = wname
+	if windowName, ok := info.Pane.WindowName.Get(); ok && name == "" {
+		name = windowName
 	}
 
 	return windowID, index, name
@@ -428,7 +428,7 @@ func programStatus(p gotmux.PaneInfo) *mux.ProgramStatus {
 func queryServerPanesGotmux(ctx context.Context, server serverSpec) ([]Pane, error) {
 	s := server.client
 	if s == nil {
-		cfg, err := gotmuxConfigForIdentity(server.Identity)
+		cfg, err := gotmuxConfigForIdentity(server.identity)
 		if err != nil {
 			return nil, err
 		}
@@ -446,7 +446,7 @@ func queryServerPanesGotmux(ctx context.Context, server serverSpec) ([]Pane, err
 
 	serverPanes := make([]Pane, 0, len(paneInfos))
 	for _, p := range paneInfos {
-		serverPanes = append(serverPanes, paneFromGotmux(p, server.Identity))
+		serverPanes = append(serverPanes, paneFromGotmux(p, server.identity))
 	}
 
 	return serverPanes, nil
@@ -489,9 +489,9 @@ func tmuxServerSocket(tmuxEnv string) string {
 
 func locationFromEnv(env Env) registry.Location {
 	if env.TMUX == "" && env.TMUXPane == "" {
-		var tmux registry.Location
+		var empty registry.Location
 
-		return tmux
+		return empty
 	}
 
 	return registry.Location{

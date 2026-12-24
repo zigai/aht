@@ -147,9 +147,10 @@ func (s *Journal) transact(ctx context.Context, entry journalEntry) (journalResu
 }
 
 func (s *Journal) transactLocked(ctx context.Context, entry journalEntry) (journalResult, error) {
+	files := newStoreFiles(s.path)
 	if entry.Reset {
 		cleared := s.resetCleared(ctx)
-		_, result, err := resetJournalSnapshot(ctx, s.path, entry.ReceivedAt, 0, cleared)
+		_, result, err := files.resetJournalSnapshot(ctx, entry.ReceivedAt, 0, cleared)
 
 		return result, err
 	}
@@ -159,7 +160,7 @@ func (s *Journal) transactLocked(ctx context.Context, entry journalEntry) (journ
 		return journalResult{}, err
 	}
 
-	entries, err := readJournal(s.path)
+	entries, err := files.readJournal()
 	if err != nil {
 		return journalResult{}, err
 	}
@@ -183,16 +184,16 @@ func (s *Journal) transactLocked(ctx context.Context, entry journalEntry) (journ
 		return journalResult{}, fmt.Errorf("updating registry: %w", err)
 	}
 
-	owner, err := tryStoreLock(ownerLockPath(s.path))
+	owner, err := openOwnerLock(ownerLockPath(s.path))
 	if err != nil && !errors.Is(err, ErrStoreOwned) {
 		return journalResult{}, err
 	}
 
 	if owner != nil {
-		return result, closeStoreLock(owner, persistSnapshot(s.path, snap))
+		return result, closeStoreLock(owner, files.persistSnapshot(snap))
 	}
 
-	if err := appendJournal(s.path, entry); err != nil {
+	if err := files.appendJournal(entry); err != nil {
 		return journalResult{}, err
 	}
 
@@ -207,7 +208,7 @@ func (s *Journal) resetCleared(ctx context.Context) int {
 		return -1
 	}
 
-	entries, err := readJournal(s.path)
+	entries, err := newStoreFiles(s.path).readJournal()
 	if err != nil {
 		return -1
 	}
@@ -305,8 +306,22 @@ func (r Reducer) foldJournal(
 	return nil
 }
 
-func readJournal(path string) ([]decodedJournalEntry, error) {
-	data, err := readSnapshotFile(journalPath(path))
+type storeFiles struct {
+	path        string
+	dir         string
+	journalPath string
+}
+
+func newStoreFiles(path string) storeFiles {
+	return storeFiles{
+		path:        path,
+		dir:         filepath.Dir(path),
+		journalPath: journalPath(path),
+	}
+}
+
+func (f storeFiles) readJournal() ([]decodedJournalEntry, error) {
+	data, err := readSnapshotFile(f.journalPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -341,8 +356,8 @@ func decodeJournal(data []byte) ([]decodedJournalEntry, int, error) {
 	return entries, len(data), nil
 }
 
-func appendJournal(path string, entry journalEntry) error {
-	written, err := writeJournalEntry(path, entry)
+func (f storeFiles) appendJournal(entry journalEntry) error {
+	written, err := f.writeJournalEntry(entry)
 	if err != nil {
 		return err
 	}
@@ -350,7 +365,7 @@ func appendJournal(path string, entry journalEntry) error {
 	return written.sync()
 }
 
-func writeJournalEntry(path string, entry journalEntry) (journalWrite, error) {
+func (f storeFiles) writeJournalEntry(entry journalEntry) (journalWrite, error) {
 	data, err := json.Marshal(entry)
 	if err != nil {
 		return journalWrite{}, fmt.Errorf("encoding journal: %w", err)
@@ -358,14 +373,14 @@ func writeJournalEntry(path string, entry journalEntry) (journalWrite, error) {
 
 	data = append(data, '\n')
 
-	created, err := journalMissing(path)
+	created, err := f.journalMissing()
 	if err != nil {
 		return journalWrite{}, err
 	}
 
 	file, err := registryFSFor(
-		path,
-	).OpenFile(journalPath(path), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+		f.path,
+	).OpenFile(f.journalPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 	if err != nil {
 		return journalWrite{}, fmt.Errorf("opening journal: %w", err)
 	}
@@ -377,7 +392,7 @@ func writeJournalEntry(path string, entry journalEntry) (journalWrite, error) {
 	written := journalWrite{file: file, dir: ""}
 	// The directory entry needs syncing only when the journal file is new.
 	if created {
-		written.dir = filepath.Dir(path)
+		written.dir = f.dir
 	}
 
 	return written, nil
@@ -408,8 +423,8 @@ func (w journalWrite) sync() error {
 	return syncDir(w.dir)
 }
 
-func journalMissing(path string) (bool, error) {
-	_, err := registryFSFor(path).Lstat(journalPath(path))
+func (f storeFiles) journalMissing() (bool, error) {
+	_, err := registryFSFor(f.path).Lstat(f.journalPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return true, nil
 	}
@@ -442,21 +457,21 @@ func writeJournal(file registryFile, data []byte) error {
 	return nil
 }
 
-func persistSnapshot(path string, snap snapshot) error {
+func (f storeFiles) persistSnapshot(snap snapshot) error {
 	data, err := encodeSnapshot(snap)
 	if err != nil {
 		return err
 	}
 
-	return persistJournalSnapshot(path, data)
+	return f.persistJournalSnapshot(data)
 }
 
-func persistJournalSnapshot(path string, data []byte) error {
-	if err := writeRegistryAtomic(path, data); err != nil {
+func (f storeFiles) persistJournalSnapshot(data []byte) error {
+	if err := writeRegistryAtomic(f.path, data); err != nil {
 		return err
 	}
 
-	info, err := registryFSFor(path).Lstat(journalPath(path))
+	info, err := registryFSFor(f.path).Lstat(f.journalPath)
 	if err == nil && info.Size() == 0 {
 		return nil
 	}
@@ -468,8 +483,8 @@ func persistJournalSnapshot(path string, data []byte) error {
 	created := err != nil
 
 	file, err := registryFSFor(
-		path,
-	).OpenFile(journalPath(path), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+		f.path,
+	).OpenFile(f.journalPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("truncating journal: %w", err)
 	}
@@ -478,7 +493,7 @@ func persistJournalSnapshot(path string, data []byte) error {
 		return err
 	}
 
-	return syncDir(filepath.Dir(path))
+	return syncDir(f.dir)
 }
 
 func journalAppendOffset(file registryFile) (int64, error) {
@@ -558,14 +573,13 @@ func (r Reducer) replayJournal(
 	return candidate, rejected, nil
 }
 
-func resetJournalSnapshot(
+func (f storeFiles) resetJournalSnapshot(
 	ctx context.Context,
-	path string,
 	at time.Time,
 	sequence uint64,
 	cleared int,
 ) (snapshot, journalResult, error) {
-	sequence, cleared, err := resetJournalPosition(path, sequence, cleared)
+	sequence, cleared, err := f.resetJournalPosition(sequence, cleared)
 	if err != nil {
 		return snapshot{}, journalResult{}, err
 	}
@@ -596,11 +610,11 @@ func resetJournalSnapshot(
 
 	// Publish the reset before the checkpoint so crashes and a live owner
 	// cannot replay discarded entries or restore pre-reset memory.
-	if err := writeRegistryAtomic(journalPath(path), append(data, '\n')); err != nil {
+	if err := writeRegistryAtomic(f.journalPath, append(data, '\n')); err != nil {
 		return snapshot{}, journalResult{}, err
 	}
 
-	if err := persistSnapshot(path, snap); err != nil {
+	if err := f.persistSnapshot(snap); err != nil {
 		return snapshot{}, journalResult{}, err
 	}
 
@@ -678,13 +692,13 @@ func (r Reducer) replayObservation(
 	return next, dropped, nil
 }
 
-func resetJournalPosition(path string, sequence uint64, cleared int) (uint64, int, error) {
+func (f storeFiles) resetJournalPosition(sequence uint64, cleared int) (uint64, int, error) {
 	var header struct {
 		Sequence uint64                     `json:"journal_sequence"`
 		Sessions map[string]json.RawMessage `json:"sessions"`
 	}
 
-	data, err := readSnapshotFile(path)
+	data, err := readSnapshotFile(f.path)
 	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, ErrStoreTooLarge) {
 		return 0, 0, err
 	}
@@ -698,7 +712,7 @@ func resetJournalPosition(path string, sequence uint64, cleared int) (uint64, in
 
 	cleared = max(cleared, 0)
 
-	data, err = readSnapshotFile(journalPath(path))
+	data, err = readSnapshotFile(f.journalPath)
 	if err != nil && !errors.Is(err, os.ErrNotExist) && !errors.Is(err, ErrStoreTooLarge) {
 		return 0, 0, err
 	}

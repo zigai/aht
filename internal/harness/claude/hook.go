@@ -20,7 +20,7 @@ func (claudeHarness) HandleHook(
 ) (harness.HookResult, error) {
 	var observation registry.Observation
 
-	result := harness.HookResult{Report: observation, ReportOK: false, Response: map[string]any{}}
+	result := harness.HookResult{Report: observation, HasReport: false, Response: map[string]any{}}
 
 	event := invocation.Event
 	if event == "" {
@@ -36,7 +36,7 @@ func (claudeHarness) HandleHook(
 		return result, err
 	}
 
-	_, err = readSessionTitle(ctx, sessionID, path)
+	_, err = (titleSource{sessionID: sessionID, path: path}).read(ctx)
 
 	return result, err
 }

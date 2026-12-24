@@ -43,7 +43,8 @@ func (claudeHarness) SessionTitles(
 			continue
 		}
 
-		title, err := readSessionTitle(ctx, identity.SessionID, identity.SessionPath)
+		title, err := (titleSource{sessionID: identity.SessionID, path: identity.SessionPath}).
+			read(ctx)
 		titles[i] = title
 
 		if err != nil {
@@ -54,12 +55,12 @@ func (claudeHarness) SessionTitles(
 	return titles, errors.Join(failures...)
 }
 
-func scanSessionTitle(
-	ctx context.Context,
-	reader io.Reader,
-	sessionID string,
-	state *titleScanState,
-) (string, error) {
+type titleScanner struct {
+	sessionID string
+	state     *titleScanState
+}
+
+func (s titleScanner) scan(ctx context.Context, reader io.Reader) (string, error) {
 	buffer, ok := titleScanBuffers.Get().(*[2 * titleRecordBytes]byte)
 	if !ok {
 		panic("invalid Claude title scanner buffer type")
@@ -67,7 +68,7 @@ func scanSessionTitle(
 	defer titleScanBuffers.Put(buffer)
 
 	retained := 0
-	offset := state.Offset
+	offset := s.state.Offset
 
 	for {
 		if err := ctx.Err(); err != nil {
@@ -78,27 +79,27 @@ func scanSessionTitle(
 		offset += int64(count)
 
 		chunk := buffer[:retained+count]
-		if state.Skipping {
+		if s.state.Skipping {
 			end := bytes.IndexByte(chunk, '\n')
 			if end < 0 {
 				chunk = chunk[:0]
 			} else {
 				chunk = chunk[end+1:]
-				state.Skipping = false
+				s.state.Skipping = false
 			}
 		}
 
 		end := bytes.LastIndexByte(chunk, '\n') + 1
-		if err := scanTitleChunk(ctx, chunk[:end], sessionID, state); err != nil {
+		if err := s.scanChunk(ctx, chunk[:end]); err != nil {
 			return "", fmt.Errorf("scan Claude session titles: %w", err)
 		}
 
 		tail := chunk[end:]
 
-		state.Offset = offset - int64(len(tail))
+		s.state.Offset = offset - int64(len(tail))
 		if len(tail) > titleRecordBytes {
-			state.Skipping = true
-			state.Offset = offset
+			s.state.Skipping = true
+			s.state.Offset = offset
 			retained = 0
 		} else {
 			retained = copy(buffer[:], tail)
@@ -112,22 +113,20 @@ func scanSessionTitle(
 			return "", fmt.Errorf("scan Claude session titles: %w", readErr)
 		}
 
-		return terminalSessionTitle(ctx, buffer[:retained], sessionID, state)
+		return s.terminalTitle(ctx, buffer[:retained])
 	}
 }
 
-func terminalSessionTitle(
-	ctx context.Context,
-	tail []byte,
-	sessionID string,
-	state *titleScanState,
-) (string, error) {
+func (s titleScanner) terminalTitle(ctx context.Context, tail []byte) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("scan Claude session titles: %w", err)
 	}
 
-	terminal := *state
-	if err := scanTitleChunk(ctx, tail, sessionID, &terminal); err != nil {
+	terminal := *s.state
+	if err := (titleScanner{sessionID: s.sessionID, state: &terminal}).scanChunk(
+		ctx,
+		tail,
+	); err != nil {
 		return "", err
 	}
 
@@ -138,12 +137,7 @@ func terminalSessionTitle(
 	return terminal.Generated, nil
 }
 
-func scanTitleChunk(
-	ctx context.Context,
-	chunk []byte,
-	sessionID string,
-	state *titleScanState,
-) error {
+func (s titleScanner) scanChunk(ctx context.Context, chunk []byte) error {
 	for len(chunk) != 0 {
 		hint := bytes.Index(chunk, []byte(`-title"`))
 		if hint < 0 {
@@ -173,19 +167,19 @@ func scanTitleChunk(
 
 		var record transcript.Record
 		if json.Unmarshal(line, &record) != nil ||
-			transcript.Str(record, "sessionId") != sessionID {
+			transcript.Str(record, "sessionId") != s.sessionID {
 			continue
 		}
 
-		kind, title, ok := titleRecord(record)
+		kind, title, ok := parseTitleRecord(record)
 		if !ok {
 			continue
 		}
 
 		if kind == "custom-title" {
-			state.Manual = title
+			s.state.Manual = title
 		} else {
-			state.Generated = title
+			s.state.Generated = title
 		}
 	}
 

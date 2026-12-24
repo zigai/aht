@@ -24,7 +24,7 @@ const currentQueryFormat = `SELECT s.id AS session_id, s.title AS title, s.cwd A
  m.timestamp AS timestamp FROM sessions s JOIN messages m ON m.session_id=s.id`
 
 func transcriptQuery(ctx context.Context, db *sql.DB) (string, transcript.RowReader, error) {
-	var current, branch, model bool
+	var isCurrentSchema, hasBranch, hasModel bool
 
 	err := db.QueryRowContext(
 		ctx,
@@ -33,18 +33,18 @@ func transcriptQuery(ctx context.Context, db *sql.DB) (string, transcript.RowRea
  EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name='git_branch'),
  EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name='model')`,
 	).
-		Scan(&current, &branch, &model)
+		Scan(&isCurrentSchema, &hasBranch, &hasModel)
 	if err != nil {
 		return "", nil, fmt.Errorf("inspect Hermes schema: %w", err)
 	}
 
-	if current {
+	if isCurrentSchema {
 		var extra string
-		if branch {
+		if hasBranch {
 			extra += ",'git_branch',s.git_branch"
 		}
 
-		if model {
+		if hasModel {
 			extra += ",'model',s.model"
 		}
 
@@ -69,11 +69,11 @@ func readDatabaseRow(ctx context.Context, t *transcript.Decoder, row transcript.
 		return nil
 	}
 
-	timestamp := transcript.StoredTime(row.Timestamp)
+	timestamp := transcript.ParseStoredTime(row.Timestamp)
 
 	body := transcript.Str(r, "content")
 	if body == "" && role == "assistant" {
-		body = hermesReply(transcript.Str(r, "codex_message_items"))
+		body = extractReplyText(transcript.Str(r, "codex_message_items"))
 	}
 
 	t.Capture(ctx, role, body, row.MessageID, 0, timestamp)
@@ -89,7 +89,7 @@ func readDatabaseRow(ctx context.Context, t *transcript.Decoder, row transcript.
 	return nil
 }
 
-func hermesReply(encoded string) string {
+func extractReplyText(encoded string) string {
 	var items []transcript.Record
 	if json.Unmarshal([]byte(encoded), &items) != nil {
 		return ""

@@ -240,7 +240,7 @@ func (r *waitRun) nextEvent(ctx context.Context) (watchEvent, bool, waitStep) {
 }
 
 func (r *waitRun) observe(sessions []registry.Session) (WaitResult, bool, error) {
-	isInitial := !r.seenInitial
+	initial := !r.seenInitial
 	r.seenInitial = true
 
 	current, err := r.currentSession(sessions)
@@ -263,7 +263,7 @@ func (r *waitRun) observe(sessions []registry.Session) (WaitResult, bool, error)
 	}
 
 	if r.opts.StableFor == 0 {
-		return WaitResult{Session: *current, Initial: isInitial}, true, nil
+		return WaitResult{Session: *current, Initial: initial}, true, nil
 	}
 
 	r.holdCandidate(current)

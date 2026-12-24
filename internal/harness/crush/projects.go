@@ -76,7 +76,7 @@ func (project crushProject) databasePath() string {
 	return filepath.Join(filepath.Clean(dataDir), databaseName)
 }
 
-func projectDatabases(projects []crushProject) []string {
+func projectDatabasePaths(projects []crushProject) []string {
 	seen := make(map[string]bool, len(projects))
 
 	databases := make([]string, 0, len(projects))

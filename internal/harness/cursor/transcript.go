@@ -29,7 +29,7 @@ func (cursorHarness) Transcript() transcript.Reader {
 		SkipFile:       skipTranscriptFile,
 		SourceMetadata: transcriptSourceMetadata,
 		Initialize:     initializeTranscript,
-		Extra:          transcriptExtra,
+		ExtraStamp:     transcriptExtra,
 		Record:         readTranscriptRecord,
 		UserParts:      userQueryParts,
 	}

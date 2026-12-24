@@ -11,8 +11,8 @@ func WriteFileAtomicMode(
 	path string,
 	data []byte,
 	mode os.FileMode,
-	createDirError string,
-	writeError string,
+	createDirLabel string,
+	writeLabel string,
 ) error {
 	targetPath := path
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
@@ -21,7 +21,7 @@ func WriteFileAtomicMode(
 
 	dir := filepath.Dir(targetPath)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("%s: %w", createDirError, err)
+		return fmt.Errorf("%s: %w", createDirLabel, err)
 	}
 
 	temp, err := os.CreateTemp(dir, filepath.Base(targetPath)+".tmp-*")
@@ -46,7 +46,7 @@ func WriteFileAtomicMode(
 	}
 
 	if _, err := temp.Write(data); err != nil {
-		return fmt.Errorf("%s: %w", writeError, err)
+		return fmt.Errorf("%s: %w", writeLabel, err)
 	}
 
 	if err := temp.Sync(); err != nil {
@@ -58,7 +58,7 @@ func WriteFileAtomicMode(
 	}
 
 	if err := os.Rename(tempPath, targetPath); err != nil {
-		return fmt.Errorf("%s: %w", writeError, err)
+		return fmt.Errorf("%s: %w", writeLabel, err)
 	}
 
 	keep = true

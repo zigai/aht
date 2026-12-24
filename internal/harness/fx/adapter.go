@@ -194,25 +194,25 @@ func fxResumeSessionID(args []string) string {
 
 		if arg == harness.ResumeFlag || arg == "-r" {
 			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				return validResumeToken(args[i+1])
+				return cleanSessionID(args[i+1])
 			}
 
 			return ""
 		}
 
 		if value, ok := strings.CutPrefix(arg, harness.ResumeFlag+"="); ok {
-			return validResumeToken(value)
+			return cleanSessionID(value)
 		}
 
 		if arg == "session" && i+2 < len(args) && args[i+1] == "resume" {
-			return validResumeToken(args[i+2])
+			return cleanSessionID(args[i+2])
 		}
 	}
 
 	return ""
 }
 
-func validResumeToken(value string) string {
+func cleanSessionID(value string) string {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || trimmed == "." || trimmed == ".." ||
 		strings.EqualFold(trimmed, "last") ||
@@ -240,7 +240,7 @@ func fxHomeFrom(home string) string {
 }
 
 func fxSessionPath(sessionID string) string {
-	cleanID := validResumeToken(sessionID)
+	cleanID := cleanSessionID(sessionID)
 	if cleanID == "" {
 		return ""
 	}

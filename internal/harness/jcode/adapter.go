@@ -88,7 +88,7 @@ func (adapter jcodeHarness) InstallPlan(binary string) (harness.InstallPlan, err
 				Source:      jcodeIntegrationSource,
 				Label:       "jcode hooks",
 				ConfigLabel: "jcode config",
-				Identity:    definition.Identity(),
+				Identity:    definition.ArtifactIdentity(),
 				Merge: func(config map[string]any, isManaged func(string) bool) (bool, error) {
 					return mergeHooks(config, binary, definition.ID, isManaged)
 				},
@@ -129,9 +129,9 @@ func (adapter jcodeHarness) HandleHook(
 	report, ok := buildHookObservation(adapter.Definition(), event, payload, raw)
 
 	return harness.HookResult{
-		Report:   report,
-		ReportOK: ok,
-		Response: nil,
+		Report:    report,
+		HasReport: ok,
+		Response:  nil,
 	}, nil
 }
 
@@ -160,21 +160,21 @@ func jcodeResumeSessionID(args []string) string {
 
 		if arg == harness.ResumeFlag {
 			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				return validSessionID(args[i+1])
+				return cleanSessionID(args[i+1])
 			}
 
 			return ""
 		}
 
 		if value, ok := strings.CutPrefix(arg, harness.ResumeFlag+"="); ok {
-			return validSessionID(value)
+			return cleanSessionID(value)
 		}
 	}
 
 	return ""
 }
 
-func validSessionID(value string) string {
+func cleanSessionID(value string) string {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" || trimmed == "." || trimmed == ".." ||
 		strings.ContainsAny(trimmed, "/\\") || filepath.Base(trimmed) != trimmed {
@@ -586,7 +586,7 @@ func jcodeHomeFrom(home string) string {
 }
 
 func jcodeSessionPath(sessionID string) string {
-	cleanID := validSessionID(sessionID)
+	cleanID := cleanSessionID(sessionID)
 	if cleanID == "" {
 		return ""
 	}

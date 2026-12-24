@@ -156,7 +156,7 @@ func kiloDatabasePaths(ctx context.Context) ([]string, error) {
 
 	binary, err := exec.LookPath(kiloCommand)
 	if err == nil {
-		return kiloCommandDatabasePath(ctx, binary)
+		return kiloCommandDatabasePaths(ctx, binary)
 	}
 
 	if ctx.Err() != nil {
@@ -166,7 +166,7 @@ func kiloDatabasePaths(ctx context.Context) ([]string, error) {
 	return []string{paths.database}, nil
 }
 
-func kiloCommandDatabasePath(ctx context.Context, binary string) ([]string, error) {
+func kiloCommandDatabasePaths(ctx context.Context, binary string) ([]string, error) {
 	output, err := command.RunWithLimits(
 		ctx,
 		kiloTitleTimeout,

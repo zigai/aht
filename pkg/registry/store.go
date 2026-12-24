@@ -16,8 +16,7 @@ import (
 const StoreSchemaVersion = 4
 
 const (
-	storeSchemaVersion = StoreSchemaVersion
-	maxSnapshotBytes   = 64 << 20
+	maxSnapshotBytes = 64 << 20
 
 	// IntegrationActivityLease is the maximum age of a matching integration
 	// transition before multiplexer screen evidence becomes authoritative again.
@@ -128,7 +127,7 @@ func (s *FileStore) Get(ctx context.Context, id string) (Session, error) {
 		return Session{}, ErrSessionNotFound
 	}
 
-	session.SchemaVersion = storeSchemaVersion
+	session.SchemaVersion = StoreSchemaVersion
 	session.resolveDetail(s.reducer.rules.Policy(session.Harness), s.now().UTC())
 
 	return session, nil
@@ -192,7 +191,7 @@ func (s *FileStore) loadSnapshot() (snapshot, error) {
 		return snapshot{}, fmt.Errorf("%w: decoding snapshot version: %w", ErrCorruptStore, err)
 	}
 
-	if header.SchemaVersion != storeSchemaVersion {
+	if header.SchemaVersion != StoreSchemaVersion {
 		return snapshot{}, &UnsupportedSchemaError{Path: s.path, Version: header.SchemaVersion}
 	}
 
@@ -201,7 +200,7 @@ func (s *FileStore) loadSnapshot() (snapshot, error) {
 		return snapshot{}, fmt.Errorf("%w: parsing store %s: %w", ErrCorruptStore, s.path, err)
 	}
 
-	if snap.SchemaVersion != storeSchemaVersion {
+	if snap.SchemaVersion != StoreSchemaVersion {
 		return snapshot{}, &UnsupportedSchemaError{Path: s.path, Version: snap.SchemaVersion}
 	}
 
@@ -248,7 +247,7 @@ func readSnapshotFile(path string) ([]byte, error) {
 func newSnapshot() snapshot {
 	return snapshot{
 		JournalSequence: 0,
-		SchemaVersion:   storeSchemaVersion,
+		SchemaVersion:   StoreSchemaVersion,
 		UpdatedAt:       time.Time{},
 		Sessions:        make(map[string]Session),
 		EndedProcesses:  nil,

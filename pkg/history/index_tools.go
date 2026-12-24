@@ -60,7 +60,7 @@ func (index *historyIndex) findToolHits(
 			filesArgs,
 			func(id int64) {
 				hits := index.toolHits[id]
-				hits.files = true
+				hits.matchedFiles = true
 				index.toolHits[id] = hits
 			},
 		); err != nil {
@@ -81,7 +81,7 @@ func (index *historyIndex) findToolHits(
 			append(slices.Clone(args), string(names)),
 			func(id int64) {
 				hits := index.toolHits[id]
-				hits.tools = true
+				hits.matchedTools = true
 				index.toolHits[id] = hits
 			},
 		); err != nil {

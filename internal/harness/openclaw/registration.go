@@ -84,7 +84,7 @@ func (registration registration) Inspect(
 		return harness.PluginRegistrationMissing, fmt.Errorf(
 			"%w: %w",
 			errCLIRequired,
-			harness.CommandMissing(registration.command),
+			harness.NewCommandMissingError(registration.command),
 		)
 	}
 
@@ -124,7 +124,11 @@ func (registration registration) EnsureMutable(pluginDir string) error {
 	}
 
 	if _, err := exec.LookPath(registration.command); err != nil {
-		return fmt.Errorf("%w: %w", errCLIRequired, harness.CommandMissing(registration.command))
+		return fmt.Errorf(
+			"%w: %w",
+			errCLIRequired,
+			harness.NewCommandMissingError(registration.command),
+		)
 	}
 
 	return nil

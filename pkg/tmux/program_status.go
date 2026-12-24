@@ -103,7 +103,7 @@ func awaitProgramStatus(
 	defer cancel()
 
 	for {
-		err := readProgramStatus(waitCtx, wait, read, changed)
+		err := syncAndWait(waitCtx, wait, read, changed)
 
 		if waitCtx.Err() != nil {
 			return nil
@@ -115,24 +115,24 @@ func awaitProgramStatus(
 	}
 }
 
-func readProgramStatus(
+func syncAndWait(
 	ctx context.Context,
 	wait func(context.Context) error,
 	read func(context.Context) ([]mux.Pane, error),
 	changed func([]mux.Pane),
 ) error {
 	ctx, cancel := context.WithCancel(ctx)
-	wakeup := make(chan struct{})
+	done := make(chan struct{})
 
 	defer func() {
 		cancel()
-		<-wakeup
+		<-done
 	}()
 
 	var waitErr error
 
 	go func() {
-		defer close(wakeup)
+		defer close(done)
 
 		waitErr = wait(ctx)
 	}()
@@ -146,13 +146,13 @@ func readProgramStatus(
 		changed(panes)
 	}
 
-	<-wakeup
+	<-done
 
 	return waitErr
 }
 
 func serverPanes(ctx context.Context, serverIdentity string) ([]mux.Pane, error) {
-	listed, err := queryServerPanesGotmux(ctx, serverSpec{Identity: serverIdentity})
+	listed, err := queryServerPanesGotmux(ctx, serverSpec{identity: serverIdentity})
 	if err != nil {
 		return nil, err
 	}

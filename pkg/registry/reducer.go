@@ -218,7 +218,7 @@ func newSession(id string, harness Harness, now time.Time) Session {
 	return Session{
 		Incarnation:   incarnation,
 		IdentityState: IdentityProvisional,
-		SchemaVersion: storeSchemaVersion,
+		SchemaVersion: StoreSchemaVersion,
 		ID:            id,
 		Harness:       harness,
 		SessionID:     "",
@@ -290,7 +290,7 @@ func (r Reducer) applyObservation(
 
 	machine.apply(observation, r.rules.Policy(session.Harness), at)
 	session.resolveDetail(r.rules.Policy(session.Harness), receivedAt)
-	session.SchemaVersion = storeSchemaVersion
+	session.SchemaVersion = StoreSchemaVersion
 
 	session.UpdatedAt = maxTime(session.UpdatedAt, receivedAt)
 

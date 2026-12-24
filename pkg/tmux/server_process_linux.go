@@ -12,10 +12,10 @@ import (
 
 func isServerProcess(process mux.Process) bool {
 	return process.PID > 0 && len(process.Args) > 0 &&
-		(isTmuxServerComm(process.Name) || isTmuxServerArgs(process.Args))
+		(isServerComm(process.Name) || isServerArgs(process.Args))
 }
 
-func isTmuxServerArgs(args []string) bool {
+func isServerArgs(args []string) bool {
 	if len(args) == 0 {
 		return false
 	}
@@ -39,7 +39,7 @@ func isTmuxServerArgs(args []string) bool {
 	return false
 }
 
-func isTmuxServerComm(comm string) bool {
+func isServerComm(comm string) bool {
 	if strings.HasPrefix(comm, "tmux: server") {
 		return true
 	}

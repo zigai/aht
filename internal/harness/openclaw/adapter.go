@@ -102,7 +102,7 @@ func (adapter openclawHarness) InstallPlan(binary string) (harness.InstallPlan, 
 						),
 					},
 				},
-				Identity: definition.Identity(),
+				Identity: definition.ArtifactIdentity(),
 				Registration: newRegistration(
 					openclawCommand,
 					openclawPluginName,

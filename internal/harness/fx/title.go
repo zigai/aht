@@ -40,7 +40,7 @@ func (fxHarness) SessionTitles(
 		indexPath := indexPathForIdentity(identity)
 
 		if sessionID != "" && indexPath != "" {
-			if title := lookupIndexTitle(indexCache, indexPath, sessionID); title != "" {
+			if title := indexTitle(indexCache, indexPath, sessionID); title != "" {
 				titles[i] = title
 				continue
 			}
@@ -55,7 +55,7 @@ func (fxHarness) SessionTitles(
 }
 
 func sessionIDForIdentity(identity registry.ObservationIdentity) string {
-	if cleanID := validResumeToken(identity.SessionID); cleanID != "" {
+	if cleanID := cleanSessionID(identity.SessionID); cleanID != "" {
 		return cleanID
 	}
 
@@ -63,7 +63,7 @@ func sessionIDForIdentity(identity registry.ObservationIdentity) string {
 		return ""
 	}
 
-	return validResumeToken(filepath.Base(filepath.Dir(identity.SessionPath)))
+	return cleanSessionID(filepath.Base(filepath.Dir(identity.SessionPath)))
 }
 
 func indexPathForIdentity(identity registry.ObservationIdentity) string {
@@ -90,7 +90,7 @@ func logPathForIdentity(identity registry.ObservationIdentity) string {
 	return fxSessionPath(identity.SessionID)
 }
 
-func lookupIndexTitle(
+func indexTitle(
 	cache map[string]map[string]string,
 	indexPath string,
 	sessionID string,

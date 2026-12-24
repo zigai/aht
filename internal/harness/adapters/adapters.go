@@ -45,7 +45,7 @@ var (
 	emptyHookResult      harness.HookResult
 
 	// tokenPunctuation strips separators so that names and aliases match without
-	// punctuation, mirroring the documented contract of harness.Parse.
+	// punctuation, mirroring the documented contract of adapters.Parse.
 	tokenPunctuation = strings.NewReplacer(
 		" ", "",
 		".", "",
@@ -285,9 +285,9 @@ func ActivityFromPayload(
 	return activityAdapter.PayloadActivity(event, activity, payload, at), nil
 }
 
-// TeardownPayload reports whether rawPayload is a hook payload the harness
+// IsTeardownPayload reports whether rawPayload is a hook payload the harness
 // sends only while tearing a session down.
-func TeardownPayload(
+func IsTeardownPayload(
 	harnessID registry.Harness,
 	event string,
 	rawPayload json.RawMessage,
@@ -311,7 +311,7 @@ func TeardownPayload(
 		return false, fmt.Errorf("decoding hook payload: %w", err)
 	}
 
-	return teardownAdapter.TeardownPayload(event, payload), nil
+	return teardownAdapter.IsTeardownPayload(event, payload), nil
 }
 
 func PayloadCompatible(harnessID registry.Harness, rawPayload json.RawMessage) bool {

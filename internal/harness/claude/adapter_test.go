@@ -194,7 +194,7 @@ func TestLocationsFollowEnvironmentOverrides(t *testing.T) {
 				t.Setenv(test.variable, value)
 				locations, _ := adapters.LocationsFor(test.harness, "")
 
-				config := testharness.LocationPaths(locations, harness.LocationKindConfig)
+				config := testharness.GlobalLocationPaths(locations, harness.LocationKindConfig)
 				if len(config) == 0 || slices.ContainsFunc(config, func(path string) bool {
 					return !strings.HasPrefix(path, override+string(filepath.Separator)) &&
 						!strings.HasPrefix(path, "/etc/")

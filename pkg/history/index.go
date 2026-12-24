@@ -256,7 +256,7 @@ func openIndexReader(
 		return nil, indexUnavailable(fmt.Errorf("open history index: %w", err))
 	}
 
-	index, err := newHistoryIndex(ctx, path, sources, waiting)
+	index, err := connectHistoryIndex(ctx, path, sources, waiting)
 	if err != nil {
 		return nil, indexUnavailable(err)
 	}
@@ -333,7 +333,7 @@ func openIndexDatabase(
 		return nil, fmt.Errorf("close history index file: %w", err)
 	}
 
-	index, err := newHistoryIndex(ctx, path, sources, waiting)
+	index, err := connectHistoryIndex(ctx, path, sources, waiting)
 	if err != nil {
 		return nil, err
 	}
@@ -345,8 +345,8 @@ func openIndexDatabase(
 	return index, nil
 }
 
-// newHistoryIndex connects to the database at path without inspecting it.
-func newHistoryIndex(
+// connectHistoryIndex connects to the database at path without inspecting it.
+func connectHistoryIndex(
 	ctx context.Context,
 	path string,
 	sources []Source,

@@ -73,7 +73,7 @@ func (adapter gooseHarness) InstallPlan(binary string) (harness.InstallPlan, err
 					{Name: "hooks/hooks.json", JSONContent: gooseHookConfig()},
 					{Name: "scripts/report.sh", Content: gooseReportScript(binary, definition)},
 				},
-				Identity: definition.Identity(),
+				Identity: definition.ArtifactIdentity(),
 			}},
 		},
 	}, nil
@@ -165,7 +165,7 @@ func gooseReportScript(binary string, definition harness.Definition) string {
 		) + " >/dev/null 2>&1 || true"
 	}
 
-	return "#!/bin/sh\n" + definition.Identity().Marker("# ") + strings.Join([]string{
+	return "#!/bin/sh\n" + definition.ArtifactIdentity().Marker("# ") + strings.Join([]string{
 		"transition=${1:-}",
 		"event=${2:-}",
 		`if [ -z "$transition" ] || [ -z "$event" ]; then`,

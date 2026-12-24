@@ -956,10 +956,10 @@ func TestServerFreesClosedSubscriberSlot(t *testing.T) {
 	defer ticker.Stop()
 
 	for {
-		listCtx, listCancel := context.WithTimeout(ctx, 200*time.Millisecond)
+		listCtx, cancelList := context.WithTimeout(ctx, 200*time.Millisecond)
 		_, err := client.List(listCtx, registry.Filter{})
 
-		listCancel()
+		cancelList()
 
 		if err == nil {
 			return

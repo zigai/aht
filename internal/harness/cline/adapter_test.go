@@ -144,7 +144,7 @@ func TestClineDirectoryHoldsRulesSkillsAndWorkflows(t *testing.T) {
 		harness.LocationKindCommands,
 		harness.LocationKindInstructions,
 	} {
-		got := testharness.LocationPaths(locations, kind)
+		got := testharness.GlobalLocationPaths(locations, kind)
 		if !slices.ContainsFunc(
 			got,
 			func(path string) bool { return filepath.Dir(path) == override },
@@ -192,7 +192,7 @@ func TestLocationsFollowEnvironmentOverrides(t *testing.T) {
 
 				locations := New().Locations("")
 
-				config := testharness.LocationPaths(locations, harness.LocationKindConfig)
+				config := testharness.GlobalLocationPaths(locations, harness.LocationKindConfig)
 				if len(config) == 0 || slices.ContainsFunc(config, func(path string) bool {
 					return !strings.HasPrefix(path, override+string(filepath.Separator)) &&
 						!strings.HasPrefix(path, "/etc/")

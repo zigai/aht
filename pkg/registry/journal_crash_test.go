@@ -407,7 +407,7 @@ func testJournalCrashSequence(t *testing.T, mode string, ops []crashOperation) {
 	t.Cleanup(func() { registryFSByDir.Delete(dir) })
 
 	if mode == "append" {
-		owner, err := tryStoreLock(ownerLockPath(scenario.path))
+		owner, err := openOwnerLock(ownerLockPath(scenario.path))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -421,7 +421,7 @@ func testJournalCrashSequence(t *testing.T, mode string, ops []crashOperation) {
 
 	for index, op := range ops {
 		if mode == "mixed" && index%2 == 0 {
-			owner, err := tryStoreLock(ownerLockPath(scenario.path))
+			owner, err := openOwnerLock(ownerLockPath(scenario.path))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -546,7 +546,7 @@ func (s *crashScenario) recoverImage(image map[string][]byte) (snapshot, error) 
 		return snapshot{}, err
 	}
 
-	entries, err := readJournal(s.path)
+	entries, err := newStoreFiles(s.path).readJournal()
 	if err != nil {
 		return snapshot{}, err
 	}

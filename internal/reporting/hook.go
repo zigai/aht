@@ -43,7 +43,7 @@ func PrepareHook(
 		return harness.HookResult{}, fmt.Errorf("handling managed hook: %w", err)
 	}
 
-	if result.ReportOK {
+	if result.HasReport {
 		runtime := CollectRuntime(ctx, 0, false)
 		result.Report.SetProcess(processIdentity(id, runtime.Processes))
 

@@ -15,9 +15,9 @@ type HookInvocation struct {
 }
 
 type HookResult struct {
-	Report   registry.Observation
-	ReportOK bool
-	Response map[string]any
+	Report    registry.Observation
+	HasReport bool
+	Response  map[string]any
 }
 
 type HookAdapter interface {

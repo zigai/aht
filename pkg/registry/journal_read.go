@@ -71,7 +71,7 @@ func (s *FileStore) loadLocked(ctx context.Context, lock *storeLock) (snapshot, 
 		return snapshot{}, closeStoreLock(lock, err)
 	}
 
-	entries, err := readJournal(s.path)
+	entries, err := newStoreFiles(s.path).readJournal()
 	if err != nil {
 		return snapshot{}, closeStoreLock(lock, err)
 	}
@@ -84,19 +84,19 @@ func (s *FileStore) loadLocked(ctx context.Context, lock *storeLock) (snapshot, 
 }
 
 func (s *MemoryStore) lockCurrent(ctx context.Context) (func(), error) {
-	s.mu.RLock()
+	s.stateMu.RLock()
 
 	if s.owner != nil && s.filesUnchangedLocked() && s.detailsCurrentLocked() {
-		return s.mu.RUnlock, nil
+		return s.stateMu.RUnlock, nil
 	}
 
-	s.mu.RUnlock()
+	s.stateMu.RUnlock()
 
 	if err := s.lockCurrentExclusive(ctx); err != nil {
 		return nil, err
 	}
 
-	return s.mu.Unlock, nil
+	return s.stateMu.Unlock, nil
 }
 
 func (s *MemoryStore) lockCurrentExclusive(ctx context.Context) error {
@@ -105,9 +105,9 @@ func (s *MemoryStore) lockCurrentExclusive(ctx context.Context) error {
 			return fmt.Errorf("waiting for registry files: %w", err)
 		}
 
-		s.mu.Lock()
+		s.stateMu.Lock()
 		if s.owner == nil {
-			s.mu.Unlock()
+			s.stateMu.Unlock()
 			return ErrStoreClosed
 		}
 
@@ -117,12 +117,12 @@ func (s *MemoryStore) lockCurrentExclusive(ctx context.Context) error {
 		}
 
 		changed := s.currentFilesChanged()
-		// TryLock never waits, so trying it under s.mu keeps the lock order.
+		// TryLock never waits, so trying it under s.stateMu keeps the lock order.
 		if s.filesMu.TryLock() {
 			break
 		}
 
-		s.mu.Unlock()
+		s.stateMu.Unlock()
 
 		select {
 		case <-ctx.Done():
@@ -131,7 +131,7 @@ func (s *MemoryStore) lockCurrentExclusive(ctx context.Context) error {
 		}
 	}
 
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 
 	lock, err := openStoreLock(ctx, storeLockPath(s.path), nil)
 	if err != nil {
@@ -139,11 +139,11 @@ func (s *MemoryStore) lockCurrentExclusive(ctx context.Context) error {
 		return err
 	}
 
-	s.mu.Lock()
+	s.stateMu.Lock()
 
 	err = s.unlockFilesLocked(lock, s.drainLocked(ctx))
 	if err != nil {
-		s.mu.Unlock()
+		s.stateMu.Unlock()
 	}
 
 	return err
@@ -169,7 +169,7 @@ func (s *MemoryStore) lockFiles(ctx context.Context) (*storeLock, error) {
 		}
 
 		changed := s.currentFilesChanged()
-		// Acquire filesMu before s.mu; lockCurrent may hold s.mu across Lstat.
+		// Acquire filesMu before s.stateMu; lockCurrent may hold s.stateMu across Lstat.
 		if s.filesMu.TryLock() {
 			break
 		}
@@ -389,7 +389,7 @@ func (s *MemoryStore) unreadJournal(
 
 	readOffset := position.offset
 
-	data, err := readJournalFrom(path, readOffset)
+	data, err := newStoreFiles(s.path).readJournalFrom(readOffset)
 	if err != nil {
 		return nil, journalPosition{}, 0, err
 	}
@@ -400,8 +400,8 @@ func (s *MemoryStore) unreadJournal(
 	return entries, position, readOffset, err
 }
 
-func readJournalFrom(path string, offset int64) ([]byte, error) {
-	file, err := registryFSFor(path).Open(path)
+func (f storeFiles) readJournalFrom(offset int64) ([]byte, error) {
+	file, err := registryFSFor(f.journalPath).Open(f.journalPath)
 	if err != nil {
 		return nil, fmt.Errorf("reading journal: %w", err)
 	}
@@ -430,7 +430,7 @@ func readJournalFrom(path string, offset int64) ([]byte, error) {
 // journalWrittenLocked records that the whole journal is applied, which holds
 // after this owner appends to it or replaces it under the store lock.
 func (s *MemoryStore) journalWrittenLocked() error {
-	position, err := writtenJournalPosition(s.path)
+	position, err := newStoreFiles(s.path).writtenJournalPosition()
 	if err != nil {
 		return err
 	}
@@ -440,10 +440,8 @@ func (s *MemoryStore) journalWrittenLocked() error {
 	return nil
 }
 
-func writtenJournalPosition(path string) (journalPosition, error) {
-	path = journalPath(path)
-
-	info, err := registryFSFor(path).Lstat(path)
+func (f storeFiles) writtenJournalPosition() (journalPosition, error) {
+	info, err := registryFSFor(f.journalPath).Lstat(f.journalPath)
 	if errors.Is(err, os.ErrNotExist) {
 		return journalPosition{info: nil, offset: 0}, nil
 	}
@@ -464,7 +462,7 @@ func (s *MemoryStore) checkpointLocked(snap snapshot) error {
 	// A checkpoint that fails midway leaves a journal of unknown content.
 	s.journal = journalPosition{info: nil, offset: 0}
 
-	if err := persistJournalSnapshot(s.path, data); err != nil {
+	if err := newStoreFiles(s.path).persistJournalSnapshot(data); err != nil {
 		return err
 	}
 
@@ -488,10 +486,10 @@ func (s *MemoryStore) command(ctx context.Context, entry journalEntry) (journalR
 		return journalResult{}, err
 	}
 
-	s.mu.Lock()
+	s.stateMu.Lock()
 
 	pending, err := s.prepareCommandLocked(ctx, entry)
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 
 	// Readers see the state before this command until its files are synced.
 	var position journalPosition
@@ -499,8 +497,8 @@ func (s *MemoryStore) command(ctx context.Context, entry journalEntry) (journalR
 		position, err = s.writeCommand(ctx, &pending)
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 
 	if err == nil {
 		err = s.commitCommandLocked(&pending, position)
@@ -590,10 +588,10 @@ func (s *MemoryStore) writeCommand(
 	ctx context.Context,
 	pending *pendingCommand,
 ) (journalPosition, error) {
+	files := newStoreFiles(s.path)
 	if pending.entry.Reset {
-		candidate, result, err := resetJournalSnapshot(
+		candidate, result, err := files.resetJournalSnapshot(
 			ctx,
-			s.path,
 			pending.entry.ReceivedAt,
 			pending.entry.Sequence,
 			pending.cleared,
@@ -608,12 +606,12 @@ func (s *MemoryStore) writeCommand(
 		return journalPosition{info: nil, offset: 0}, nil
 	}
 
-	written, err := writeJournalEntry(s.path, pending.entry)
+	written, err := files.writeJournalEntry(pending.entry)
 	if err != nil {
 		return journalPosition{}, err
 	}
 
-	position, err := writtenJournalPosition(s.path)
+	position, err := files.writtenJournalPosition()
 	if err != nil {
 		return journalPosition{}, errors.Join(err, written.close())
 	}

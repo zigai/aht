@@ -39,7 +39,7 @@ func parseDarwinLsofCWD(output []byte) (map[int]string, error) {
 			pid = value
 		case 'n':
 			if pid > 0 && len(line) > 1 {
-				cwds[pid] = darwinLsofPath(line[1:])
+				cwds[pid] = resolveDarwinLsofPath(line[1:])
 			}
 		}
 	}
@@ -51,7 +51,7 @@ func parseDarwinLsofCWD(output []byte) (map[int]string, error) {
 	return cwds, nil
 }
 
-func darwinLsofPath(name string) string {
+func resolveDarwinLsofPath(name string) string {
 	decoded := decodeDarwinLsofName(name)
 	if decoded == name {
 		return name

@@ -181,7 +181,9 @@ func TestScanSessionTitleDropsCurrentTitleOnCancellationAndReadFailure(t *testin
 					reader.cancel = cancel
 				}
 
-				title, err := scanSessionTitle(ctx, reader, "native", &titleScanState{})
+				scanner := titleScanner{sessionID: "native", state: &titleScanState{}}
+
+				title, err := scanner.scan(ctx, reader)
 				if title != "" || !errors.Is(err, failure) {
 					t.Fatalf("title, error = %q, %v", title, err)
 				}
@@ -630,7 +632,7 @@ func TestTitleCacheRechecksSourceOnHit(t *testing.T) {
 				tt.replace(t, path)
 			}
 
-			title, err := readSessionTitle(t.Context(), "native", path)
+			title, err := (titleSource{sessionID: "native", path: path}).read(t.Context())
 			if title != "" || (err != nil) != tt.wantErr {
 				t.Fatalf(
 					"title, error = %q, %v; want empty title, error presence %t",
@@ -653,7 +655,7 @@ func TestTitleCacheRechecksCancellationOnHit(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	title, err := readSessionTitle(ctx, "native", path)
+	title, err := (titleSource{sessionID: "native", path: path}).read(ctx)
 	if title != "" || !errors.Is(err, context.Canceled) {
 		t.Fatalf("title, error = %q, %v; want empty title and cancellation", title, err)
 	}
@@ -666,12 +668,9 @@ func TestTitleScannerHandlesExact64KiBBoundaries(t *testing.T) {
 			record += strings.Repeat("x", size-len(record)-3) + "\"}\n"
 			body := record + `{"type":"ai-title","sessionId":"native","aiTitle":"Generated"}` + "\n"
 
-			title, err := scanSessionTitle(
-				t.Context(),
-				strings.NewReader(body),
-				"native",
-				&titleScanState{},
-			)
+			scanner := titleScanner{sessionID: "native", state: &titleScanState{}}
+
+			title, err := scanner.scan(t.Context(), strings.NewReader(body))
 			if title != "Generated" || err != nil {
 				t.Fatalf("title, error = %q, %v", title, err)
 			}
@@ -757,12 +756,9 @@ func TestTitleScannerRecordSizeLimit(t *testing.T) {
 
 			body := `{"type":"ai-title","sessionId":"native","aiTitle":"Generated"}` + "\n" + record
 
-			title, err := scanSessionTitle(
-				t.Context(),
-				strings.NewReader(body),
-				"native",
-				&titleScanState{},
-			)
+			scanner := titleScanner{sessionID: "native", state: &titleScanState{}}
+
+			title, err := scanner.scan(t.Context(), strings.NewReader(body))
 			if title != want || err != nil {
 				t.Fatalf("title length, error = %d, %v; want length %d", len(title), err, len(want))
 			}
@@ -810,12 +806,9 @@ func TestTitleScannerValidatesTopLevelJSONFields(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			body := `{"type":"ai-title","sessionId":"native","aiTitle":"Generated"}` + "\n" + tt.record + "\n"
 
-			title, err := scanSessionTitle(
-				t.Context(),
-				strings.NewReader(body),
-				"native",
-				&titleScanState{},
-			)
+			scanner := titleScanner{sessionID: "native", state: &titleScanState{}}
+
+			title, err := scanner.scan(t.Context(), strings.NewReader(body))
 			if title != tt.want || err != nil {
 				t.Fatalf("title, error = %q, %v; want %q", title, err, tt.want)
 			}
@@ -859,7 +852,7 @@ func TestTitleCacheRejectsUnreadableSourceAfterPrime(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	title, err := readSessionTitle(t.Context(), "native", path)
+	title, err := (titleSource{sessionID: "native", path: path}).read(t.Context())
 	if title != "" || !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("title, error = %q, %v; want empty title and permission error", title, err)
 	}

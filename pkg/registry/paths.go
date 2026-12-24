@@ -14,15 +14,15 @@ const (
 )
 
 func DefaultStateDir() string {
-	if value := stringsTrimmedEnv(StateDirEnv); value != "" {
+	if value := trimmedEnv(StateDirEnv); value != "" {
 		return value
 	}
 
-	if value := stringsTrimmedEnv("XDG_STATE_HOME"); value != "" {
+	if value := trimmedEnv("XDG_STATE_HOME"); value != "" {
 		return filepath.Join(value, "aht")
 	}
 
-	if home := stringsTrimmedEnv("HOME"); home != "" {
+	if home := trimmedEnv("HOME"); home != "" {
 		return filepath.Join(home, ".local", "state", "aht")
 	}
 
@@ -30,14 +30,14 @@ func DefaultStateDir() string {
 }
 
 func DefaultStorePath() string {
-	if value := stringsTrimmedEnv(StorePathEnv); value != "" {
+	if value := trimmedEnv(StorePathEnv); value != "" {
 		return value
 	}
 
 	return filepath.Join(DefaultStateDir(), "state.json")
 }
 
-func stringsTrimmedEnv(name string) string {
+func trimmedEnv(name string) string {
 	return strings.TrimSpace(os.Getenv(name))
 }
 

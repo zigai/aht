@@ -51,7 +51,7 @@ type fileStoreWatch struct {
 	directory         string
 	baseline          []Session
 	baselineUpdatedAt time.Time
-	haveBaseline      bool
+	hasBaseline       bool
 }
 
 type watchRunState struct {
@@ -104,7 +104,7 @@ func (s *FileStore) Watch(
 		directory:         directory,
 		baseline:          nil,
 		baselineUpdatedAt: time.Time{},
-		haveBaseline:      false,
+		hasBaseline:       false,
 	}
 	if err := watch.scan(ctx); err != nil {
 		return err
@@ -134,12 +134,12 @@ func (watch *fileStoreWatch) scan(ctx context.Context) error {
 		}
 	}
 
-	initial := !watch.haveBaseline
-	unchanged := watch.haveBaseline && watchSessionsEqual(watch.baseline, sessions)
+	initial := !watch.hasBaseline
+	unchanged := watch.hasBaseline && watchSessionsEqual(watch.baseline, sessions)
 	// The fresh file snapshot is private; only callback values need cloning.
 	watch.baseline = sessions
 	watch.baselineUpdatedAt = updatedAt
-	watch.haveBaseline = true
+	watch.hasBaseline = true
 
 	if unchanged {
 		return nil
@@ -393,7 +393,7 @@ func (s *FileStore) watchSnapshot(
 	now := s.now().UTC()
 
 	for _, session := range snap.Sessions {
-		session.SchemaVersion = storeSchemaVersion
+		session.SchemaVersion = StoreSchemaVersion
 		session.resolveDetail(s.reducer.rules.Policy(session.Harness), now)
 		sessions = append(sessions, session)
 	}

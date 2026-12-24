@@ -104,7 +104,7 @@ func TestCurrentAncestorLookup(t *testing.T) {
 		ProcessList: func(context.Context) ([]processinfo.Process, error) {
 			return processTree, nil
 		},
-		ProcessFind: func(_ context.Context, pid int) (processinfo.Process, bool, error) {
+		ProcessLookup: func(_ context.Context, pid int) (processinfo.Process, bool, error) {
 			for _, p := range processTree {
 				if p.PID == pid {
 					return p, true, nil
@@ -190,7 +190,7 @@ func TestCurrentPIDReuseDefense(t *testing.T) {
 		ProcessList: func(context.Context) ([]processinfo.Process, error) {
 			return reusedProcessTree, nil
 		},
-		ProcessFind: func(_ context.Context, pid int) (processinfo.Process, bool, error) {
+		ProcessLookup: func(_ context.Context, pid int) (processinfo.Process, bool, error) {
 			for _, p := range reusedProcessTree {
 				if p.PID == pid {
 					return p, true, nil
@@ -273,7 +273,7 @@ func TestCurrentTerminalContext(t *testing.T) {
 		ProcessList: func(context.Context) ([]processinfo.Process, error) {
 			return nil, nil
 		},
-		ProcessFind: func(_ context.Context, pid int) (processinfo.Process, bool, error) {
+		ProcessLookup: func(_ context.Context, pid int) (processinfo.Process, bool, error) {
 			if pid == 700 || pid == 999 {
 				return processinfo.Process{
 					PID:            pid,
@@ -323,7 +323,7 @@ func TestCurrentTerminalContext(t *testing.T) {
 		ProcessList: func(context.Context) ([]processinfo.Process, error) {
 			return nil, nil
 		},
-		ProcessFind: nil,
+		ProcessLookup: nil,
 		Locations: func(context.Context) []registry.Location {
 			return []registry.Location{{
 				Kind:            registry.MultiplexerTmux,
@@ -352,7 +352,7 @@ func TestCurrentTerminalContext(t *testing.T) {
 		ProcessList: func(context.Context) ([]processinfo.Process, error) {
 			return nil, nil
 		},
-		ProcessFind: func(_ context.Context, pid int) (processinfo.Process, bool, error) {
+		ProcessLookup: func(_ context.Context, pid int) (processinfo.Process, bool, error) {
 			return processinfo.Process{}, false, nil
 		},
 		Locations: func(context.Context) []registry.Location {
@@ -392,8 +392,8 @@ func TestCurrentNoAmbientAgent(t *testing.T) {
 		ProcessList: func(context.Context) ([]processinfo.Process, error) {
 			return nil, nil
 		},
-		ProcessFind: nil,
-		Locations:   nil,
+		ProcessLookup: nil,
+		Locations:     nil,
 	})
 	if !errors.Is(err, ErrNoCurrentSession) {
 		t.Fatalf("expected ErrNoCurrentSession for no ambient agent, got: %v", err)
@@ -413,7 +413,7 @@ func TestCurrentRejectsUnverifiedPaneCandidates(t *testing.T) {
 
 	opts := currentInspectors{
 		PID: caller.PID,
-		ProcessFind: func(_ context.Context, pid int) (processinfo.Process, bool, error) {
+		ProcessLookup: func(_ context.Context, pid int) (processinfo.Process, bool, error) {
 			if pid == caller.PID {
 				return caller, true, nil
 			}
@@ -434,13 +434,8 @@ func TestCurrentRejectsUnverifiedPaneCandidates(t *testing.T) {
 	} {
 		sessions := []registry.Session{{ID: "agent", Location: location, Process: process}}
 
-		_, found, err := resolvePaneSession(
-			t.Context(),
-			sessions,
-			zellij.NewDriver(),
-			location,
-			opts,
-		)
+		_, found, err := newCurrentResolver(opts, sessions).
+			resolvePaneSession(t.Context(), zellij.NewDriver(), location)
 		if found || err != nil {
 			t.Fatalf("unverified pane resolved: process=%+v found=%v err=%v", process, found, err)
 		}

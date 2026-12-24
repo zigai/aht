@@ -60,11 +60,11 @@ type linuxProcessReader struct {
 }
 
 type linuxStatFields struct {
-	state  []byte
-	ppid   []byte
-	pgrp   []byte
-	ttpgid []byte
-	start  []byte
+	state []byte
+	ppid  []byte
+	pgrp  []byte
+	tpgid []byte
+	start []byte
 }
 
 // List returns a complete best-effort snapshot of processes owned by the
@@ -106,7 +106,19 @@ func ListWithEnv(
 
 	uid := uint32(euid)
 
-	return listLinuxProcessNames(ctx, int(procDir.Fd()), names, boot, uid, envKeys, includeEnv)
+	reader := borrowLinuxProcessReader()
+	defer releaseLinuxProcessReader(reader)
+
+	scan := linuxProcScan{
+		reader:     reader,
+		parentFD:   int(procDir.Fd()),
+		boot:       boot,
+		uid:        uid,
+		envKeys:    envKeys,
+		includeEnv: includeEnv,
+	}
+
+	return scan.listNames(ctx, names)
 }
 
 // Lookup returns the current-user process identified by pid. A false found
@@ -145,7 +157,16 @@ func Lookup(ctx context.Context, pid int) (Process, bool, error) {
 	reader := borrowLinuxProcessReader()
 	defer releaseLinuxProcessReader(reader)
 
-	process, err := reader.read(dir, pid, boot, nil, nil)
+	scan := linuxProcScan{
+		reader:     reader,
+		parentFD:   unix.AT_FDCWD,
+		boot:       boot,
+		uid:        0,
+		envKeys:    nil,
+		includeEnv: nil,
+	}
+
+	process, err := scan.readDir(dir, pid)
 	if err != nil {
 		if isLinuxProcessExited(dir, pid, err) {
 			return zero, false, nil
@@ -217,13 +238,16 @@ func linuxBootIdentity() (string, error) {
 	return boot, nil
 }
 
-func (r *linuxProcessReader) read(
-	dir string,
-	pid int,
-	boot string,
-	envKeys []string,
-	includeEnv func(Process) bool,
-) (Process, error) {
+type linuxProcScan struct {
+	reader     *linuxProcessReader
+	parentFD   int
+	boot       string
+	uid        uint32
+	envKeys    []string
+	includeEnv func(Process) bool
+}
+
+func (s linuxProcScan) readDir(dir string, pid int) (Process, error) {
 	var before unix.Stat_t
 	if err := statLinuxProcess(dir, &before); err != nil {
 		return Process{}, classifyProcessError(dir, err)
@@ -240,31 +264,19 @@ func (r *linuxProcessReader) read(
 	}
 	defer func() { _ = unix.Close(dirFD) }()
 
-	return r.readEntryAt(
-		unix.AT_FDCWD,
-		dir,
-		dirFD,
-		pid,
-		boot,
-		&before,
-		uint32(euid),
-		envKeys,
-		includeEnv,
-	)
+	s.parentFD = unix.AT_FDCWD
+	s.uid = uint32(euid)
+
+	return s.readEntryAt(dir, dirFD, pid, &before)
 }
 
-func (r *linuxProcessReader) readEntryAt(
-	parentFD int,
+func (s linuxProcScan) readEntryAt(
 	entryName string,
 	dirFD int,
 	pid int,
-	boot string,
 	before *unix.Stat_t,
-	uid uint32,
-	envKeys []string,
-	includeEnv func(Process) bool,
 ) (Process, error) {
-	data, err := r.readFileAt(dirFD, "stat")
+	data, err := s.reader.readFileAt(dirFD, "stat")
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return Process{}, fmt.Errorf("read process stat: %w", err)
@@ -279,31 +291,31 @@ func (r *linuxProcessReader) readEntryAt(
 	}
 
 	info.PID = pid
-	info.StartIdentity = boot + ":" + info.StartIdentity
-	info.Executable = r.readLinkAt(dirFD, "exe")
+	info.StartIdentity = s.boot + ":" + info.StartIdentity
+	info.Executable = s.reader.readLinkAt(dirFD, "exe")
 
-	if tty := r.readLinkAtBytes(dirFD, "fd/0"); isLinuxTTYBytes(tty) {
+	if tty := s.reader.readLinkAtBytes(dirFD, "fd/0"); isLinuxTTYBytes(tty) {
 		info.TTY = string(tty)
 	}
 
-	if args, err := r.readFileAt(dirFD, "cmdline"); err == nil {
+	if args, err := s.reader.readFileAt(dirFD, "cmdline"); err == nil {
 		info.Args = splitLinuxArgs(args)
 	}
 
-	wantDetail := includeEnv == nil || includeEnv(info)
-	if wantDetail {
-		info.CWD = r.readLinkAt(dirFD, "cwd")
-		if len(envKeys) > 0 {
-			info.Env = r.readEnvironmentAt(dirFD, "environ", envKeys)
+	wantEnvOrCWD := s.includeEnv == nil || s.includeEnv(info)
+	if wantEnvOrCWD {
+		info.CWD = s.reader.readLinkAt(dirFD, "cwd")
+		if len(s.envKeys) > 0 {
+			info.Env = s.reader.readEnvironmentAt(dirFD, "environ", s.envKeys)
 		}
 	}
 
 	var after unix.Stat_t
-	if err := fstatatLinuxProcess(parentFD, entryName, &after); err != nil {
+	if err := fstatatLinuxProcess(s.parentFD, entryName, &after); err != nil {
 		return Process{}, classifyProcessError(entryName, err)
 	}
 
-	if !sameOwnedLinuxProcess(before, &after, uid) {
+	if !sameOwnedLinuxProcess(before, &after, s.uid) {
 		return Process{}, fmt.Errorf(
 			"process identity changed at %s: %w",
 			entryName,
@@ -515,34 +527,15 @@ func parsePositivePID(name string) (int, bool) {
 	return pid, pid > 0
 }
 
-func listLinuxProcessNames(
-	ctx context.Context,
-	procFD int,
-	names []string,
-	boot string,
-	uid uint32,
-	envKeys []string,
-	includeEnv func(Process) bool,
-) ([]Process, error) {
+func (s linuxProcScan) listNames(ctx context.Context, names []string) ([]Process, error) {
 	processes := make([]Process, 0, len(names)/initialProcessSliceDivisor)
-
-	reader := borrowLinuxProcessReader()
-	defer releaseLinuxProcessReader(reader)
 
 	for _, name := range names {
 		if err := ctx.Err(); err != nil {
 			return nil, fmt.Errorf("process listing context: %w", err)
 		}
 
-		process, ok, err := readLinuxProcessByName(
-			reader,
-			procFD,
-			name,
-			boot,
-			uid,
-			envKeys,
-			includeEnv,
-		)
+		process, ok, err := s.readByName(name)
 		if err != nil {
 			return nil, err
 		}
@@ -555,22 +548,14 @@ func listLinuxProcessNames(
 	return processes, nil
 }
 
-func readLinuxProcessByName(
-	reader *linuxProcessReader,
-	procFD int,
-	name string,
-	boot string,
-	uid uint32,
-	envKeys []string,
-	includeEnv func(Process) bool,
-) (Process, bool, error) {
+func (s linuxProcScan) readByName(name string) (Process, bool, error) {
 	pid, ok := parsePositivePID(name)
 	if !ok {
 		return Process{}, false, nil
 	}
 
 	var before unix.Stat_t
-	if err := fstatatLinuxProcess(procFD, name, &before); err != nil {
+	if err := fstatatLinuxProcess(s.parentFD, name, &before); err != nil {
 		if isLinuxNotExist(err) {
 			return Process{}, false, nil
 		}
@@ -578,11 +563,11 @@ func readLinuxProcessByName(
 		return Process{}, false, classifyProcessError(procRoot+"/"+name, err)
 	}
 
-	if before.Uid != uid || before.Mode&unix.S_IFMT != unix.S_IFDIR {
+	if before.Uid != s.uid || before.Mode&unix.S_IFMT != unix.S_IFDIR {
 		return Process{}, false, nil
 	}
 
-	dirFD, err := openLinuxProcessDir(procFD, name)
+	dirFD, err := openLinuxProcessDir(s.parentFD, name)
 	if err != nil {
 		if isLinuxNotExist(err) {
 			return Process{}, false, nil
@@ -591,17 +576,7 @@ func readLinuxProcessByName(
 		return Process{}, false, classifyProcessError(procRoot+"/"+name, err)
 	}
 
-	process, err := reader.readEntryAt(
-		procFD,
-		name,
-		dirFD,
-		pid,
-		boot,
-		&before,
-		uid,
-		envKeys,
-		includeEnv,
-	)
+	process, err := s.readEntryAt(name, dirFD, pid, &before)
 	_ = unix.Close(dirFD)
 
 	if err != nil {
@@ -638,11 +613,11 @@ func nextASCIIField(data []byte, pos int) ([]byte, int, bool) {
 
 func scanLinuxStatFields(tail []byte) (linuxStatFields, bool) {
 	const (
-		stateIndex  = 0
-		ppidIndex   = 1
-		pgrpIndex   = 2
-		ttpgidIndex = 5
-		startIndex  = 19
+		stateIndex = 0
+		ppidIndex  = 1
+		pgrpIndex  = 2
+		tpgidIndex = 5
+		startIndex = 19
 	)
 
 	var fields linuxStatFields
@@ -663,8 +638,8 @@ func scanLinuxStatFields(tail []byte) (linuxStatFields, bool) {
 			fields.ppid = field
 		case pgrpIndex:
 			fields.pgrp = field
-		case ttpgidIndex:
-			fields.ttpgid = field
+		case tpgidIndex:
+			fields.tpgid = field
 		case startIndex:
 			fields.start = field
 		}
@@ -698,8 +673,8 @@ func parseLinuxStatBytes(stat []byte) (Process, error) {
 		return Process{}, errInvalidProcessGroupID
 	}
 
-	ttpgid, err := parseSignedIntBytes(fields.ttpgid)
-	if err != nil || ttpgid < -1 {
+	tpgid, err := parseSignedIntBytes(fields.tpgid)
+	if err != nil || tpgid < -1 {
 		return Process{}, errInvalidForegroundGroup
 	}
 
@@ -712,7 +687,7 @@ func parseLinuxStatBytes(stat []byte) (Process, error) {
 		Name:           string(name),
 		PPID:           ppid,
 		ProcessGroupID: pgrp,
-		Foreground:     ttpgid > 0 && pgrp == ttpgid,
+		Foreground:     tpgid > 0 && pgrp == tpgid,
 		StartIdentity:  string(fields.start),
 		Executable:     "",
 		CWD:            "",

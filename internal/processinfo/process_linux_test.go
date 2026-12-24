@@ -122,7 +122,9 @@ func TestReadLinuxProcessReadsEnvironmentOnlyWhenRequested(t *testing.T) {
 
 	var reader linuxProcessReader
 
-	process, err := reader.read(dir, 123, "boot", []string{"ZELLIJ_PANE_ID"}, nil)
+	scan := linuxProcScan{reader: &reader, boot: "boot", envKeys: []string{"ZELLIJ_PANE_ID"}}
+
+	process, err := scan.readDir(dir, 123)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +133,9 @@ func TestReadLinuxProcessReadsEnvironmentOnlyWhenRequested(t *testing.T) {
 		t.Fatalf("environment = %#v, want %#v", process.Env, want)
 	}
 
-	process, err = reader.read(dir, 123, "boot", nil, nil)
+	scan.envKeys = nil
+
+	process, err = scan.readDir(dir, 123)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +180,14 @@ func TestLinuxEnvironmentSelectionUsesFreshArguments(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		process, err := reader.read(dir, 123, "boot", []string{"PANE"}, includeEnv)
+		scan := linuxProcScan{
+			reader:     &reader,
+			boot:       "boot",
+			envKeys:    []string{"PANE"},
+			includeEnv: includeEnv,
+		}
+
+		process, err := scan.readDir(dir, 123)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,7 +304,14 @@ func TestLinuxProcessRefreshesExecAndPlacement(t *testing.T) {
 
 	var reader linuxProcessReader
 
-	first, err := reader.read(dir, 100, "boot", []string{"PANE"}, include)
+	scan := linuxProcScan{
+		reader:     &reader,
+		boot:       "boot",
+		envKeys:    []string{"PANE"},
+		includeEnv: include,
+	}
+
+	first, err := scan.readDir(dir, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,7 +326,7 @@ func TestLinuxProcessRefreshesExecAndPlacement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	second, err := reader.read(dir, 100, "boot", []string{"PANE"}, include)
+	second, err := scan.readDir(dir, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,7 +344,7 @@ func TestLinuxProcessRefreshesExecAndPlacement(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	third, err := reader.read(dir, 100, "boot", []string{"PANE"}, include)
+	third, err := scan.readDir(dir, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +367,9 @@ func TestLinuxProcessReadsReusedPID(t *testing.T) {
 
 	var reader linuxProcessReader
 
-	first, err := reader.read(dir, 100, "boot", nil, nil)
+	scan := linuxProcScan{reader: &reader, boot: "boot"}
+
+	first, err := scan.readDir(dir, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +380,7 @@ func TestLinuxProcessReadsReusedPID(t *testing.T) {
 
 	writeLinuxProcess(t, root, "second", "20", []string{"second", "changed"})
 
-	second, err := reader.read(dir, 100, "boot", nil, nil)
+	second, err := scan.readDir(dir, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -403,7 +423,14 @@ func TestLinuxProcessDiscardsIdentityChangedDuringRead(t *testing.T) {
 
 			var reader linuxProcessReader
 
-			process, err := reader.read(dir, 100, "boot", []string{"PANE"}, include)
+			scan := linuxProcScan{
+				reader:     &reader,
+				boot:       "boot",
+				envKeys:    []string{"PANE"},
+				includeEnv: include,
+			}
+
+			process, err := scan.readDir(dir, 100)
 			if !errors.Is(err, os.ErrNotExist) {
 				t.Fatalf(
 					"changed process = %#v, error = %v, want a disappeared identity",

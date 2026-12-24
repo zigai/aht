@@ -76,6 +76,15 @@ type reportState struct {
 	observedAt time.Time
 }
 
+type reportPreparation struct {
+	harnessID  registry.Harness
+	opts       Options
+	runtime    Runtime
+	attrs      map[string]string
+	rawPayload json.RawMessage
+	state      reportState
+}
+
 type Runtime struct {
 	Location  registry.Location
 	Processes []processinfo.Process
@@ -143,54 +152,61 @@ func Prepare(
 		return Result{}, fmt.Errorf("derive payload defaults: %w", err)
 	}
 
-	opts.ProjectRoot = resolveReportProjectRoot(
-		harnessID,
-		opts.ProjectRoot,
-		defaults,
-		opts.CWD,
-		opts.CWDAuto,
-	)
-	applyPayloadDefaults(&opts, attrs, defaults)
+	prep := reportPreparation{
+		harnessID:  harnessID,
+		opts:       opts,
+		runtime:    runtime,
+		attrs:      attrs,
+		rawPayload: rawPayload,
+		state: reportState{
+			presence:   "",
+			activity:   "",
+			lifecycle:  "",
+			observedAt: time.Time{},
+		},
+	}
 
-	teardown, err := adapters.TeardownPayload(harnessID, opts.Event, defaultsPayload)
+	prep.opts.ProjectRoot = prep.resolveProjectRoot(defaults)
+	prep.applyPayloadDefaults(defaults)
+
+	teardown, err := adapters.IsTeardownPayload(prep.harnessID, prep.opts.Event, defaultsPayload)
 	if err != nil {
 		return Result{}, fmt.Errorf("classify teardown payload: %w", err)
 	}
 
 	if teardown {
-		return Result{Harness: harnessID, Ignored: IgnoreReasonSessionTeardown}, nil
+		return Result{Harness: prep.harnessID, Ignored: IgnoreReasonSessionTeardown}, nil
 	}
 
-	applyReportRuntimeDefaults(&opts)
-	translateReportLifecycle(&opts, harnessID, attrs)
+	prep.applyRuntimeDefaults()
+	prep.translateLifecycle()
 
-	state, err := normalizeReportState(opts, runtime.DefaultObservedAt)
-	if err != nil {
+	if err := prep.normalizeState(); err != nil {
 		return Result{}, err
 	}
 
-	state.activity, err = adapters.ActivityFromPayload(
-		harnessID,
-		opts.Event,
-		state.activity,
+	prep.state.activity, err = adapters.ActivityFromPayload(
+		prep.harnessID,
+		prep.opts.Event,
+		prep.state.activity,
 		defaultsPayload,
-		state.observedAt,
+		prep.state.observedAt,
 	)
 	if err != nil {
 		return Result{}, fmt.Errorf("derive payload activity: %w", err)
 	}
 
-	observation, err := buildReportObservation(harnessID, opts, runtime, attrs, rawPayload, state)
+	observation, err := prep.buildObservation()
 	if err != nil {
 		return Result{}, err
 	}
 
 	observation = adapters.PrepareObservation(observation)
-	if err := applyReportDetail(&observation, opts, state.activity, state.observedAt); err != nil {
+	if err := prep.applyDetail(&observation); err != nil {
 		return Result{}, err
 	}
 
-	return Result{Harness: harnessID, Observation: observation}, nil
+	return Result{Harness: prep.harnessID, Observation: observation}, nil
 }
 
 func validateEvidenceFlags(opts Options) error {
@@ -249,136 +265,107 @@ func parseReportTarget(opts Options) (registry.Harness, map[string]string, error
 	return harnessID, attrs, nil
 }
 
-func translateReportLifecycle(
-	opts *Options,
-	harnessID registry.Harness,
-	attrs map[string]string,
-) {
-	if strings.EqualFold(opts.Evidence, "process") {
+func (p *reportPreparation) translateLifecycle() {
+	if strings.EqualFold(p.opts.Evidence, "process") {
 		return
 	}
 
-	translated := adapters.LifecycleFor(harnessID, opts.Event, attrs)
+	translated := adapters.LifecycleFor(p.harnessID, p.opts.Event, p.attrs)
 
-	opts.Event = translated.Event
-	if opts.Lifecycle == "" {
-		opts.Lifecycle = string(translated.Lifecycle)
+	p.opts.Event = translated.Event
+	if p.opts.Lifecycle == "" {
+		p.opts.Lifecycle = string(translated.Lifecycle)
 	}
 
-	if opts.Presence == "" {
-		opts.Presence = string(translated.Presence)
+	if p.opts.Presence == "" {
+		p.opts.Presence = string(translated.Presence)
 	}
 }
 
-func normalizeReportState(opts Options, defaultObservedAt time.Time) (reportState, error) {
-	presence, err := registry.ParsePresence(opts.Presence)
+func (p *reportPreparation) normalizeState() error {
+	presence, err := registry.ParsePresence(p.opts.Presence)
 	if err != nil {
-		return reportState{}, invalidInput(fmt.Errorf("normalize presence: %w", err))
+		return invalidInput(fmt.Errorf("normalize presence: %w", err))
 	}
 
-	activity, err := registry.ParseActivity(opts.Activity)
+	activity, err := registry.ParseActivity(p.opts.Activity)
 	if err != nil {
-		return reportState{}, invalidInput(fmt.Errorf("normalize activity: %w", err))
+		return invalidInput(fmt.Errorf("normalize activity: %w", err))
 	}
 
 	if presence == registry.PresenceGone && activity != "" {
-		return reportState{}, invalidInput(errGonePresenceActivity)
+		return invalidInput(errGonePresenceActivity)
 	}
 
-	lifecycle, err := normalizeReportLifecycle(opts.Lifecycle)
+	lifecycle, err := normalizeReportLifecycle(p.opts.Lifecycle)
 	if err != nil {
-		return reportState{}, invalidInput(err)
+		return invalidInput(err)
 	}
 
 	if lifecycle == registry.NativeLifecycleEnd && activity != "" {
-		return reportState{}, invalidInput(errGonePresenceActivity)
+		return invalidInput(errGonePresenceActivity)
 	}
 
-	observedAt, err := parseObservedAt(opts.ObservedAt)
+	observedAt, err := parseObservedAt(p.opts.ObservedAt)
 	if err != nil {
-		return reportState{}, invalidInput(err)
+		return invalidInput(err)
 	}
 
 	if observedAt.IsZero() {
-		observedAt = defaultObservedAt
+		observedAt = p.runtime.DefaultObservedAt
 	}
 
 	if observedAt.IsZero() {
 		observedAt = time.Now().UTC()
 	}
 
-	return reportState{
+	p.state = reportState{
 		presence:   presence,
 		activity:   activity,
 		lifecycle:  lifecycle,
 		observedAt: observedAt,
-	}, nil
+	}
+
+	return nil
 }
 
-func buildReportObservation(
-	harnessID registry.Harness,
-	opts Options,
-	runtime Runtime,
-	attrs map[string]string,
-	rawPayload json.RawMessage,
-	state reportState,
-) (registry.Observation, error) {
-	sequence, sequenceSet, err := parseReportSequence(opts.Sequence)
+func (p *reportPreparation) buildObservation() (registry.Observation, error) {
+	sequence, sequenceSet, err := parseReportSequence(p.opts.Sequence)
 	if err != nil {
 		return registry.Observation{}, invalidInput(err)
 	}
 
-	if !reportHasIdentity(opts, state) {
+	if !p.hasIdentity() {
 		return registry.Observation{}, invalidInput(errMissingReportIdentity)
 	}
 
 	identity := registry.ObservationIdentity{
 		CWD:         "",
 		Attributes:  nil,
-		SessionID:   opts.SessionID,
-		SessionPath: opts.SessionPath,
+		SessionID:   p.opts.SessionID,
+		SessionPath: p.opts.SessionPath,
 	}
 
 	var observation registry.Observation
 
-	if strings.EqualFold(opts.Evidence, "process") {
-		observation, err = processReportObservation(
-			harnessID,
-			identity,
-			opts,
-			runtime.Processes,
-			state.presence,
-			state.activity,
-			state.observedAt,
-			sequenceSet,
-		)
+	if strings.EqualFold(p.opts.Evidence, "process") {
+		observation, err = p.processObservation(identity, sequenceSet)
 		if err != nil {
 			return registry.Observation{}, err
 		}
 	} else {
-		observation = nativeReportObservation(
-			harnessID,
-			identity,
-			opts,
-			runtime,
-			attrs,
-			rawPayload,
-			state.presence,
-			state.activity,
-			state.lifecycle,
-			state.observedAt,
-		)
+		observation = p.nativeObservation(identity)
 		if sequenceSet {
 			observation.Report().Reporter.Sequence = &sequence
 		}
 	}
 
-	if opts.CWD != "" || opts.ProjectRoot != "" || len(opts.ResumeCommand) > 0 {
+	if p.opts.CWD != "" || p.opts.ProjectRoot != "" || len(p.opts.ResumeCommand) > 0 {
 		observation.SetListing(
 			&registry.Listing{
-				ResumeCommand: append([]string(nil), opts.ResumeCommand...),
-				CWD:           opts.CWD,
-				ProjectRoot:   opts.ProjectRoot,
+				ResumeCommand: append([]string(nil), p.opts.ResumeCommand...),
+				CWD:           p.opts.CWD,
+				ProjectRoot:   p.opts.ProjectRoot,
 			},
 		)
 	}
@@ -386,28 +373,22 @@ func buildReportObservation(
 	return observation, nil
 }
 
-func reportHasIdentity(opts Options, state reportState) bool {
-	return state.presence != "" || state.activity != "" || state.lifecycle != "" ||
-		opts.Event != "" ||
-		opts.SessionID != "" ||
-		opts.SessionPath != ""
+func (p *reportPreparation) hasIdentity() bool {
+	return p.state.presence != "" || p.state.activity != "" || p.state.lifecycle != "" ||
+		p.opts.Event != "" ||
+		p.opts.SessionID != "" ||
+		p.opts.SessionPath != ""
 }
 
-func processReportObservation(
-	harnessID registry.Harness,
+func (p *reportPreparation) processObservation(
 	identity registry.ObservationIdentity,
-	opts Options,
-	processes []processinfo.Process,
-	presence registry.Presence,
-	activity registry.Activity,
-	observedAt time.Time,
 	sequenceSet bool,
 ) (registry.Observation, error) {
-	if opts.PID <= 0 {
+	if p.opts.PID <= 0 {
 		return registry.Observation{}, invalidInput(errProcessEvidenceIdentity)
 	}
 
-	if activity != "" {
+	if p.state.activity != "" {
 		return registry.Observation{}, invalidInput(errProcessEvidenceActivity)
 	}
 
@@ -415,40 +396,35 @@ func processReportObservation(
 		return registry.Observation{}, invalidInput(errProcessEvidenceSequence)
 	}
 
-	process := processEvidenceIdentity(opts, processes)
+	process := processEvidenceIdentity(p.opts, p.runtime.Processes)
 	if process == nil || !process.Complete() {
 		return registry.Observation{}, invalidInput(errProcessEvidenceIdentity)
 	}
 
-	present := presence != registry.PresenceGone
+	present := p.state.presence != registry.PresenceGone
 
 	return registry.Observation{
-		Harness:  harnessID,
-		At:       observedAt,
+		Harness:  p.harnessID,
+		At:       p.state.observedAt,
 		Subject:  identity,
 		Evidence: &registry.Sighting{Process: *process, Present: present},
 	}, nil
 }
 
-func applyReportDetail(
-	observation *registry.Observation,
-	opts Options,
-	activity registry.Activity,
-	observedAt time.Time,
-) error {
-	if opts.Detail != "" {
+func (p *reportPreparation) applyDetail(observation *registry.Observation) error {
+	if p.opts.Detail != "" {
 		if observation.Report() == nil {
 			return invalidInput(
 				fmt.Errorf("%w: detail requires a native report", registry.ErrInvalidObservation),
 			)
 		}
 
-		detail := registry.ActivityDetail(opts.Detail)
-		if opts.Detail == "clear" {
+		detail := registry.ActivityDetail(p.opts.Detail)
+		if p.opts.Detail == "clear" {
 			detail = ""
 		}
 
-		if detail != "" && !detail.ValidFor(activity) {
+		if detail != "" && !detail.ValidFor(p.state.activity) {
 			return invalidInput(
 				fmt.Errorf("%w: detail does not match activity", registry.ErrInvalidObservation),
 			)
@@ -457,7 +433,7 @@ func applyReportDetail(
 		observation.Report().Detail = &detail
 	}
 
-	return applyReportDetailTimestamp(observation, opts.DetailObservedAt, observedAt)
+	return applyReportDetailTimestamp(observation, p.opts.DetailObservedAt, p.state.observedAt)
 }
 
 func applyReportDetailTimestamp(
@@ -489,21 +465,12 @@ func applyReportDetailTimestamp(
 	return nil
 }
 
-func nativeReportObservation(
-	harnessID registry.Harness,
+func (p *reportPreparation) nativeObservation(
 	identity registry.ObservationIdentity,
-	opts Options,
-	runtime Runtime,
-	attributes map[string]string,
-	rawPayload json.RawMessage,
-	presence registry.Presence,
-	activity registry.Activity,
-	lifecycle registry.NativeLifecycle,
-	observedAt time.Time,
 ) registry.Observation {
 	observation := registry.Observation{
-		Harness: harnessID,
-		At:      observedAt,
+		Harness: p.harnessID,
+		At:      p.state.observedAt,
 		Subject: identity,
 		Evidence: &registry.Report{
 			Lifecycle: nil,
@@ -513,34 +480,38 @@ func nativeReportObservation(
 			Listing:   nil,
 			Reporter: registry.Reporter{
 				Sequence:     nil,
-				Integration:  opts.Reporter,
-				Version:      opts.ReporterVersion,
-				MultiSession: opts.MultiSession,
+				Integration:  p.opts.Reporter,
+				Version:      p.opts.ReporterVersion,
+				MultiSession: p.opts.MultiSession,
 			},
-			Event:      opts.Event,
-			Process:    processIdentity(harnessID, runtime.Processes),
-			Attributes: attributes,
-			Payload:    rawPayload,
+			Event:      p.opts.Event,
+			Process:    processIdentity(p.harnessID, p.runtime.Processes),
+			Attributes: p.attrs,
+			Payload:    p.rawPayload,
 			Detail:     nil,
 		},
 	}
-	if lifecycle != "" {
+	if p.state.lifecycle != "" {
+		lifecycle := p.state.lifecycle
 		observation.Report().Lifecycle = &lifecycle
 	}
 
-	if location := runtime.reportLocation(harnessID); !location.Empty() {
+	if location := p.runtime.reportLocation(p.harnessID); !location.Empty() {
 		observation.SetLocation(&location)
 	}
 
-	if presence != "" {
+	if p.state.presence != "" {
+		presence := p.state.presence
 		observation.Report().Claim = &presence
 	}
 
-	if activity != "" {
+	if p.state.activity != "" {
+		activity := p.state.activity
 		observation.SetActivity(&activity)
 	}
 
-	if observation.Report().Event == "" && (presence != "" || activity != "" || lifecycle != "") {
+	if observation.Report().Event == "" &&
+		(p.state.presence != "" || p.state.activity != "" || p.state.lifecycle != "") {
 		observation.Report().Event = "cli"
 	}
 
@@ -716,54 +687,44 @@ func parentProcessArgs(ctx context.Context) []string {
 	return process.Args
 }
 
-func applyPayloadDefaults(opts *Options, a map[string]string, d harness.PayloadDefaults) {
-	if opts.SessionID == "" {
-		opts.SessionID = d.SessionID
+func (p *reportPreparation) applyPayloadDefaults(d harness.PayloadDefaults) {
+	if p.opts.SessionID == "" {
+		p.opts.SessionID = d.SessionID
 	}
 
-	if opts.SessionPath == "" {
-		opts.SessionPath = d.SessionPath
+	if p.opts.SessionPath == "" {
+		p.opts.SessionPath = d.SessionPath
 	}
 
-	if opts.Event == "" {
-		opts.Event = d.Event
+	if p.opts.Event == "" {
+		p.opts.Event = d.Event
 	}
 
-	applyCWDDefault(opts, d.CWD)
+	if d.CWD != "" && p.opts.CWDAuto && p.opts.CWD == "" {
+		p.opts.CWD = d.CWD
+	}
 
 	for key, value := range d.Attributes {
-		if _, exists := a[key]; !exists {
-			a[key] = value
+		if _, exists := p.attrs[key]; !exists {
+			p.attrs[key] = value
 		}
 	}
 }
 
-func applyReportRuntimeDefaults(opts *Options) {
-	if opts.CWD == "" && opts.CWDAuto {
+func (p *reportPreparation) applyRuntimeDefaults() {
+	if p.opts.CWD == "" && p.opts.CWDAuto {
 		if wd, err := os.Getwd(); err == nil {
-			opts.CWD = wd
+			p.opts.CWD = wd
 		}
 	}
 }
 
-func applyCWDDefault(opts *Options, v string) {
-	if v != "" && opts.CWDAuto && opts.CWD == "" {
-		opts.CWD = v
-	}
-}
-
-func resolveReportProjectRoot(
-	harnessID registry.Harness,
-	projectRoot string,
-	payload harness.PayloadDefaults,
-	cwd string,
-	cwdAuto bool,
-) string {
-	if projectRoot != "" {
-		return projectRoot
+func (p *reportPreparation) resolveProjectRoot(payload harness.PayloadDefaults) string {
+	if p.opts.ProjectRoot != "" {
+		return p.opts.ProjectRoot
 	}
 
-	if root := firstEnv(adapters.EnvNames(harnessID, harness.EnvProjectRoot)...); root != "" {
+	if root := firstEnv(adapters.EnvNames(p.harnessID, harness.EnvProjectRoot)...); root != "" {
 		return root
 	}
 
@@ -771,14 +732,15 @@ func resolveReportProjectRoot(
 		return payload.ProjectRoot
 	}
 
-	if !cwdAuto && cwd != "" {
-		return findProjectRoot(cwd)
+	if !p.opts.CWDAuto && p.opts.CWD != "" {
+		return findProjectRoot(p.opts.CWD)
 	}
 
 	if root := findProjectRoot(payload.CWD); root != "" {
 		return root
 	}
 
+	cwd := p.opts.CWD
 	if cwd == "" {
 		cwd, _ = os.Getwd()
 	}

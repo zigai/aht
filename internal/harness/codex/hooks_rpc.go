@@ -14,7 +14,7 @@ import (
 
 var errHookRPC = errors.New("hook RPC failed in Codex")
 
-type hookServer struct {
+type appServerClient struct {
 	encoder  *json.Encoder
 	decoder  *json.Decoder
 	sequence int
@@ -29,7 +29,7 @@ type hookRPCResponse struct {
 	} `json:"error"`
 }
 
-func runHookServer(ctx context.Context, home string, action func(*hookServer) error) error {
+func runHookServer(ctx context.Context, home string, action func(*appServerClient) error) error {
 	cmd := exec.CommandContext(ctx, codexCommand, "app-server", "--listen", "stdio://")
 	cmd.Dir = home
 	cmd.Env = append(os.Environ(), "CODEX_HOME="+home)
@@ -59,7 +59,7 @@ func runHookServer(ctx context.Context, home string, action func(*hookServer) er
 		)
 	}
 
-	server := hookServer{
+	server := appServerClient{
 		encoder:  json.NewEncoder(stdin),
 		decoder:  json.NewDecoder(stdout),
 		sequence: 0,
@@ -104,7 +104,7 @@ func hookServerDetail(stderr string) string {
 	return ""
 }
 
-func (server *hookServer) initialize() error {
+func (server *appServerClient) initialize() error {
 	var result json.RawMessage
 	if err := server.request("initialize", map[string]any{
 		"clientInfo":   map[string]string{"name": "aht", "version": "2"},
@@ -122,7 +122,7 @@ func (server *hookServer) initialize() error {
 	return nil
 }
 
-func (server *hookServer) request(method string, params any, result any) error {
+func (server *appServerClient) request(method string, params any, result any) error {
 	server.sequence++
 	if err := server.encoder.Encode(
 		map[string]any{"id": server.sequence, "method": method, "params": params},

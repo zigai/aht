@@ -166,7 +166,7 @@ type PayloadActivityAdapter interface {
 // tears a session down, beside its own session end event. They carry no state,
 // and a report for one could land after the session end and hide it.
 type TeardownPayloadAdapter interface {
-	TeardownPayload(event string, payload map[string]any) bool
+	IsTeardownPayload(event string, payload map[string]any) bool
 }
 
 type ActivityDetailer interface {

@@ -85,7 +85,7 @@ func crushHookBlock(binary string, definition harness.Definition) string {
 		"PreToolUse",
 	)
 
-	return crushManagedIntegrationStart + "\n" + definition.Identity().Marker("# ") +
+	return crushManagedIntegrationStart + "\n" + definition.ArtifactIdentity().Marker("# ") +
 		"hook add " + "PreToolUse" +
 		" --name " + crushHookName +
 		" --timeout " + strconv.Itoa(

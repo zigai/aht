@@ -38,7 +38,7 @@ func storedSessionIdentityCorruption(id string, session Session) string {
 	switch {
 	case id == "" || session.ID != id:
 		return "map key and session id differ"
-	case session.SchemaVersion != storeSchemaVersion:
+	case session.SchemaVersion != StoreSchemaVersion:
 		return "invalid session schema version"
 	case session.Harness == "":
 		return "invalid harness"

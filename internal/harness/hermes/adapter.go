@@ -83,7 +83,7 @@ func (adapter hermesHarness) InstallPlan(binary string) (harness.InstallPlan, er
 						),
 					},
 				},
-				Identity:     definition.Identity(),
+				Identity:     definition.ArtifactIdentity(),
 				Registration: newRegistration(hermesCommand, hermesPluginName, "0.0."+version),
 			}},
 		},

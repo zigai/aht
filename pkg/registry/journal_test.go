@@ -578,7 +578,7 @@ func TestJournalResetRecoversUnreadableJournal(t *testing.T) {
 				t.Helper()
 
 				// While an owner holds the store, fallback writes stay in the journal.
-				owner, err := tryStoreLock(ownerLockPath(path))
+				owner, err := openOwnerLock(ownerLockPath(path))
 				if err != nil {
 					t.Fatal(err)
 				}

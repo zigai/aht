@@ -23,19 +23,19 @@ type treeReadState struct {
 }
 
 type toolSelection struct {
-	tools bool
-	calls bool
+	includeTools bool
+	includeCalls bool
 }
 
 var toolSelections = []toolSelection{
-	{tools: false, calls: false},
-	{tools: false, calls: true},
-	{tools: true, calls: false},
+	{includeTools: false, includeCalls: false},
+	{includeTools: false, includeCalls: true},
+	{includeTools: true, includeCalls: false},
 }
 
 func (selection toolSelection) omits(role string) bool {
-	return role == ToolOutputRole && !selection.tools ||
-		role == ToolCallRole && !selection.tools && !selection.calls
+	return role == ToolOutputRole && !selection.includeTools ||
+		role == ToolCallRole && !selection.includeTools && !selection.includeCalls
 }
 
 func TestFastTreeRecordMatchesOrdinaryReader(t *testing.T) {
@@ -279,7 +279,7 @@ func TestTreeRecordContextProjectionAndToolModes(t *testing.T) {
 				{Role: ToolOutputRole, Text: ""},
 				{Role: ToolOutputRole, Text: ""},
 			}
-			if selection.tools {
+			if selection.includeTools {
 				want[3].Text = "nested output"
 				want[4].Text = "output"
 			}
@@ -313,8 +313,8 @@ func (state *treeReadState) decoder(selection toolSelection) *Decoder {
 	return &Decoder{
 		Conversation:     &state.conversation,
 		Recognized:       &state.recognized,
-		IncludeTools:     selection.tools,
-		IncludeToolCalls: selection.calls,
+		IncludeTools:     selection.includeTools,
+		IncludeToolCalls: selection.includeCalls,
 		Emit: func(_ context.Context, role, body, id string, line int, at time.Time) {
 			if selection.omits(role) {
 				body = ""

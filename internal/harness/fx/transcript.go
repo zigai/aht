@@ -53,7 +53,7 @@ func skipSessionDirectory(name string) bool {
 
 func initializeTranscript(dec *transcript.Decoder) {
 	dir := filepath.Dir(dec.Conversation.Path)
-	if base := validResumeToken(filepath.Base(dir)); base != "" {
+	if base := cleanSessionID(filepath.Base(dir)); base != "" {
 		dec.Conversation.SessionID = base
 	}
 }
@@ -307,8 +307,8 @@ func resultArtifactDigest(artifactRef string) (string, bool) {
 		ch := digest[i]
 		isDigit := ch >= '0' && ch <= '9'
 
-		isHex := ch >= 'a' && ch <= 'f'
-		if !isDigit && !isHex {
+		isHexLetter := ch >= 'a' && ch <= 'f'
+		if !isDigit && !isHexLetter {
 			return "", false
 		}
 	}

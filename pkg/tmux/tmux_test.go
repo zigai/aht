@@ -53,7 +53,7 @@ func TestSendInterruptRequiresPaneID(t *testing.T) {
 	t.Parallel()
 
 	err := SendInterrupt(context.Background(), "default", "")
-	if !errors.Is(err, errMissingTmuxPaneID) {
+	if !errors.Is(err, errMissingPaneID) {
 		t.Fatalf("SendInterrupt with empty pane ID error = %v, want errMissingTmuxPaneID", err)
 	}
 }
@@ -75,7 +75,7 @@ func TestSubmitTextValidation(t *testing.T) {
 
 	if err := SubmitText(context.Background(), "default", "", "continue"); !errors.Is(
 		err,
-		errMissingTmuxPaneID,
+		errMissingPaneID,
 	) {
 		t.Fatalf("SubmitText with empty pane ID error = %v, want errMissingTmuxPaneID", err)
 	}
@@ -138,13 +138,13 @@ func TestServerSpecFromArgs(t *testing.T) {
 				return
 			}
 
-			if got.Identity != test.identity {
+			if got.identity != test.identity {
 				t.Fatalf("server = %#v, want identity %q", got, test.identity)
 			}
 
-			cfg, err := gotmuxConfigForIdentity(got.Identity)
+			cfg, err := gotmuxConfigForIdentity(got.identity)
 			if err != nil {
-				t.Fatalf("gotmuxConfigForIdentity(%q) failed: %v", got.Identity, err)
+				t.Fatalf("gotmuxConfigForIdentity(%q) failed: %v", got.identity, err)
 			}
 
 			if cfg.SocketPath != test.wantSocket || cfg.SocketName != test.wantName {
@@ -235,11 +235,11 @@ func TestListPanesWithOptionsPreservesEndpointErrors(t *testing.T) {
 				opts.Env.TMUX = "/sample/denied,123,0"
 			}
 
-			panes, err := listPanesWithOptions(
+			panes, err := listServerPanes(
 				t.Context(),
 				opts,
 				func(_ context.Context, server serverSpec) ([]Pane, error) {
-					switch server.Identity {
+					switch server.identity {
 					case "/sample/denied":
 						return nil, os.ErrPermission
 					case "/sample/broken":
@@ -334,7 +334,7 @@ func TestDiscoverServersCombinesSocketAndProcessCandidates(t *testing.T) {
 
 	identities := make([]string, 0, len(servers))
 	for _, server := range servers {
-		identities = append(identities, server.Identity)
+		identities = append(identities, server.identity)
 	}
 
 	want := []string{"/tmp/current.sock", "/tmp/named.sock", "/tmp/custom.sock"}
@@ -369,7 +369,7 @@ func TestDiscoverServersQueriesServerFoundByPathAndNameOnce(t *testing.T) {
 
 	identities := make([]string, 0, len(servers))
 	for _, server := range servers {
-		identities = append(identities, server.Identity)
+		identities = append(identities, server.identity)
 	}
 
 	want := []string{

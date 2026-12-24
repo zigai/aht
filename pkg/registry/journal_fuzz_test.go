@@ -95,8 +95,7 @@ func checkAppendAfterTornTail(t *testing.T, path string, journalBytes []byte, se
 	t.Helper()
 
 	base := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
-	if err := appendJournal(
-		path,
+	if err := newStoreFiles(path).appendJournal(
 		journalEntry{Sequence: sequence + 1, ReceivedAt: base},
 	); err != nil {
 		t.Fatalf("append after torn tail: %v", err)

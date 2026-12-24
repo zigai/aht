@@ -221,24 +221,21 @@ func (s *search) failureCount() int {
 }
 
 func (s *search) walkDirectory(ctx context.Context, source Source, root *os.Root) []historyFile {
-	var files []historyFile
-
 	cache := &directoryCache{
 		source:   source,
 		previous: nil,
 		current:  make(map[string]indexedDirectory),
 		files:    nil,
 	}
-	cache.walk(ctx, s.directoryScan(), root, ".", &files)
 
-	return files
+	return cache.walk(ctx, s.directoryScan(), root)
 }
 
 func (s *search) directoryScan() directoryScan {
 	return directoryScan{
 		check: s.checkScan,
 		issue: s.issue,
-		visit: s.shouldVisitEntry,
+		visit: s.classifyEntry,
 		selectFiles: func(source Source, files []string) []string {
 			if selectFiles := adapters.TranscriptFor(
 				source.Harness,
@@ -433,7 +430,7 @@ func (s *search) scanFileGroup(
 	buffer *fileIssueBuffer,
 ) int {
 	if file.database {
-		s.parser().scanDatabase(ctx, source, file.path, buffer)
+		s.parser().forFile(source, file.path, buffer).scanDatabase(ctx)
 		return 1
 	}
 
@@ -502,7 +499,7 @@ func (s *search) readTranscriptFile(
 	case err != nil:
 		buffer.issue(source, file.path, err)
 	case candidate || file.compressed:
-		parsed = s.parser().scanTranscript(ctx, source, file.path, opened, buffer)
+		parsed = s.parser().forFile(source, file.path, buffer).scanTranscript(ctx, opened)
 	default:
 		parsed = s.scanTitled(ctx, source, file.path, opened, buffer)
 	}
@@ -529,7 +526,7 @@ func (s *search) scanTitled(
 
 	scratch := newFileIssueBuffer()
 
-	identified := identify.checkTranscriptFormat(ctx, source, path, file, scratch)
+	identified := identify.forFile(source, path, scratch).checkTranscriptFormat(ctx, file)
 	if identified == nil ||
 		!s.matchTitle(conversationTitle(identified.match.Conversation)).any() {
 		buffer.absorb(scratch)
@@ -541,7 +538,7 @@ func (s *search) scanTitled(
 		return nil
 	}
 
-	return s.parser().scanTranscript(ctx, source, path, file, buffer)
+	return s.parser().forFile(source, path, buffer).scanTranscript(ctx, file)
 }
 
 func (f Filter) acceptsModificationTime(modified time.Time) bool {
@@ -593,7 +590,7 @@ func (s *search) report(progress Progress) {
 	s.progress(progress)
 }
 
-func (s *search) shouldVisitEntry(source Source, path string, entry fs.DirEntry) (bool, bool) {
+func (s *search) classifyEntry(source Source, path string, entry fs.DirEntry) (bool, bool) {
 	if entry.IsDir() {
 		return skipHistoryDirectory(source.Harness, path), false
 	}

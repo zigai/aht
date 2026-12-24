@@ -31,7 +31,9 @@ func TestSessionStartPrimesNativeTitle(t *testing.T) {
 
 			requireNoObservation(t, result)
 
-			if title, err := readSessionTitle(t.Context(), "native", path); err != nil ||
+			if title, err := (titleSource{sessionID: "native", path: path}).read(
+				t.Context(),
+			); err != nil ||
 				title != "Generated" {
 				t.Fatalf("cached title = %q, %v", title, err)
 			}
@@ -66,7 +68,9 @@ func TestStopRefreshesTitleWithoutRegistryObservation(t *testing.T) {
 
 		requireNoObservation(t, result)
 
-		if title, err := readSessionTitle(t.Context(), "native", path); err != nil ||
+		if title, err := (titleSource{sessionID: "native", path: path}).read(
+			t.Context(),
+		); err != nil ||
 			title != step.want {
 			t.Fatalf("%s cached title = %q, %v; want %q", step.change, title, err, step.want)
 		}
@@ -105,7 +109,8 @@ func TestNativeTitleHookPropagatesCacheErrors(t *testing.T) {
 
 	for _, event := range titleHookEvents {
 		invocation := nativeTitleHook(event, t.TempDir())
-		if result, err := New().HandleHook(t.Context(), invocation); err == nil || result.ReportOK {
+		if result, err := New().HandleHook(t.Context(), invocation); err == nil ||
+			result.HasReport {
 			t.Fatalf(
 				"%s directory transcript result = %#v, %v; want error without report",
 				event,
@@ -139,7 +144,7 @@ func TestNativeTitleHookRejectsInvalidNativeIdentityAndPath(t *testing.T) {
 		invocation.Payload[change.key] = change.value
 
 		result, err := New().HandleHook(t.Context(), invocation)
-		if !errors.Is(err, errInvalidTitleHook) || result.ReportOK {
+		if !errors.Is(err, errInvalidTitleHook) || result.HasReport {
 			t.Fatalf("invalid %s result = %#v, %v", change.key, result, err)
 		}
 	}
@@ -148,7 +153,7 @@ func TestNativeTitleHookRejectsInvalidNativeIdentityAndPath(t *testing.T) {
 func requireNoObservation(t *testing.T, result harness.HookResult) {
 	t.Helper()
 
-	if result.ReportOK || !reflect.DeepEqual(result.Report, registry.Observation{}) ||
+	if result.HasReport || !reflect.DeepEqual(result.Report, registry.Observation{}) ||
 		!reflect.DeepEqual(result.Response, map[string]any{}) {
 		t.Fatalf("title hook produced an observation or a native response: %#v", result)
 	}

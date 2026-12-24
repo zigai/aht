@@ -7,13 +7,13 @@ import (
 )
 
 type nativePaths struct {
-	config   string
-	database string
-	history  string
+	config           string
+	database         string
+	transcriptSource string
 }
 
 func kiloPaths(home string) nativePaths {
-	paths := nativePaths{config: "", database: "", history: ""}
+	paths := nativePaths{config: "", database: "", transcriptSource: ""}
 
 	config := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME"))
 	if config == "" && home != "" {
@@ -33,7 +33,7 @@ func kiloPaths(home string) nativePaths {
 
 	if filepath.IsAbs(name) {
 		paths.database = name
-		paths.history = name
+		paths.transcriptSource = name
 
 		return paths
 	}
@@ -45,12 +45,12 @@ func kiloPaths(home string) nativePaths {
 
 	if data != "" {
 		data = filepath.Join(data, "kilo")
-		paths.history = data
+		paths.transcriptSource = data
 
 		if name == "" {
 			name = "kilo.db"
 		} else {
-			paths.history = filepath.Join(data, name)
+			paths.transcriptSource = filepath.Join(data, name)
 		}
 
 		paths.database = filepath.Join(data, name)

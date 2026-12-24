@@ -40,8 +40,8 @@ var pathKeys = []string{
 // pattern matched a path its tool calls name, and a tool name matched a tool
 // it invoked.
 type toolHits struct {
-	files bool
-	tools bool
+	matchedFiles bool
+	matchedTools bool
 }
 
 // toolCall is the tool names and normalized file paths one tool call names.
@@ -51,7 +51,10 @@ type toolCall struct {
 }
 
 func (h toolHits) or(other toolHits) toolHits {
-	return toolHits{files: h.files || other.files, tools: h.tools || other.tools}
+	return toolHits{
+		matchedFiles: h.matchedFiles || other.matchedFiles,
+		matchedTools: h.matchedTools || other.matchedTools,
+	}
 }
 
 func (f Filter) filtersTools() bool { return len(f.Files) > 0 || len(f.Tools) > 0 }
@@ -59,7 +62,7 @@ func (f Filter) filtersTools() bool { return len(f.Files) > 0 || len(f.Tools) > 
 // acceptsToolHits reports whether a conversation with these hits satisfies
 // every set tool filter.
 func (f Filter) acceptsToolHits(hits toolHits) bool {
-	return (len(f.Files) == 0 || hits.files) && (len(f.Tools) == 0 || hits.tools)
+	return (len(f.Files) == 0 || hits.matchedFiles) && (len(f.Tools) == 0 || hits.matchedTools)
 }
 
 // toolHits matches one tool call against filters whose Files and Tools are
@@ -68,11 +71,11 @@ func (f Filter) toolHits(call toolCall) toolHits {
 	var hits toolHits
 
 	for _, name := range call.names {
-		hits.tools = hits.tools || slices.Contains(f.Tools, name)
+		hits.matchedTools = hits.matchedTools || slices.Contains(f.Tools, name)
 	}
 
 	for _, path := range call.paths {
-		hits.files = hits.files || slices.ContainsFunc(
+		hits.matchedFiles = hits.matchedFiles || slices.ContainsFunc(
 			f.Files,
 			func(pattern string) bool { return strings.Contains(path, pattern) },
 		)

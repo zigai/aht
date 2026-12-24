@@ -16,10 +16,10 @@ import (
 type CurrentOptions struct{ PID int }
 
 type currentInspectors struct {
-	PID         int
-	ProcessList func(context.Context) ([]processinfo.Process, error)
-	ProcessFind func(context.Context, int) (processinfo.Process, bool, error)
-	Locations   func(context.Context) []registry.Location
+	PID           int
+	ProcessList   func(context.Context) ([]processinfo.Process, error)
+	ProcessLookup func(context.Context, int) (processinfo.Process, bool, error)
+	Locations     func(context.Context) []registry.Location
 }
 
 func (c *Client) Current(ctx context.Context) (registry.Session, error) {
@@ -34,10 +34,10 @@ func (c *Client) CurrentWithOptions(
 	session, err := c.currentWithInspectors(
 		ctx,
 		currentInspectors{
-			PID:         opts.PID,
-			ProcessList: nil,
-			ProcessFind: nil,
-			Locations:   nil,
+			PID:           opts.PID,
+			ProcessList:   nil,
+			ProcessLookup: nil,
+			Locations:     nil,
 		},
 	)
 	if err != nil {
@@ -45,6 +45,14 @@ func (c *Client) CurrentWithOptions(
 	}
 
 	return session, nil
+}
+
+type currentResolver struct {
+	pid           int
+	processList   func(context.Context) ([]processinfo.Process, error)
+	processLookup func(context.Context, int) (processinfo.Process, bool, error)
+	locations     func(context.Context) []registry.Location
+	sessions      []registry.Session
 }
 
 //nolint:wrapcheck // CurrentWithOptions wraps every error once, including context errors.
@@ -60,8 +68,6 @@ func (c *Client) currentWithInspectors(
 		return registry.Session{}, err
 	}
 
-	opts = normalizeCurrentOptions(opts)
-
 	sessions, err := c.store.List(ctx, registry.Filter{
 		Presence: registry.PresenceLive,
 	})
@@ -73,13 +79,15 @@ func (c *Client) currentWithInspectors(
 		return registry.Session{}, ErrNoCurrentSession
 	}
 
-	if session, found, err := resolveCurrentFromAncestors(ctx, sessions, opts); err != nil {
+	resolver := newCurrentResolver(opts, sessions)
+
+	if session, found, err := resolver.fromAncestors(ctx); err != nil {
 		return registry.Session{}, err
 	} else if found {
 		return session, nil
 	}
 
-	if session, found, err := resolveCurrentFromTerminal(ctx, sessions, opts); err != nil {
+	if session, found, err := resolver.fromTerminal(ctx); err != nil {
 		return registry.Session{}, err
 	} else if found {
 		return session, nil
@@ -92,6 +100,18 @@ func (c *Client) currentWithInspectors(
 	return registry.Session{}, ErrNoCurrentSession
 }
 
+func newCurrentResolver(opts currentInspectors, sessions []registry.Session) currentResolver {
+	opts = normalizeCurrentOptions(opts)
+
+	return currentResolver{
+		pid:           opts.PID,
+		processList:   opts.ProcessList,
+		processLookup: opts.ProcessLookup,
+		locations:     opts.Locations,
+		sessions:      sessions,
+	}
+}
+
 func normalizeCurrentOptions(opts currentInspectors) currentInspectors {
 	if opts.PID <= 0 {
 		opts.PID = os.Getpid()
@@ -101,8 +121,8 @@ func normalizeCurrentOptions(opts currentInspectors) currentInspectors {
 		opts.ProcessList = processinfo.List
 	}
 
-	if opts.ProcessFind == nil {
-		opts.ProcessFind = processinfo.Lookup
+	if opts.ProcessLookup == nil {
+		opts.ProcessLookup = processinfo.Lookup
 	}
 
 	if opts.Locations == nil {
@@ -112,31 +132,27 @@ func normalizeCurrentOptions(opts currentInspectors) currentInspectors {
 	return opts
 }
 
-func resolveCurrentFromAncestors(
-	ctx context.Context,
-	sessions []registry.Session,
-	opts currentInspectors,
-) (registry.Session, bool, error) {
+func (r currentResolver) fromAncestors(ctx context.Context) (registry.Session, bool, error) {
 	var (
 		zero  registry.Session
 		byPID map[int]processinfo.Process
 	)
 
-	if opts.ProcessList != nil {
-		if procs, err := opts.ProcessList(ctx); err == nil && len(procs) > 0 {
+	if r.processList != nil {
+		if procs, err := r.processList(ctx); err == nil && len(procs) > 0 {
 			byPID = buildProcessIndex(procs)
 		}
 	}
 
-	sessionsByPID := indexSessionsByPID(sessions)
+	sessionsByPID := indexSessionsByPID(r.sessions)
 
-	currPID := opts.PID
+	currPID := r.pid
 
 	seen := make(map[int]bool)
 	for currPID > 0 && !seen[currPID] {
 		seen[currPID] = true
 
-		proc, ok := lookupProcess(ctx, currPID, byPID, opts.ProcessFind)
+		proc, ok := r.lookupProcess(ctx, currPID, byPID)
 		if !ok {
 			break
 		}
@@ -179,11 +195,10 @@ func indexSessionsByPID(sessions []registry.Session) map[int][]registry.Session 
 	return sessionsByPID
 }
 
-func lookupProcess(
+func (r currentResolver) lookupProcess(
 	ctx context.Context,
 	pid int,
 	byPID map[int]processinfo.Process,
-	find func(context.Context, int) (processinfo.Process, bool, error),
 ) (processinfo.Process, bool) {
 	var zero processinfo.Process
 
@@ -191,8 +206,8 @@ func lookupProcess(
 		return proc, true
 	}
 
-	if find != nil {
-		if foundProc, found, _ := find(ctx, pid); found {
+	if r.processLookup != nil {
+		if foundProc, found, _ := r.processLookup(ctx, pid); found {
 			return foundProc, true
 		}
 	}
@@ -243,25 +258,14 @@ func currentLocations(ctx context.Context) []registry.Location {
 	return locations
 }
 
-func resolveCurrentFromTerminal(
-	ctx context.Context,
-	sessions []registry.Session,
-	opts currentInspectors,
-) (registry.Session, bool, error) {
-	for _, location := range opts.Locations(ctx) {
+func (r currentResolver) fromTerminal(ctx context.Context) (registry.Session, bool, error) {
+	for _, location := range r.locations(ctx) {
 		driver, ok := drivers.Find(location.Kind)
 		if !ok {
 			continue
 		}
 
-		if s, found, err := resolvePaneSession(
-			ctx,
-			sessions,
-			driver,
-			location,
-			opts,
-		); err != nil ||
-			found {
+		if s, found, err := r.resolvePaneSession(ctx, driver, location); err != nil || found {
 			return s, found, err
 		}
 	}
@@ -271,41 +275,37 @@ func resolveCurrentFromTerminal(
 	return zero, false, nil
 }
 
-func verifyCandidateProcess(
+func (r currentResolver) verifyCandidateProcess(
 	ctx context.Context,
 	cand registry.Session,
-	opts currentInspectors,
 ) bool {
-	find := opts.ProcessFind
-	if cand.Process == nil || !cand.Process.Complete() || find == nil {
+	if cand.Process == nil || !cand.Process.Complete() || r.processLookup == nil {
 		return false
 	}
 
-	proc, found, err := find(ctx, cand.Process.PID)
+	proc, found, err := r.processLookup(ctx, cand.Process.PID)
 	if err != nil || !found || proc.StartIdentity != cand.Process.StartIdentity {
 		return false
 	}
 
-	caller, found, err := find(ctx, opts.PID)
+	caller, found, err := r.processLookup(ctx, r.pid)
 
 	return err == nil && found && caller.TTY != "" && caller.TTY == proc.TTY
 }
 
-func resolvePaneSession(
+func (r currentResolver) resolvePaneSession(
 	ctx context.Context,
-	sessions []registry.Session,
 	driver mux.Driver,
 	location registry.Location,
-	opts currentInspectors,
 ) (registry.Session, bool, error) {
 	var (
 		zero        registry.Session
 		paneMatches []registry.Session
 	)
 
-	for _, s := range sessions {
+	for _, s := range r.sessions {
 		if driver.SamePane(s.Location, location) &&
-			verifyCandidateProcess(ctx, s, opts) {
+			r.verifyCandidateProcess(ctx, s) {
 			paneMatches = append(paneMatches, s)
 		}
 	}

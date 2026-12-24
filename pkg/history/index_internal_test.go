@@ -5280,7 +5280,7 @@ func TestAnyOfGroupsAndToolCallsUseFullText(t *testing.T) {
 		}
 	}
 
-	if tables := plan.partTables(); len(tables) != 2 || !tables[1].toolCalls {
+	if tables := plan.partTables(); len(tables) != 2 || !tables[1].isToolCalls {
 		t.Fatalf("tool call search reads %#v", tables)
 	}
 }

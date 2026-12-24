@@ -43,16 +43,12 @@ func (codexHarness) SessionTitles(
 	var failures []error
 
 	for home, indices := range byHome {
-		if err := readTitleIndex(
-			ctx,
-			filepath.Join(home, "session_index.jsonl"),
-			indices,
-			titles,
-		); err != nil {
+		lookup := homeTitleLookup{home: home, indices: indices, titles: titles}
+		if err := lookup.readIndex(ctx); err != nil {
 			failures = append(failures, fmt.Errorf("read Codex title index: %w", err))
 		}
 
-		if err := readStateTitles(ctx, home, indices, titles); err != nil {
+		if err := lookup.readStateTitles(ctx); err != nil {
 			failures = append(failures, fmt.Errorf("read Codex state titles: %w", err))
 		}
 	}
@@ -76,12 +72,15 @@ func titleHome(sessionPath string) string {
 	return codexHome()
 }
 
-func readTitleIndex(
-	ctx context.Context,
-	path string,
-	indices map[string][]int,
-	titles []string,
-) error {
+type homeTitleLookup struct {
+	home    string
+	indices map[string][]int
+	titles  []string
+}
+
+func (l homeTitleLookup) readIndex(ctx context.Context) error {
+	path := filepath.Join(l.home, "session_index.jsonl")
+
 	file, err := titlefile.Open(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
@@ -120,8 +119,8 @@ func readTitleIndex(
 			continue
 		}
 
-		for _, i := range indices[entry.ID] {
-			titles[i] = entry.Name
+		for _, i := range l.indices[entry.ID] {
+			l.titles[i] = entry.Name
 		}
 	}
 }

@@ -1488,10 +1488,10 @@ func TestObserverBacksOffSteadyScreenPollingAndSnapsBackOnChange(t *testing.T) {
 		Interval:     time.Duration(1<<62 - 1),
 		IdleInterval: time.Duration(1<<62 - 1),
 	})
-	huge.screenPolled = true
-	huge.screenStableCycles = 10
+	huge.scheduler.screenPolled = true
+	huge.scheduler.screenStableCycles = 10
 
-	if got := huge.screenPollInterval(); got != time.Duration(1<<62-1) {
+	if got := huge.scheduler.screenPollInterval(); got != time.Duration(1<<62-1) {
 		t.Fatalf("huge interval overflowed: got %s", got)
 	}
 }

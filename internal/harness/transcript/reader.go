@@ -59,7 +59,7 @@ type Decoder struct {
 	Conversation *Conversation
 	Recognized   *bool
 	Emit         func(context.Context, string, string, string, int, time.Time)
-	Issue        func(string, error)
+	OnIssue      func(string, error)
 	Projection   string
 	Metadata     map[string]string
 	// IncludeTools selects tool calls and tool output; IncludeToolCalls
@@ -96,13 +96,13 @@ type (
 		Initialize          func(*Decoder)
 		Projection          func(context.Context, *os.File, int64) (string, error)
 		UserParts           func(string) []TextPart
-		Extra               func(string, map[string]string, func(string) string) string
+		ExtraStamp          func(string, map[string]string, func(string) string) string
 		Record              func(context.Context, *Decoder, Record, int)
 		FastRecord          func(context.Context, *Decoder, []byte, int) bool
 		Document            func(context.Context, *Decoder, []byte) error
 		Query               func(context.Context, *sql.DB) (string, RowReader, error)
 		SessionFingerprints func(context.Context, *sql.DB) (string, error)
-		LocalTitles         bool
+		HasLocalTitles      bool
 		// RewritableHeaders names, in order, leading metadata records whose
 		// byte lengths are fixed. They are replayed after the body so their
 		// current values override older metadata stored in later records.

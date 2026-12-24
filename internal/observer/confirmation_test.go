@@ -451,7 +451,7 @@ func TestTrackerSteadyStateDoesNotRewriteState(t *testing.T) {
 			)
 		}
 
-		time.Sleep(idleObserverInterval + watcher.interval)
+		time.Sleep(idleObserverInterval + watcher.scheduler.interval)
 		synctest.Wait()
 
 		for file, before := range map[string]fileIdentity{

@@ -128,12 +128,12 @@ func listSessionSockets(socketDir string) ([]sessionSocket, error) {
 	return sockets, nil
 }
 
-// sessionName returns the name of the session whose socket is named id. Since
+// readSessionName returns the name of the session whose socket is named id. Since
 // Zellij 0.46, sockets and session metadata folders are named after a session
 // id, and only the metadata records the session name. Earlier versions name
 // both after the session. Like Zellij, it falls back to the id when the
 // metadata does not name the session.
-func sessionName(sessionInfoDir string, id string) string {
+func readSessionName(sessionInfoDir string, id string) string {
 	file, err := os.Open(filepath.Join(sessionInfoDir, id, sessionMetadata))
 	if err != nil {
 		return id
@@ -170,7 +170,7 @@ func findSessionSocket(
 	}
 
 	for _, socket := range sockets {
-		if socket.name == name || sessionName(sessionInfoDir, socket.name) == name {
+		if socket.name == name || readSessionName(sessionInfoDir, socket.name) == name {
 			return socket, nil
 		}
 	}
@@ -274,7 +274,7 @@ func (opts ListOptions) scopeSession(session string) (string, error) {
 		return "", fmt.Errorf("stat zellij session %q socket: %w", session, err)
 	}
 
-	if err := opts.othersReady(session); err != nil {
+	if err := opts.checkOthersReady(session); err != nil {
 		return "", fmt.Errorf(
 			"scope zellij session %q: %w",
 			session,
@@ -343,7 +343,7 @@ func linkSocket(scope string, source string, session string) error {
 	return nil
 }
 
-func (opts ListOptions) othersReady(session string) error {
+func (opts ListOptions) checkOthersReady(session string) error {
 	sockets, err := listSessionSockets(opts.SocketDir)
 	if err != nil {
 		return err

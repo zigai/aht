@@ -56,7 +56,7 @@ func (r Reducer) Apply(
 ) (State, []Change, error) {
 	previous := snapshot{
 		JournalSequence: 0,
-		SchemaVersion:   storeSchemaVersion,
+		SchemaVersion:   StoreSchemaVersion,
 		Sessions:        state.Sessions,
 		UpdatedAt:       state.UpdatedAt,
 		EndedProcesses:  nil,

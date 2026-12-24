@@ -37,7 +37,7 @@ type ArtifactIdentity struct {
 	Source  string
 }
 
-func (definition Definition) Identity() ArtifactIdentity {
+func (definition Definition) ArtifactIdentity() ArtifactIdentity {
 	return ArtifactIdentity{
 		ID:      string(definition.ID),
 		Version: definition.IntegrationVersion,

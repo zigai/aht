@@ -219,9 +219,9 @@ func TestMemoryStoreContinuouslyExpiresIdentifiedTombstonesAfterTTL(t *testing.T
 			t.Fatal(err)
 		}
 
-		store.mu.Lock()
+		store.stateMu.Lock()
 		clock = base.Add(2 * time.Minute)
-		store.mu.Unlock()
+		store.stateMu.Unlock()
 
 		runPersistenceInBackground(t, store)
 
@@ -621,13 +621,13 @@ func TestVisibleChangeSurvivesOwnerCrashThroughJournal(t *testing.T) {
 		t.Fatalf("visible change was not journaled: %v %v", info, err)
 	}
 	// Simulate a crash: release ownership without the final flush.
-	store.mu.Lock()
+	store.stateMu.Lock()
 	if err := closeStoreLock(store.owner, nil); err != nil {
 		t.Fatal(err)
 	}
 
 	store.owner = nil
-	store.mu.Unlock()
+	store.stateMu.Unlock()
 
 	reopened, err := OpenMemoryStore(path, fixtureRules{})
 	if err != nil {
@@ -673,8 +673,8 @@ func TestLegacyIndentedSnapshotsLoad(t *testing.T) {
 		data,
 		&header,
 	); err != nil ||
-		header.SchemaVersion != storeSchemaVersion {
-		t.Fatalf("snapshot schema = %d, %v; want %d", header.SchemaVersion, err, storeSchemaVersion)
+		header.SchemaVersion != StoreSchemaVersion {
+		t.Fatalf("snapshot schema = %d, %v; want %d", header.SchemaVersion, err, StoreSchemaVersion)
 	}
 
 	loaded, err := NewJournal(path, fixtureRules{}).Get(t.Context(), "legacy")

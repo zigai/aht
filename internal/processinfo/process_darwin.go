@@ -130,7 +130,7 @@ func Lookup(ctx context.Context, pid int) (Process, bool, error) {
 }
 
 // StartIdentity returns the kernel process-start identity used by List and
-// Find, so callers can safely compare identities across both lookup paths.
+// Lookup, so callers can safely compare identities across both lookup paths.
 func StartIdentity(ctx context.Context, pid int) string {
 	if pid <= 0 || ctx.Err() != nil {
 		return ""
@@ -196,9 +196,9 @@ func enrichDarwinInventory(
 
 	enrichDarwinProcesses(processes, byPID)
 
-	if cwd, err := darwinLsofCWD(ctx, pids); err == nil {
+	if cwds, err := darwinLsofCWD(ctx, pids); err == nil {
 		for i := range processes {
-			processes[i].CWD = cwd[processes[i].PID]
+			processes[i].CWD = cwds[processes[i].PID]
 		}
 	} else if ctxErr := ctx.Err(); ctxErr != nil {
 		return fmt.Errorf("inspect process working directories: %w", ctxErr)
@@ -390,7 +390,7 @@ func parseDarwinPSRow(fields []string) (darwinPSRow, error) {
 		PPID:           ppid,
 		ProcessGroupID: pgid,
 		Foreground:     tpgid > 0 && pgid == tpgid,
-		TTY:            normalizeDarwinTTY(fields[4]),
+		TTY:            normalizedDarwinTTY(fields[4]),
 	}, nil
 }
 

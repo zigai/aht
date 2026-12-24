@@ -177,12 +177,12 @@ func FirstString(r Record, keys ...string) string {
 
 func ParseTime(raw json.RawMessage) time.Time {
 	if text, ok := plainQuotedString(raw); ok {
-		return NativeTime(text)
+		return ParseNativeTime(text)
 	}
 
 	var text string
 	if json.Unmarshal(raw, &text) == nil {
-		return NativeTime(text)
+		return ParseNativeTime(text)
 	}
 
 	number, err := strconv.ParseFloat(string(raw), 64)
@@ -208,7 +208,7 @@ func ParseTime(raw json.RawMessage) time.Time {
 	return time.Unix(seconds, int64((number-float64(seconds))*float64(time.Second))).UTC()
 }
 
-func NativeTime(text string) time.Time {
+func ParseNativeTime(text string) time.Time {
 	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05"} {
 		if value, err := time.Parse(layout, text); err == nil {
 			return value
@@ -263,9 +263,9 @@ func ToolContent(block Record) ToolText {
 	}
 }
 
-func StoredTime(value string) time.Time {
+func ParseStoredTime(value string) time.Time {
 	if strings.ContainsAny(value, "-T:") {
-		return NativeTime(value)
+		return ParseNativeTime(value)
 	}
 
 	return ParseTime(json.RawMessage(value))

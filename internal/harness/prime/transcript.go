@@ -9,12 +9,12 @@ import (
 
 func (primeHarness) Transcript() transcript.Reader {
 	return transcript.Reader{
-		Patterns:    []string{"*.jsonl"},
-		Sources:     transcriptSources,
-		SkipFile:    skipPrimeArtifactMetadata,
-		Record:      transcript.TreeRecord,
-		FastRecord:  transcript.FastTreeRecord,
-		LocalTitles: true,
+		Patterns:       []string{"*.jsonl"},
+		Sources:        transcriptSources,
+		SkipFile:       skipPrimeArtifactMetadata,
+		Record:         transcript.TreeRecord,
+		FastRecord:     transcript.FastTreeRecord,
+		HasLocalTitles: true,
 	}
 }
 

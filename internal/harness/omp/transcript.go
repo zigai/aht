@@ -16,11 +16,11 @@ func (ompHarness) Transcript() transcript.Reader {
 	return transcript.Reader{
 		Patterns:          []string{"*.jsonl"},
 		Sources:           transcriptSources,
-		SkipFile:          toolCallLog,
+		SkipFile:          isToolCallLog,
 		Initialize:        initializeTranscript,
 		Record:            transcriptRecord,
 		FastRecord:        transcript.FastTreeRecord,
-		LocalTitles:       true,
+		HasLocalTitles:    true,
 		RewritableHeaders: []string{"title"},
 	}
 }
@@ -59,6 +59,6 @@ func transcriptSources(home string) ([]string, error) {
 	return []string{sessionsDirUnder(home)}, nil
 }
 
-func toolCallLog(path string) bool {
+func isToolCallLog(path string) bool {
 	return filepath.Base(path) == "changes.jsonl"
 }

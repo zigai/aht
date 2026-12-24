@@ -28,7 +28,7 @@ func readTranscriptDocument(ctx context.Context, t *transcript.Decoder, data []b
 	*t.Recognized = true
 	t.Conversation.SessionID = transcript.Str(r, "sessionId")
 	t.Conversation.UpdatedAt = transcript.ParseTime(r["updated_at"])
-	clineMetadata(t)
+	readSessionManifest(t)
 
 	for _, message := range messages {
 		if err := ctx.Err(); err != nil {
@@ -47,7 +47,7 @@ func readTranscriptDocument(ctx context.Context, t *transcript.Decoder, data []b
 	return nil
 }
 
-func clineMetadata(t *transcript.Decoder) {
+func readSessionManifest(t *transcript.Decoder) {
 	path := t.Conversation.Path
 	// Only the sibling manifest is consulted; embedded messages_path values are
 	// never followed and cannot redirect discovery outside the selected source.
@@ -55,13 +55,13 @@ func clineMetadata(t *transcript.Decoder) {
 
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
-		t.Issue(path, err)
+		t.OnIssue(path, err)
 		return
 	}
 
 	defer func() {
 		if err := root.Close(); err != nil {
-			t.Issue(path, err)
+			t.OnIssue(path, err)
 		}
 	}()
 
@@ -71,29 +71,29 @@ func clineMetadata(t *transcript.Decoder) {
 	}
 
 	if err != nil {
-		t.Issue(path, err)
+		t.OnIssue(path, err)
 		return
 	}
 	defer func() {
 		if err := file.Close(); err != nil {
-			t.Issue(path, err)
+			t.OnIssue(path, err)
 		}
 	}()
 
 	data, err := io.ReadAll(io.LimitReader(file, transcript.MaxRecordBytes+1))
 	if err != nil {
-		t.Issue(path, err)
+		t.OnIssue(path, err)
 		return
 	}
 
 	if len(data) > transcript.MaxRecordBytes {
-		t.Issue(path, transcript.ErrRecordSize)
+		t.OnIssue(path, transcript.ErrRecordSize)
 		return
 	}
 
 	var r transcript.Record
 	if err := json.Unmarshal(data, &r); err != nil {
-		t.Issue(path, transcript.ErrInvalidRecord)
+		t.OnIssue(path, transcript.ErrInvalidRecord)
 		return
 	}
 
@@ -122,9 +122,9 @@ func (clineHarness) Transcript() transcript.Reader {
 		Patterns: []string{
 			"*.messages.json",
 		},
-		Sources:  transcriptSources,
-		Extra:    transcriptExtra,
-		Document: readTranscriptDocument,
+		Sources:    transcriptSources,
+		ExtraStamp: transcriptExtra,
+		Document:   readTranscriptDocument,
 	}
 }
 

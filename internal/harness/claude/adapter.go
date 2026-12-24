@@ -111,7 +111,7 @@ func (adapter claudeHarness) InstallPlan(binary string) (harness.InstallPlan, er
 					},
 					{Name: pluginName + "/hooks/register.ts", Content: module},
 				},
-				Identity: definition.Identity(),
+				Identity: definition.ArtifactIdentity(),
 				Registration: registration{
 					settingsPath: filepath.Join(base, "settings.json"),
 				},

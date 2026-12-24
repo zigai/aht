@@ -34,17 +34,24 @@ type titleCacheRecord struct {
 	Title     *string          `json:"title"`
 }
 
-func readSessionTitle(ctx context.Context, sessionID string, path string) (string, error) {
+type titleSource struct {
+	path      string
+	sessionID string
+}
+
+func (s titleSource) read(ctx context.Context) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("read Claude session title: %w", err)
 	}
 
-	path, err := filepath.Abs(path)
+	path, err := filepath.Abs(s.path)
 	if err != nil {
 		return "", fmt.Errorf("resolve Claude transcript: %w", err)
 	}
 
-	file, info, err := openTitleSource(path)
+	s.path = path
+
+	file, info, err := openRegularFile(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("read Claude session title: %w", err)
@@ -57,7 +64,7 @@ func readSessionTitle(ctx context.Context, sessionID string, path string) (strin
 		return "", fmt.Errorf("open Claude transcript: %w", err)
 	}
 
-	title, readErr := readTitleSnapshot(ctx, file, info, path, sessionID)
+	title, readErr := s.readCached(ctx, file, info)
 	if err := file.Close(); err != nil {
 		return "", errors.Join(readErr, fmt.Errorf("close Claude transcript: %w", err))
 	}
@@ -69,25 +76,24 @@ func readSessionTitle(ctx context.Context, sessionID string, path string) (strin
 	return title, readErr
 }
 
-func readTitleSnapshot(
+func (s titleSource) readCached(
 	ctx context.Context,
 	file *os.File,
 	info os.FileInfo,
-	path string, sessionID string,
 ) (string, error) {
 	stamp, err := stampTitleSource(info)
 	if err != nil {
 		return "", err
 	}
 
-	cachePath, cacheErr := titleCachePath(path, sessionID)
+	cachePath, cacheErr := s.cachePath()
 
 	var (
 		cached titleCacheRecord
 		valid  bool
 	)
 	if cacheErr == nil {
-		cached, valid, cacheErr = loadTitleCache(cachePath, path, sessionID)
+		cached, valid, cacheErr = s.loadCache(cachePath)
 	}
 
 	if err := ctx.Err(); err != nil {
@@ -105,23 +111,19 @@ func readTitleSnapshot(
 		}
 	}
 
-	title, stable, err := scanTitleSnapshot(ctx, file, path, sessionID, stamp, &state)
+	title, stable, err := s.scanSnapshot(ctx, file, stamp, &state)
 	if err != nil {
 		return title, errors.Join(cacheErr, err)
 	}
 
-	if !stable {
-		return title, cacheErr
-	}
-
-	if cachePath == "" {
+	if !stable || cachePath == "" {
 		return title, cacheErr
 	}
 
 	record := titleCacheRecord{
 		Version:   titleCacheVersion,
-		Path:      path,
-		SessionID: sessionID,
+		Path:      s.path,
+		SessionID: s.sessionID,
 		Stamp:     stamp,
 		State:     &state,
 		Title:     &title,
@@ -130,10 +132,9 @@ func readTitleSnapshot(
 	return title, errors.Join(cacheErr, publishTitleCache(ctx, cachePath, record))
 }
 
-func scanTitleSnapshot(
+func (s titleSource) scanSnapshot(
 	ctx context.Context,
 	file *os.File,
-	path string, sessionID string,
 	stamp titleSourceStamp,
 	state *titleScanState,
 ) (string, bool, error) {
@@ -141,12 +142,9 @@ func scanTitleSnapshot(
 		return "", false, fmt.Errorf("seek Claude transcript: %w", err)
 	}
 
-	title, err := scanSessionTitle(
-		ctx,
-		io.LimitReader(file, stamp.Size-state.Offset),
-		sessionID,
-		state,
-	)
+	scanner := titleScanner{sessionID: s.sessionID, state: state}
+
+	title, err := scanner.scan(ctx, io.LimitReader(file, stamp.Size-state.Offset))
 	if err != nil {
 		return "", false, err
 	}
@@ -161,7 +159,7 @@ func scanTitleSnapshot(
 		return "", false, err
 	}
 
-	current, err := os.Lstat(path)
+	current, err := os.Lstat(s.path)
 	if errors.Is(err, os.ErrNotExist) {
 		return title, false, nil
 	}
@@ -175,7 +173,7 @@ func scanTitleSnapshot(
 	return title, stable, nil
 }
 
-func titleCachePath(path string, sessionID string) (string, error) {
+func (s titleSource) cachePath() (string, error) {
 	root, err := os.UserCacheDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve Claude title cache: %w", err)
@@ -207,15 +205,15 @@ func titleCachePath(path string, sessionID string) (string, error) {
 		}
 	}
 
-	key := sha256.Sum256([]byte(path + "\x00" + sessionID))
+	key := sha256.Sum256([]byte(s.path + "\x00" + s.sessionID))
 
 	return filepath.Join(dir, fmt.Sprintf("%x.json", key)), nil
 }
 
-func loadTitleCache(path string, source string, sessionID string) (titleCacheRecord, bool, error) {
+func (s titleSource) loadCache(cachePath string) (titleCacheRecord, bool, error) {
 	var record titleCacheRecord
 
-	file, _, err := openTitleSource(path)
+	file, _, err := openRegularFile(cachePath)
 	if errors.Is(err, os.ErrNotExist) {
 		return record, false, nil
 	}
@@ -225,7 +223,7 @@ func loadTitleCache(path string, source string, sessionID string) (titleCacheRec
 	}
 
 	maxBytes := int64(
-		titleJSONEscapeBytes*(titleCacheStringFields*titleRecordBytes+len(source)+len(sessionID)) + titleRecordBytes,
+		titleJSONEscapeBytes*(titleCacheStringFields*titleRecordBytes+len(s.path)+len(s.sessionID)) + titleRecordBytes,
 	)
 
 	body, readErr := io.ReadAll(io.LimitReader(file, maxBytes+1))
@@ -237,7 +235,7 @@ func loadTitleCache(path string, source string, sessionID string) (titleCacheRec
 		return record, false, nil
 	}
 
-	record, valid := decodeTitleCache(body, source, sessionID)
+	record, valid := decodeTitleCache(body, s.path, s.sessionID)
 
 	return record, valid, nil
 }

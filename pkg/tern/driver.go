@@ -230,14 +230,9 @@ func (d Driver) runSend(
 	action string,
 	tail []string,
 ) error {
-	run := d.ListOptions.Run
-	if run == nil {
-		bin, ok := FindExecutable(d.ListOptions.LookPath)
-		if !ok {
-			return errExecutableNotFound
-		}
-
-		run = commandRunner(bin)
+	run, ok := resolveRunner(d.ListOptions.Run, d.ListOptions.LookPath)
+	if !ok {
+		return errExecutableNotFound
 	}
 
 	server := serverIdentity
@@ -266,8 +261,8 @@ func (d Driver) runSend(
 		return fmt.Errorf("tern %s %s: %w", action, paneID, err)
 	}
 
-	payload, decErr := decodeInspect(inspectRaw)
-	if decErr != nil {
+	payload, decodeErr := decodeInspect(inspectRaw)
+	if decodeErr != nil {
 		return fmt.Errorf("tern %s %s: %w", action, paneID, err)
 	}
 

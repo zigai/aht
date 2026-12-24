@@ -63,11 +63,11 @@ func (clineHarness) SessionTitles(
 		return titles, nil
 	}
 
-	entries, apiErr := listClineSessionTitles(ctx)
+	entries, listErr := listHistoryEntries(ctx)
 
 	var failures []error
-	if apiErr != nil {
-		failures = append(failures, apiErr)
+	if listErr != nil {
+		failures = append(failures, listErr)
 	}
 
 	for i, identity := range identities {
@@ -87,7 +87,7 @@ func (clineHarness) SessionTitles(
 	return titles, errors.Join(failures...)
 }
 
-func listClineSessionTitles(ctx context.Context) (map[string]clineHistoryEntry, error) {
+func listHistoryEntries(ctx context.Context) (map[string]clineHistoryEntry, error) {
 	entries := make(map[string]clineHistoryEntry)
 
 	binary, err := exec.LookPath(clineCommand)

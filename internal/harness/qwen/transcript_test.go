@@ -93,7 +93,7 @@ func TestTranscriptLatestTitleSource(t *testing.T) {
 				Conversation: &conversation,
 				Recognized:   &recognized,
 				Emit:         nil,
-				Issue:        nil,
+				OnIssue:      nil,
 				Metadata:     nil,
 				IncludeTools: false,
 			}

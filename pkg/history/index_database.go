@@ -28,7 +28,6 @@ const (
 )
 
 type streamingDatabaseSink struct {
-	index       *historyIndex
 	statements  *partStatements
 	fileID      int64
 	prevDigests map[string]string
@@ -41,14 +40,18 @@ type streamingDatabaseSink struct {
 }
 
 type databaseSourceState struct {
-	db              *sql.DB
-	rawQuery        string
-	rowFormat       transcript.RowReader
-	currentSessions map[string]string
-	hasSessionFP    bool
-	readable        bool
-	fileSize        int64
-	buffer          *fileIssueBuffer
+	source                 Source
+	path                   string
+	stamp                  string
+	extra                  string
+	db                     *sql.DB
+	rawQuery               string
+	rowFormat              transcript.RowReader
+	currentSessions        map[string]string
+	hasSessionFingerprints bool
+	readable               bool
+	fileSize               int64
+	buffer                 *fileIssueBuffer
 }
 
 type databaseStoreOutcome struct {
@@ -68,7 +71,6 @@ type databaseModeResult struct {
 }
 
 func newStreamingDatabaseSink(
-	index *historyIndex,
 	statements *partStatements,
 	fileID int64,
 	prevDigests map[string]string,
@@ -77,7 +79,6 @@ func newStreamingDatabaseSink(
 	var empty bufferedConversation
 
 	return &streamingDatabaseSink{
-		index:       index,
 		statements:  statements,
 		fileID:      fileID,
 		prevDigests: prevDigests,
@@ -152,7 +153,7 @@ func (sink *streamingDatabaseSink) conversation(ctx context.Context, t *transcri
 		return
 	}
 
-	id, err := sink.index.upsertConversation(ctx, sink.statements, sink.fileID, 0, sink.current)
+	id, err := sink.statements.upsertConversation(ctx, sink.fileID, 0, sink.current)
 	if err != nil {
 		sink.err = err
 		sink.reset()
@@ -160,7 +161,7 @@ func (sink *streamingDatabaseSink) conversation(ctx context.Context, t *transcri
 		return
 	}
 
-	if err := sink.index.insertParts(ctx, sink.statements, id, sink.current); err != nil {
+	if err := sink.statements.insertParts(ctx, id, sink.current); err != nil {
 		sink.err = err
 		sink.reset()
 
@@ -201,7 +202,9 @@ func (sink *streamingDatabaseSink) prepareDigestReplace(
 			sink.fileID,
 			sessionID,
 		); err != nil {
-			return false, sink.index.failure(fmt.Errorf("replace indexed conversation: %w", err))
+			return false, sink.statements.onFailure(
+				fmt.Errorf("replace indexed conversation: %w", err),
+			)
 		}
 	}
 
@@ -370,16 +373,22 @@ func openDatabaseSourceState(
 	ctx context.Context,
 	source Source,
 	path string,
+	stamp string,
+	extra string,
 ) databaseSourceState {
 	state := databaseSourceState{
-		db:              nil,
-		rawQuery:        "",
-		rowFormat:       nil,
-		currentSessions: nil,
-		hasSessionFP:    false,
-		readable:        false,
-		fileSize:        0,
-		buffer:          newFileIssueBuffer(),
+		source:                 source,
+		path:                   path,
+		stamp:                  stamp,
+		extra:                  extra,
+		db:                     nil,
+		rawQuery:               "",
+		rowFormat:              nil,
+		currentSessions:        nil,
+		hasSessionFingerprints: false,
+		readable:               false,
+		fileSize:               0,
+		buffer:                 newFileIssueBuffer(),
 	}
 	if info, err := os.Stat(path); err == nil {
 		state.fileSize = info.Size()
@@ -406,19 +415,19 @@ func openDatabaseSourceState(
 	sessions, hasFP, fpErr := readDatabaseSessionFingerprints(ctx, db, source.Harness)
 	if fpErr == nil {
 		state.currentSessions = sessions
-		state.hasSessionFP = hasFP
+		state.hasSessionFingerprints = hasFP
 	}
 
 	return state
 }
 
-func (state *databaseSourceState) close(source Source, path string) {
+func (state *databaseSourceState) close() {
 	if state.db == nil {
 		return
 	}
 
 	if err := state.db.Close(); err != nil {
-		state.buffer.issue(source, path, err)
+		state.buffer.issue(state.source, state.path, err)
 	}
 }
 
@@ -461,13 +470,13 @@ func (index *historyIndex) settleDatabase(
 	started := time.Now()
 	extra := databaseMetadataDigest(s.sourceMetadata)
 
-	dbState := openDatabaseSourceState(ctx, source, path)
-	defer dbState.close(source, path)
+	dbState := openDatabaseSourceState(ctx, source, path, stamp, extra)
+	defer dbState.close()
 
 	parseElapsed := time.Since(started)
 	storeStarted := time.Now()
 
-	outcome, err := index.storeDatabase(ctx, s, source, path, stamp, extra, &dbState)
+	outcome, err := index.storeDatabase(ctx, s, &dbState)
 	if err != nil {
 		index.report(s, source, path, err)
 		return settled, false
@@ -537,10 +546,6 @@ func recordDatabaseRefresh(
 func (index *historyIndex) storeDatabase(
 	ctx context.Context,
 	s *indexScan,
-	source Source,
-	path string,
-	stamp string,
-	extra string,
 	dbState *databaseSourceState,
 ) (databaseStoreOutcome, error) {
 	var empty databaseStoreOutcome
@@ -549,12 +554,12 @@ func (index *historyIndex) storeDatabase(
 		return empty, err
 	}
 
-	current, exists, err := index.storedFile(ctx, source, path)
+	current, exists, err := index.storedFile(ctx, dbState.source, dbState.path)
 	if err != nil {
 		return empty, errors.Join(err, index.rollbackWrite(ctx))
 	}
 
-	if exists && current.stamp == stamp {
+	if exists && current.stamp == dbState.stamp {
 		return databaseStoreOutcome{
 			file:        current,
 			resumed:     false,
@@ -565,7 +570,7 @@ func (index *historyIndex) storeDatabase(
 	}
 
 	if !exists {
-		if current, err = index.addFile(ctx, source, path); err != nil {
+		if current, err = index.addFile(ctx, dbState.source, dbState.path); err != nil {
 			return empty, errors.Join(err, index.rollbackWrite(ctx))
 		}
 	}
@@ -579,9 +584,6 @@ func (index *historyIndex) storeDatabase(
 	modeResult, err := index.applyDatabaseMode(
 		ctx,
 		s,
-		source,
-		path,
-		extra,
 		exists,
 		current,
 		statements,
@@ -595,19 +597,12 @@ func (index *historyIndex) storeDatabase(
 		return empty, errors.Join(fmt.Errorf("refresh history: %w", err), index.rollbackWrite(ctx))
 	}
 
-	saved, err := index.finishDatabaseRefresh(
-		ctx,
-		source,
-		path,
-		stamp,
-		extra,
-		current,
-		dbState,
-		modeResult,
-	)
+	saved, err := index.finishDatabaseRefresh(ctx, current, dbState, modeResult)
 	if err != nil {
 		return empty, errors.Join(err, index.rollbackWrite(ctx))
 	}
+
+	statements.flushBytes(index)
 
 	if err := index.endWrite(ctx); err != nil {
 		return empty, err
@@ -636,9 +631,6 @@ func canIncrementalDatabase(
 func (index *historyIndex) applyDatabaseMode(
 	ctx context.Context,
 	s *indexScan,
-	source Source,
-	path string,
-	extra string,
 	exists bool,
 	current indexedFile,
 	statements *partStatements,
@@ -649,28 +641,30 @@ func (index *historyIndex) applyDatabaseMode(
 		_ = json.Unmarshal([]byte(current.checkpoint), &prevCkpt)
 	}
 
-	canIncremental := canIncrementalDatabase(dbState.readable, exists, current, prevCkpt, extra)
+	canIncremental := canIncrementalDatabase(
+		dbState.readable,
+		exists,
+		current,
+		prevCkpt,
+		dbState.extra,
+	)
 
 	switch {
 	case !dbState.readable:
 		return index.storeUnreadableDatabase(ctx, current.id, exists, dbState.fileSize)
-	case dbState.hasSessionFP && canIncremental && len(prevCkpt.DatabaseSessions) > 0:
+	case dbState.hasSessionFingerprints && canIncremental && len(prevCkpt.DatabaseSessions) > 0:
 		return index.storeDatabaseByFingerprints(
 			ctx,
 			s,
-			source,
-			path,
 			current.id,
 			statements,
 			prevCkpt.DatabaseSessions,
 			dbState,
 		)
-	case !dbState.hasSessionFP && canIncremental && len(prevCkpt.DatabaseDigests) > 0:
+	case !dbState.hasSessionFingerprints && canIncremental && len(prevCkpt.DatabaseDigests) > 0:
 		return index.storeDatabaseByDigests(
 			ctx,
 			s,
-			source,
-			path,
 			current.id,
 			statements,
 			prevCkpt.DatabaseDigests,
@@ -680,8 +674,6 @@ func (index *historyIndex) applyDatabaseMode(
 		return index.storeDatabaseFull(
 			ctx,
 			s,
-			source,
-			path,
 			exists,
 			current.id,
 			statements,
@@ -716,8 +708,6 @@ func (index *historyIndex) storeUnreadableDatabase(
 func (index *historyIndex) storeDatabaseByFingerprints(
 	ctx context.Context,
 	s *indexScan,
-	source Source,
-	path string,
 	fileID int64,
 	statements *partStatements,
 	prevSessions map[string]string,
@@ -734,18 +724,15 @@ func (index *historyIndex) storeDatabaseByFingerprints(
 		}
 	}
 
-	sink := newStreamingDatabaseSink(index, statements, fileID, nil, nil)
+	sink := newStreamingDatabaseSink(statements, fileID, nil, nil)
 	if len(changed) > 0 {
 		reader := newDatabaseStreamParser(s.sourceMetadata, sink)
-		reader.scanDatabaseSessions(
+		reader.forFile(dbState.source, dbState.path, dbState.buffer).scanDatabaseSessions(
 			ctx,
 			dbState.db,
 			dbState.rawQuery,
 			dbState.rowFormat,
-			source,
-			path,
 			changed,
-			dbState.buffer,
 		)
 
 		if sink.err != nil {
@@ -765,30 +752,24 @@ func (index *historyIndex) storeDatabaseByFingerprints(
 func (index *historyIndex) storeDatabaseByDigests(
 	ctx context.Context,
 	s *indexScan,
-	source Source,
-	path string,
 	fileID int64,
 	statements *partStatements,
 	prevDigests map[string]string,
 	dbState *databaseSourceState,
 ) (databaseModeResult, error) {
 	sink := newStreamingDatabaseSink(
-		index,
 		statements,
 		fileID,
 		prevDigests,
 		make(map[string]string, len(prevDigests)),
 	)
 	reader := newDatabaseStreamParser(s.sourceMetadata, sink)
-	reader.scanDatabaseQuery(
+	reader.forFile(dbState.source, dbState.path, dbState.buffer).scanDatabaseQuery(
 		ctx,
 		dbState.db,
 		boundedSQLPrefix+dbState.rawQuery+boundedSQLSuffix,
 		[]any{maxRecordBytes},
 		dbState.rowFormat,
-		source,
-		path,
-		dbState.buffer,
 	)
 
 	if sink.err != nil {
@@ -823,8 +804,6 @@ func (index *historyIndex) storeDatabaseByDigests(
 func (index *historyIndex) storeDatabaseFull(
 	ctx context.Context,
 	s *indexScan,
-	source Source,
-	path string,
 	exists bool,
 	fileID int64,
 	statements *partStatements,
@@ -839,21 +818,18 @@ func (index *historyIndex) storeDatabaseFull(
 	}
 
 	var newDigests map[string]string
-	if !dbState.hasSessionFP {
+	if !dbState.hasSessionFingerprints {
 		newDigests = make(map[string]string)
 	}
 
-	sink := newStreamingDatabaseSink(index, statements, fileID, nil, newDigests)
+	sink := newStreamingDatabaseSink(statements, fileID, nil, newDigests)
 	reader := newDatabaseStreamParser(s.sourceMetadata, sink)
-	reader.scanDatabaseQuery(
+	reader.forFile(dbState.source, dbState.path, dbState.buffer).scanDatabaseQuery(
 		ctx,
 		dbState.db,
 		boundedSQLPrefix+dbState.rawQuery+boundedSQLSuffix,
 		[]any{maxRecordBytes},
 		dbState.rowFormat,
-		source,
-		path,
-		dbState.buffer,
 	)
 
 	if sink.err != nil {
@@ -885,10 +861,6 @@ func newDatabaseStreamParser(
 
 func (index *historyIndex) finishDatabaseRefresh(
 	ctx context.Context,
-	source Source,
-	path string,
-	stamp string,
-	extra string,
 	current indexedFile,
 	dbState *databaseSourceState,
 	modeResult databaseModeResult,
@@ -896,19 +868,19 @@ func (index *historyIndex) finishDatabaseRefresh(
 	issues, omitted := collectBufferedIssues(dbState.buffer)
 
 	writer := newIndexWriter()
-	writer.checkpoint.Extra = extra
+	writer.checkpoint.Extra = dbState.extra
 	writer.checkpoint.Complete = dbState.readable && len(issues) == 0 && omitted == 0
 	writer.checkpoint.DatabaseSessions = modeResult.sessions
 	writer.checkpoint.DatabaseDigests = modeResult.digests
 
 	return index.saveRefresh(
 		ctx,
-		source,
-		path,
+		dbState.source,
+		dbState.path,
 		refreshResult{
 			unchanged: false,
 			skipped:   false,
-			stamp:     stamp,
+			stamp:     dbState.stamp,
 			writer:    writer,
 			issues:    issues,
 			omitted:   omitted,

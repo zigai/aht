@@ -108,7 +108,7 @@ func (l *storeLock) Close() error {
 	return nil
 }
 
-func tryStoreLock(path string) (*storeLock, error) {
+func openOwnerLock(path string) (*storeLock, error) {
 	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("opening owner lock: %w", err)

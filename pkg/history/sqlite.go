@@ -25,51 +25,40 @@ const (
 
 type databaseRow = transcript.Row
 
-func (s *parser) scanDatabase(
-	ctx context.Context,
-	source Source,
-	path string,
-	buffer *fileIssueBuffer,
-) {
-	db, err := transcript.OpenDatabase(path)
+func (fp fileParser) scanDatabase(ctx context.Context) {
+	db, err := transcript.OpenDatabase(fp.path)
 	if err != nil {
-		buffer.issue(source, path, fmt.Errorf("open history database: %w", err))
+		fp.buffer.issue(fp.source, fp.path, fmt.Errorf("open history database: %w", err))
 		return
 	}
 
 	defer func() {
 		if err := db.Close(); err != nil {
-			buffer.issue(source, path, err)
+			fp.buffer.issue(fp.source, fp.path, err)
 		}
 	}()
 
-	query, format, err := historySQL(ctx, db, source.Harness)
+	query, format, err := historySQL(ctx, db, fp.source.Harness)
 	if err != nil {
-		buffer.issue(source, path, err)
+		fp.buffer.issue(fp.source, fp.path, err)
 		return
 	}
 
-	s.scanDatabaseQuery(
+	fp.scanDatabaseQuery(
 		ctx,
 		db,
 		boundedSQLPrefix+query+boundedSQLSuffix,
 		[]any{maxRecordBytes},
 		format,
-		source,
-		path,
-		buffer,
 	)
 }
 
-func (s *parser) scanDatabaseSessions(
+func (fp fileParser) scanDatabaseSessions(
 	ctx context.Context,
 	db *sql.DB,
 	rawQuery string,
 	format transcript.RowReader,
-	source Source,
-	path string,
 	sessionIDs []string,
-	buffer *fileIssueBuffer,
 ) {
 	filtered := boundedSQLPrefix + rawQuery + boundedSQLSessionFilter
 
@@ -82,45 +71,38 @@ func (s *parser) scanDatabaseSessions(
 
 		encoded, err := json.Marshal(sessionIDs[start:end])
 		if err != nil {
-			buffer.issue(source, path, fmt.Errorf("encode database session filter: %w", err))
+			fp.buffer.issue(
+				fp.source,
+				fp.path,
+				fmt.Errorf("encode database session filter: %w", err),
+			)
+
 			return
 		}
 
-		s.scanDatabaseQuery(
-			ctx,
-			db,
-			filtered,
-			[]any{maxRecordBytes, string(encoded)},
-			format,
-			source,
-			path,
-			buffer,
-		)
+		fp.scanDatabaseQuery(ctx, db, filtered, []any{maxRecordBytes, string(encoded)}, format)
 	}
 }
 
-func (s *parser) scanDatabaseQuery(
+func (fp fileParser) scanDatabaseQuery(
 	ctx context.Context,
 	db *sql.DB,
 	query string,
 	args []any,
 	format transcript.RowReader,
-	source Source,
-	path string,
-	buffer *fileIssueBuffer,
 ) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
-		buffer.issue(source, path, fmt.Errorf("read history database schema: %w", err))
+		fp.buffer.issue(fp.source, fp.path, fmt.Errorf("read history database schema: %w", err))
 		return
 	}
 	defer func() {
 		if err := rows.Close(); err != nil {
-			buffer.issue(source, path, err)
+			fp.buffer.issue(fp.source, fp.path, err)
 		}
 	}()
 
-	s.databaseRows(ctx, source, path, format, rows, buffer)
+	fp.databaseRows(ctx, format, rows)
 }
 
 func historySQL(
@@ -182,21 +164,18 @@ func readDatabaseSessionFingerprints(
 	return fingerprints, true, nil
 }
 
-func (s *parser) databaseRows(
+func (fp fileParser) databaseRows(
 	ctx context.Context,
-	source Source,
-	path string,
 	parse transcript.RowReader,
 	rows *sql.Rows,
-	buffer *fileIssueBuffer,
 ) {
 	var t transcriptState
 	defer func() {
-		buffer.selectConversation(
+		fp.buffer.selectConversation(
 			t.match.Conversation,
-			s.selected(&t),
+			fp.parser.selected(&t),
 		)
-		s.sink.conversation(ctx, &t)
+		fp.parser.sink.conversation(ctx, &t)
 	}()
 
 	for rows.Next() {
@@ -216,21 +195,21 @@ func (s *parser) databaseRows(
 			&row.Body,
 			&row.Timestamp,
 		); err != nil {
-			buffer.issue(source, path, fmt.Errorf("read history row: %w", err))
+			fp.buffer.issue(fp.source, fp.path, fmt.Errorf("read history row: %w", err))
 			return
 		}
 
 		if row.SessionID != t.match.Conversation.SessionID {
-			buffer.selectConversation(
+			fp.buffer.selectConversation(
 				t.match.Conversation,
-				s.selected(&t),
+				fp.parser.selected(&t),
 			)
-			s.sink.conversation(ctx, &t)
+			fp.parser.sink.conversation(ctx, &t)
 			t = newDatabaseTranscript(
 				Conversation{
-					Harness:         source.Harness,
+					Harness:         fp.source.Harness,
 					SessionID:       row.SessionID,
-					Path:            path,
+					Path:            fp.path,
 					Title:           row.Title,
 					CustomTitle:     "",
 					AITitle:         "",
@@ -241,23 +220,23 @@ func (s *parser) databaseRows(
 					Model:           "",
 					ParentSessionID: "",
 					Messages:        0,
-					CreatedAt:       transcript.StoredTime(row.Created),
-					UpdatedAt:       transcript.StoredTime(row.Updated),
+					CreatedAt:       transcript.ParseStoredTime(row.Created),
+					UpdatedAt:       transcript.ParseStoredTime(row.Updated),
 				},
 			)
 		}
 
 		if !row.Body.Valid {
-			buffer.recordProblem(source, path, errRecordSize)
+			fp.buffer.recordProblem(fp.source, fp.path, errRecordSize)
 			continue
 		}
 
-		if err := parse(ctx, s.decoder(source, &t, buffer), row); err != nil {
-			buffer.issue(source, path, err)
+		if err := parse(ctx, fp.decoder(&t), row); err != nil {
+			fp.buffer.issue(fp.source, fp.path, err)
 		}
 	}
 
 	if err := rows.Err(); err != nil {
-		buffer.issue(source, path, fmt.Errorf("scan history database: %w", err))
+		fp.buffer.issue(fp.source, fp.path, fmt.Errorf("scan history database: %w", err))
 	}
 }

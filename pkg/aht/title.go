@@ -62,9 +62,9 @@ func SessionTitles(ctx context.Context, sessions []Session) ([]string, error) {
 			}
 		}
 
-		found, err := reader.SessionTitles(ctx, batch)
+		batchTitles, err := reader.SessionTitles(ctx, batch)
 		for i, index := range indices {
-			titles[index] = found[i]
+			titles[index] = batchTitles[i]
 		}
 
 		if err != nil {

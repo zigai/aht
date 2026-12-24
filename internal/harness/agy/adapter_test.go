@@ -429,11 +429,11 @@ func assertAgyHookResult(t *testing.T, test agyHookTestCase) {
 		t.Fatalf("expected response %#v, got %#v", test.wantResponse, result.Response)
 	}
 
-	if result.ReportOK != test.wantReport {
-		t.Fatalf("expected report ok %v, got %v", test.wantReport, result.ReportOK)
+	if result.HasReport != test.wantReport {
+		t.Fatalf("expected report ok %v, got %v", test.wantReport, result.HasReport)
 	}
 
-	if result.ReportOK {
+	if result.HasReport {
 		if result.Report.ActivityClaim() == nil {
 			t.Fatal("expected activity")
 		}
@@ -466,7 +466,7 @@ func TestAgySettingsUseApplicationDirectory(t *testing.T) {
 	}
 
 	want := []string{filepath.Join(home, ".gemini", "antigravity-cli", "settings.json")}
-	if got := testharness.LocationPaths(
+	if got := testharness.GlobalLocationPaths(
 		locations,
 		harness.LocationKindConfig,
 	); !slices.Equal(
@@ -659,12 +659,12 @@ func TestHandledHookEventsAreInstalled(t *testing.T) {
 			t.Fatalf("HandleHook(%q) error: %v", event, handleErr)
 		}
 
-		if !result.ReportOK || result.Report.Report() == nil ||
+		if !result.HasReport || result.Report.Report() == nil ||
 			result.Report.ActivityClaim() == nil {
 			t.Fatalf(
-				"HandleHook(%q) did not produce a valid report: ReportOK=%t report=%#v",
+				"HandleHook(%q) did not produce a valid report: HasReport=%t report=%#v",
 				event,
-				result.ReportOK,
+				result.HasReport,
 				result.Report,
 			)
 		}
@@ -679,7 +679,7 @@ func TestHandledHookEventsAreInstalled(t *testing.T) {
 		t.Fatalf("HandleHook(unregistered) error: %v", err)
 	}
 
-	if unhandled.ReportOK {
+	if unhandled.HasReport {
 		t.Fatalf("HandleHook(unregistered) unexpectedly reported: %#v", unhandled.Report)
 	}
 }

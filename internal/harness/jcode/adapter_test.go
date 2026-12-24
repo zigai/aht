@@ -143,8 +143,8 @@ func TestHandleHookTransitions(t *testing.T) {
 				t.Fatalf("HandleHook returned error: %v", err)
 			}
 
-			if result.ReportOK != test.wantOK {
-				t.Fatalf("ReportOK = %t, want %t", result.ReportOK, test.wantOK)
+			if result.HasReport != test.wantOK {
+				t.Fatalf("HasReport = %t, want %t", result.HasReport, test.wantOK)
 			}
 
 			if !test.wantOK {
@@ -198,8 +198,8 @@ func TestHandleHookReadsEnvPayload(t *testing.T) {
 		t.Fatalf("HandleHook returned error: %v", err)
 	}
 
-	if !result.ReportOK {
-		t.Fatal("expected ReportOK")
+	if !result.HasReport {
+		t.Fatal("expected HasReport")
 	}
 
 	if result.Report.Subject.SessionID != "ses-env" {

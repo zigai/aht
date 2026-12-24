@@ -18,13 +18,8 @@ import (
 
 var errConfigTooLarge = errors.New("codex config exceeds 1 MiB")
 
-func readStateTitles(
-	ctx context.Context,
-	home string,
-	indices map[string][]int,
-	titles []string,
-) error {
-	sqliteHome, err := titleSQLiteHome(home)
+func (l homeTitleLookup) readStateTitles(ctx context.Context) error {
+	sqliteHome, err := titleSQLiteHome(l.home)
 	if err != nil {
 		return err
 	}
@@ -40,12 +35,12 @@ func readStateTitles(
 
 	defer func() { _ = db.Close() }()
 
-	ids := make([]string, 0, len(indices))
-	for id := range indices {
+	ids := make([]string, 0, len(l.indices))
+	for id := range l.indices {
 		ids = append(ids, id)
 	}
 
-	return queryStateTitles(ctx, db, ids, indices, titles)
+	return l.queryStateTitles(ctx, db, ids)
 }
 
 func titleSQLiteHome(home string) (string, error) {
@@ -87,12 +82,10 @@ func titleSQLiteHome(home string) (string, error) {
 	return home, nil
 }
 
-func queryStateTitles(
+func (l homeTitleLookup) queryStateTitles(
 	ctx context.Context,
 	db *sql.DB,
 	ids []string,
-	indices map[string][]int,
-	titles []string,
 ) error {
 	idsJSON, err := json.Marshal(ids)
 	if err != nil {
@@ -132,8 +125,8 @@ func queryStateTitles(
 			continue
 		}
 
-		for _, i := range indices[id] {
-			titles[i] = resolved
+		for _, i := range l.indices[id] {
+			l.titles[i] = resolved
 		}
 	}
 

@@ -60,7 +60,7 @@ func TestTranscriptManifestBranchAndModel(t *testing.T) {
 			decoder := &transcript.Decoder{
 				Conversation: &conversation,
 				Recognized:   &recognized,
-				Issue:        func(path string, err error) { t.Errorf("%s: %v", path, err) },
+				OnIssue:      func(path string, err error) { t.Errorf("%s: %v", path, err) },
 			}
 
 			data, err := os.ReadFile(path)

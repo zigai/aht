@@ -80,10 +80,17 @@ func partV1Row(ctx context.Context, t *Decoder, row Row) error {
 	switch Str(r, "type") {
 	case "text":
 		if row.Role == "user" || row.Role == "assistant" {
-			t.Capture(ctx, row.Role, Str(r, "text"), row.MessageID, 0, StoredTime(row.Timestamp))
+			t.Capture(
+				ctx,
+				row.Role,
+				Str(r, "text"),
+				row.MessageID,
+				0,
+				ParseStoredTime(row.Timestamp),
+			)
 		}
 	case "tool":
-		t.CaptureTool(ctx, ToolBlockText(r), row.MessageID, 0, StoredTime(row.Timestamp))
+		t.CaptureTool(ctx, ToolBlockText(r), row.MessageID, 0, ParseStoredTime(row.Timestamp))
 	}
 
 	return nil
@@ -96,12 +103,12 @@ func partV2Row(ctx context.Context, t *Decoder, row Row) error {
 	}
 
 	if row.Role == "user" {
-		t.Capture(ctx, "user", Str(r, "text"), row.MessageID, 0, StoredTime(row.Timestamp))
+		t.Capture(ctx, "user", Str(r, "text"), row.MessageID, 0, ParseStoredTime(row.Timestamp))
 	}
 
 	if row.Role == "assistant" {
 		for _, part := range MessageParts(r["content"], "assistant", true) {
-			t.Capture(ctx, part.Role, part.Text, row.MessageID, 0, StoredTime(row.Timestamp))
+			t.Capture(ctx, part.Role, part.Text, row.MessageID, 0, ParseStoredTime(row.Timestamp))
 		}
 	}
 

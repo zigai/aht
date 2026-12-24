@@ -60,7 +60,7 @@ func (kimiCodeHarness) SessionTitles(
 func kimiTitleSessionDir(identity registry.ObservationIdentity) (string, error) {
 	sessionDir := identity.SessionPath
 	if sessionDir == "" {
-		return kimiCodeSessionPath(identity.SessionID)
+		return findSessionDir(identity.SessionID)
 	}
 
 	switch filepath.Base(sessionDir) {

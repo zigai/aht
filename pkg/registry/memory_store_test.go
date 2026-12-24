@@ -979,8 +979,8 @@ func TestMemoryStoreCommandSyncFailureLeavesMemoryUnchanged(t *testing.T) {
 	requireMemory := func(when string) {
 		t.Helper()
 
-		store.mu.RLock()
-		defer store.mu.RUnlock()
+		store.stateMu.RLock()
+		defer store.stateMu.RUnlock()
 
 		if _, ok := store.snapshot.Sessions[sessionIDForObservation(liveReport("committed"))]; !ok {
 			t.Fatalf("memory lost the committed session %s", when)
@@ -993,9 +993,9 @@ func TestMemoryStoreCommandSyncFailureLeavesMemoryUnchanged(t *testing.T) {
 
 	revision := store.Revision()
 
-	store.mu.RLock()
+	store.stateMu.RLock()
 	changed := store.stateChanged
-	store.mu.RUnlock()
+	store.stateMu.RUnlock()
 
 	gate.armed.Store(true)
 
@@ -1131,8 +1131,8 @@ func TestObserveReturnsOnCancelWhileFileLockHeld(t *testing.T) {
 		t.Fatal("observe still blocked after context deadline")
 	}
 
-	flushCtx, flushCancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-	defer flushCancel()
+	flushCtx, cancelFlush := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancelFlush()
 
 	if err := store.Flush(flushCtx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("flush err = %v, want context.DeadlineExceeded", err)

@@ -62,7 +62,7 @@ type stateStore interface {
 		filter registry.Filter,
 		opts registry.SummaryOptions,
 	) ([]registry.Summary, error)
-	GC(ctx context.Context, maxAge time.Duration) (registry.GCResult, error)
+	GC(ctx context.Context, deleteAfter time.Duration) (registry.GCResult, error)
 	Reset(ctx context.Context) (registry.ResetResult, error)
 }
 

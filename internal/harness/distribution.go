@@ -36,9 +36,9 @@ type Distribution struct {
 	// upper bound of a package's requires-python when it picks an interpreter.
 	Python  string
 	Install func(
-		string,
-		string,
-		string,
+		version string,
+		workDir string,
+		binPath string,
 	) []DistributionCommand
 }
 

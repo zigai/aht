@@ -43,7 +43,7 @@ func TestNormalizeDarwinTTY(t *testing.T) {
 		" ttys005 ":    "/dev/ttys005",
 		"/dev/ttys006": "/dev/ttys006",
 	} {
-		if got := normalizeDarwinTTY(raw); got != want {
+		if got := normalizedDarwinTTY(raw); got != want {
 			t.Errorf("TTY for %q = %q, want %q", raw, got, want)
 		}
 	}
@@ -60,7 +60,7 @@ func TestDarwinLsofPathRestoresEscapedBytes(t *testing.T) {
 		"/work/caret^ and \\ slash": "/work/caret^ and \\ slash",
 		`/work/short\x4`:            `/work/short\x4`,
 	} {
-		if got := darwinLsofPath(name); got != want {
+		if got := resolveDarwinLsofPath(name); got != want {
 			t.Errorf("path for lsof name %q = %q, want %q", name, got, want)
 		}
 	}
@@ -74,7 +74,7 @@ func TestDarwinLsofPathKeepsExistingEscapeLikeName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if got := darwinLsofPath(literal); got != literal {
+	if got := resolveDarwinLsofPath(literal); got != literal {
 		t.Fatalf("path for existing directory %q = %q", literal, got)
 	}
 }

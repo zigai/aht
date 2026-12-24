@@ -113,13 +113,13 @@ func readTranscriptLoopEvent(
 
 func (kimiCodeHarness) Transcript() transcript.Reader {
 	return transcript.Reader{
-		Patterns:      []string{"wire.jsonl"},
-		Sources:       transcriptSources,
-		SkipDirectory: skipTranscriptDirectory,
-		Initialize:    initializeTranscript,
-		Extra:         transcriptExtra,
-		Record:        readTranscriptRecord,
-		LocalTitles:   true,
+		Patterns:       []string{"wire.jsonl"},
+		Sources:        transcriptSources,
+		SkipDirectory:  skipTranscriptDirectory,
+		Initialize:     initializeTranscript,
+		ExtraStamp:     transcriptExtra,
+		Record:         readTranscriptRecord,
+		HasLocalTitles: true,
 	}
 }
 

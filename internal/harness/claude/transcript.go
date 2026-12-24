@@ -37,12 +37,12 @@ func readTranscriptRecord(
 
 	switch transcript.Str(r, "type") {
 	case "custom-title":
-		if _, title, ok := titleRecord(r); ok {
+		if _, title, ok := parseTitleRecord(r); ok {
 			c.CustomTitle = title
 			c.Title = cmp.Or(c.CustomTitle, c.AITitle)
 		}
 	case "ai-title":
-		if _, title, ok := titleRecord(r); ok {
+		if _, title, ok := parseTitleRecord(r); ok {
 			c.AITitle = title
 			c.Title = cmp.Or(c.CustomTitle, c.AITitle)
 		}
@@ -83,7 +83,7 @@ func readMessage(ctx context.Context, t *transcript.Decoder, r transcript.Record
 	t.Message(ctx, message, transcript.Str(r, "uuid"), line, transcript.ParseTime(r["timestamp"]))
 }
 
-func titleRecord(r transcript.Record) (string, string, bool) {
+func parseTitleRecord(r transcript.Record) (string, string, bool) {
 	kind := transcript.Str(r, "type")
 
 	var field string
@@ -234,11 +234,11 @@ func (claudeHarness) Transcript() transcript.Reader {
 	return transcript.Reader{
 		Patterns:   []string{"*.jsonl"},
 		Sources:    transcriptSources,
-		SkipFile:   workflowJournal,
+		SkipFile:   isWorkflowJournal,
 		Record:     readTranscriptRecord,
 		FastRecord: readFastRecord,
 		UserParts:  userPromptParts,
-		Parent:     subagentParent,
+		Parent:     parentTranscriptPath,
 	}
 }
 
@@ -251,7 +251,7 @@ func transcriptSources(home string) ([]string, error) {
 	}, nil
 }
 
-func workflowJournal(path string) bool {
+func isWorkflowJournal(path string) bool {
 	return filepath.Base(path) == "journal.jsonl" &&
 		filepath.Base(filepath.Dir(filepath.Dir(path))) == "workflows"
 }
@@ -262,10 +262,10 @@ func identifySession(conversation *transcript.Conversation, id string) {
 	}
 
 	conversation.SessionID = id
-	conversation.ParentSessionID = parentSession(conversation.Path, id)
+	conversation.ParentSessionID = parentSessionID(conversation.Path, id)
 }
 
-func parentSession(path string, id string) string {
+func parentSessionID(path string, id string) string {
 	dir := filepath.Dir(path)
 	if filepath.Base(dir) == "subagents" {
 		// A direct child sharing its session's ID folds into that session's transcript.
@@ -286,9 +286,9 @@ func parentSession(path string, id string) string {
 	return ""
 }
 
-// subagentParent maps <session>/subagents/agent-<id>.jsonl, which Claude Code
+// parentTranscriptPath maps <session>/subagents/agent-<id>.jsonl, which Claude Code
 // writes for each subagent of a session, to the session's <session>.jsonl.
-func subagentParent(path string) string {
+func parentTranscriptPath(path string) string {
 	dir := filepath.Dir(path)
 	if filepath.Base(dir) != "subagents" {
 		return ""

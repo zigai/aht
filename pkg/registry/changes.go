@@ -64,11 +64,11 @@ func consumerTimestampsEqual(left Session, right Session) bool {
 func consumerExtrasEqual(left Session, right Session) bool {
 	return (left.ResumeCommand == nil) == (right.ResumeCommand == nil) &&
 		slices.Equal(left.ResumeCommand, right.ResumeCommand) &&
-		processPtrEqual(left.Process, right.Process) &&
+		processEqual(left.Process, right.Process) &&
 		stateDetailEqual(left.Detail, right.Detail)
 }
 
-func processPtrEqual(left *ProcessIdentity, right *ProcessIdentity) bool {
+func processEqual(left *ProcessIdentity, right *ProcessIdentity) bool {
 	if left == nil || right == nil {
 		return left == right
 	}

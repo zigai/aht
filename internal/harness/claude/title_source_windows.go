@@ -8,7 +8,7 @@ import (
 	"os"
 )
 
-func openTitleSource(path string) (*os.File, os.FileInfo, error) {
+func openRegularFile(path string) (*os.File, os.FileInfo, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("stat title file: %w", err)

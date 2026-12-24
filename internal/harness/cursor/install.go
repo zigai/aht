@@ -91,23 +91,23 @@ func hookEventList(hooks map[string]any, event string) ([]any, error) {
 	return definitions, nil
 }
 
-func ensureCursorVersion(harnessConfig map[string]any) bool {
-	if _, ok := harnessConfig["version"]; ok {
+func ensureCursorVersion(config map[string]any) bool {
+	if _, ok := config["version"]; ok {
 		return false
 	}
 
-	harnessConfig["version"] = float64(1)
+	config["version"] = float64(1)
 
 	return true
 }
 
 func upsertCursorHook(
-	harnessConfig map[string]any,
+	config map[string]any,
 	event string,
 	command string,
 	isManaged func(string) bool,
 ) (bool, error) {
-	hooks, err := hooksObject(harnessConfig)
+	hooks, err := hooksObject(config)
 	if err != nil {
 		return false, err
 	}

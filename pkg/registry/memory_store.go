@@ -60,7 +60,7 @@ type MemoryStoreOptions struct {
 // opens, after every command, and from RunPersistence.
 type MemoryStore struct {
 	//exhaustruct:optional
-	mu sync.RWMutex
+	stateMu sync.RWMutex
 	//exhaustruct:optional
 	filesMu sync.Mutex
 	//exhaustruct:optional
@@ -138,7 +138,7 @@ func OpenMemoryStoreWithOptions(
 		return nil, err
 	}
 
-	owner, err := tryStoreLock(ownerLockPath(fileStore.Path()))
+	owner, err := openOwnerLock(ownerLockPath(fileStore.Path()))
 	if err != nil {
 		return nil, closeStoreLock(lock, err)
 	}
@@ -190,8 +190,8 @@ func (s *MemoryStore) Close() error {
 		s.signalFilesLocked()
 	}()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 
 	if s.owner != nil {
 		err = closeStoreLock(s.owner, err)
@@ -228,7 +228,7 @@ func (s *MemoryStore) Observe(ctx context.Context, observation Observation) (Ses
 		return Session{}, ErrProcessEnded
 	}
 
-	s.mu.RLock()
+	s.stateMu.RLock()
 
 	id := findMatchingSession(s.snapshot.Sessions, observation)
 	if id == "" {
@@ -236,14 +236,14 @@ func (s *MemoryStore) Observe(ctx context.Context, observation Observation) (Ses
 	}
 
 	session, ok := s.snapshot.Sessions[id]
-	s.mu.RUnlock()
+	s.stateMu.RUnlock()
 
 	if !ok {
 		return Session{}, ErrSessionNotFound
 	}
 
 	session = cloneSessionValue(session)
-	session.SchemaVersion = storeSchemaVersion
+	session.SchemaVersion = StoreSchemaVersion
 
 	return session, nil
 }
@@ -306,7 +306,7 @@ func (s *MemoryStore) Get(ctx context.Context, id string) (Session, error) {
 	}
 
 	session = cloneSessionValue(session)
-	session.SchemaVersion = storeSchemaVersion
+	session.SchemaVersion = StoreSchemaVersion
 
 	return session, nil
 }
@@ -355,8 +355,8 @@ func (s *MemoryStore) GC(ctx context.Context, deleteAfter time.Duration) (GCResu
 }
 
 func (s *MemoryStore) Revision() uint64 {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
 
 	return s.revision
 }
@@ -560,8 +560,8 @@ func (s *MemoryStore) persistIfNeeded(ctx context.Context) error {
 }
 
 func (s *MemoryStore) nextPersistenceWait() time.Duration {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
 
 	if s.hasAnyTombstonesLocked() {
 		return defaultPersistenceMaxDelay
@@ -603,8 +603,8 @@ func (s *MemoryStore) hasAnyTombstonesLocked() bool {
 }
 
 func (s *MemoryStore) persistNeeded() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
 
 	if s.owner == nil {
 		return false
@@ -629,7 +629,7 @@ func (s *MemoryStore) stateLocked(filter Filter) StateSnapshot {
 		}
 
 		session := cloneSessionValue(stored)
-		session.SchemaVersion = storeSchemaVersion
+		session.SchemaVersion = StoreSchemaVersion
 		sessions = append(sessions, session)
 	}
 
@@ -658,12 +658,12 @@ func (s *MemoryStore) persist(ctx context.Context, force bool) error {
 		return err
 	}
 
-	s.mu.Lock()
+	s.stateMu.Lock()
 
 	data, err := s.checkpointDueLocked(ctx, force)
 	if err != nil || data == nil {
 		err = s.unlockFilesLocked(lock, err)
-		s.mu.Unlock()
+		s.stateMu.Unlock()
 
 		return err
 	}
@@ -672,12 +672,12 @@ func (s *MemoryStore) persist(ctx context.Context, force bool) error {
 	sequence := s.snapshot.JournalSequence
 	// A checkpoint that fails midway leaves a journal of unknown content.
 	s.journal = journalPosition{info: nil, offset: 0}
-	s.mu.Unlock()
+	s.stateMu.Unlock()
 
-	err = persistJournalSnapshot(s.path, data)
+	err = newStoreFiles(s.path).persistJournalSnapshot(data)
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 
 	if err == nil {
 		err = s.checkpointWrittenLocked(sequence)
@@ -766,15 +766,15 @@ func validateNativePayloadChanges(previous snapshot, candidate snapshot) error {
 }
 
 func (s *MemoryStore) setNowForTest(now func() time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 
 	s.now = now
 }
 
 func (s *MemoryStore) setFilesLockedForTest(hook func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
 
 	s.filesLocked = hook
 }

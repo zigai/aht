@@ -198,8 +198,8 @@ func codexResumeSessionID(args []string) string {
 		return ""
 	}
 
-	candidate, lastSession := parseCodexResumeArgs(args[resumeIndex+1:])
-	if lastSession || !validCodexSessionUUID(candidate) {
+	candidate, useLast := parseCodexResumeArgs(args[resumeIndex+1:])
+	if useLast || !validCodexSessionUUID(candidate) {
 		return ""
 	}
 
@@ -208,7 +208,7 @@ func codexResumeSessionID(args []string) string {
 
 func parseCodexResumeArgs(args []string) (string, bool) {
 	optionsEnded := false
-	lastSession := false
+	useLast := false
 	candidate := ""
 
 	for i := 0; i < len(args); i++ {
@@ -223,7 +223,7 @@ func parseCodexResumeArgs(args []string) (string, bool) {
 		if !optionsEnded && strings.HasPrefix(arg, "-") {
 			flag, _, assigned := strings.Cut(arg, "=")
 			if flag == "--last" {
-				lastSession = true
+				useLast = true
 			}
 
 			if !assigned && codexOptionTakesValue(flag) {
@@ -238,7 +238,7 @@ func parseCodexResumeArgs(args []string) (string, bool) {
 		}
 	}
 
-	return candidate, lastSession
+	return candidate, useLast
 }
 
 func codexResumeCommandIndex(args []string) int {

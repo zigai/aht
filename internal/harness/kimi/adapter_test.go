@@ -41,7 +41,7 @@ func TestKimiCodeSessionPathReturnsCurrentSessionDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	path, err := kimiCodeSessionPath("wanted")
+	path, err := findSessionDir("wanted")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestKimiCodeSessionPathRejectsPathTraversal(t *testing.T) {
 	}
 
 	for _, sessionID := range []string{"../wanted", "..", "."} {
-		path, err := kimiCodeSessionPath(sessionID)
+		path, err := findSessionDir(sessionID)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -382,7 +382,7 @@ func TestLocationsFollowEnvironmentOverrides(t *testing.T) {
 
 				locations := New().Locations("")
 
-				config := testharness.LocationPaths(locations, harness.LocationKindConfig)
+				config := testharness.GlobalLocationPaths(locations, harness.LocationKindConfig)
 				if len(config) == 0 || slices.ContainsFunc(config, func(path string) bool {
 					return !strings.HasPrefix(path, override+string(filepath.Separator)) &&
 						!strings.HasPrefix(path, "/etc/")

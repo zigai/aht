@@ -282,17 +282,17 @@ func daemonSocketPaths() []string {
 	}
 
 	uid := strconv.Itoa(os.Getuid())
-	tmp := firstEnv("TMPDIR")
-	legacyTmp := firstEnv("TMPDIR", "TMP", "TEMP")
+	temp := firstTempDir("TMPDIR")
+	legacyTemp := firstTempDir("TMPDIR", "TMP", "TEMP")
 
 	return []string{
-		filepath.Join(tmp, "prime-agent-rust-"+uid, "daemon.sock"),
-		filepath.Join(tmp, "prime-agent-"+uid, "daemon.sock"),
-		filepath.Join(legacyTmp, "prime-agent-"+uid, "daemon.sock"),
+		filepath.Join(temp, "prime-agent-rust-"+uid, "daemon.sock"),
+		filepath.Join(temp, "prime-agent-"+uid, "daemon.sock"),
+		filepath.Join(legacyTemp, "prime-agent-"+uid, "daemon.sock"),
 	}
 }
 
-func firstEnv(names ...string) string {
+func firstTempDir(names ...string) string {
 	for _, name := range names {
 		if value := os.Getenv(name); value != "" {
 			return value

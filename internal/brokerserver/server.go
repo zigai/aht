@@ -219,12 +219,12 @@ func (s *Server) handleConnection(ctx context.Context, connection net.Conn) {
 		return
 	}
 
-	bufPtr, _ := scannerBufferPool.Get().(*[]byte)
+	buf, _ := scannerBufferPool.Get().(*[]byte)
 	scanner := bufio.NewScanner(connection)
-	scanner.Buffer(*bufPtr, maxRequestBytes)
+	scanner.Buffer(*buf, maxRequestBytes)
 
 	if !scanner.Scan() {
-		releaseScannerBuffer(bufPtr)
+		releaseScannerBuffer(buf)
 
 		if errors.Is(scanner.Err(), bufio.ErrTooLong) {
 			_ = s.writeResponse(
@@ -244,7 +244,7 @@ func (s *Server) handleConnection(ctx context.Context, connection net.Conn) {
 
 	unmarshalErr := json.Unmarshal(scanner.Bytes(), &request)
 
-	releaseScannerBuffer(bufPtr)
+	releaseScannerBuffer(buf)
 
 	if unmarshalErr != nil {
 		_ = s.writeResponse(
@@ -464,9 +464,9 @@ func (s *Server) writeResponse(connection net.Conn, response broker.Response) er
 	return writeResponseWithin(connection, response, s.writeTimeout)
 }
 
-func releaseScannerBuffer(bufPtr *[]byte) {
-	if bufPtr != nil && cap(*bufPtr) <= maxPooledBufferBytes {
-		scannerBufferPool.Put(bufPtr)
+func releaseScannerBuffer(buf *[]byte) {
+	if buf != nil && cap(*buf) <= maxPooledBufferBytes {
+		scannerBufferPool.Put(buf)
 	}
 }
 

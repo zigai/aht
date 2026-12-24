@@ -42,24 +42,24 @@ type CaptureOptions struct {
 	Run CommandRunner
 }
 
-type herdrNamedItem struct {
-	ID    string `json:"id"`
-	WsID  string `json:"workspace_id"`
-	TabID string `json:"tab_id"`
-	Name  string `json:"name"`
-	Label string `json:"label"`
-	Title string `json:"title"`
+type namedItem struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspace_id"`
+	TabID       string `json:"tab_id"`
+	Name        string `json:"name"`
+	Label       string `json:"label"`
+	Title       string `json:"title"`
 }
 
-type herdrPaneItem struct {
+type paneItem struct {
 	PaneID        string `json:"pane_id"`
 	ID            string `json:"id"`
 	WorkspaceID   string `json:"workspace_id"`
 	TabID         string `json:"tab_id"`
 	ForegroundCWD string `json:"foreground_cwd"`
 	CWD           string `json:"cwd"`
-	Title         string `json:"terminal_title_stripped"`
-	PaneTitle     string `json:"title"`
+	TerminalTitle string `json:"terminal_title_stripped"`
+	Title         string `json:"title"`
 	Label         string `json:"label"`
 	AgentStatus   string `json:"agent_status"`
 	Status        string `json:"status"`
@@ -69,7 +69,7 @@ type herdrPaneItem struct {
 	Closed        bool   `json:"closed"`
 }
 
-type herdrAgentItem struct {
+type agentItem struct {
 	PaneID      string `json:"pane_id"`
 	Agent       string `json:"agent"`
 	Name        string `json:"name"`
@@ -79,14 +79,14 @@ type herdrAgentItem struct {
 	State       string `json:"state"`
 }
 
-type herdrSnapshotData struct {
-	Workspaces []herdrNamedItem `json:"workspaces"`
-	Tabs       []herdrNamedItem `json:"tabs"`
-	Panes      []herdrPaneItem  `json:"panes"`
-	Agents     []herdrAgentItem `json:"agents"`
+type snapshot struct {
+	Workspaces []namedItem `json:"workspaces"`
+	Tabs       []namedItem `json:"tabs"`
+	Panes      []paneItem  `json:"panes"`
+	Agents     []agentItem `json:"agents"`
 }
 
-type herdrProcessItem struct {
+type processItem struct {
 	PID     int      `json:"pid"`
 	Cmdline string   `json:"cmdline"`
 	Command string   `json:"command"`
@@ -96,14 +96,14 @@ type herdrProcessItem struct {
 	CWD     string   `json:"cwd"`
 }
 
-type herdrProcessInfoData struct {
-	ShellPID            int                `json:"shell_pid"`
-	ProcessGroupID      int                `json:"foreground_process_group_id"`
-	ForegroundPgid      int                `json:"foreground_pgid"`
-	ForegroundProcesses []herdrProcessItem `json:"foreground_processes"`
+type processInfo struct {
+	ShellPID            int           `json:"shell_pid"`
+	ProcessGroupID      int           `json:"foreground_process_group_id"`
+	ForegroundPGID      int           `json:"foreground_pgid"`
+	ForegroundProcesses []processItem `json:"foreground_processes"`
 }
 
-type herdrSessionItem struct {
+type sessionItem struct {
 	Name        string `json:"name"`
 	SessionName string `json:"session_name"`
 	ID          string `json:"id"`
@@ -142,7 +142,7 @@ func ListPanesWithOptions(ctx context.Context, opts ListOptions) ([]mux.Pane, er
 	}
 
 	if err != nil {
-		if herdrUnavailable(sessionOutput) {
+		if outputUnavailable(sessionOutput) {
 			return nil, nil
 		}
 
@@ -209,22 +209,22 @@ func CapturePaneWithOptions(
 	return mux.ScreenSnapshot{Text: output, Title: pane.Title}, nil
 }
 
-func (n herdrNamedItem) DisplayName() string {
+func (n namedItem) displayName() string {
 	return cmp.Or(n.Label, n.Name, n.Title)
 }
 
-func (n herdrNamedItem) workspaceKey() string {
-	return cmp.Or(n.WsID, n.ID)
+func (n namedItem) workspaceKey() string {
+	return cmp.Or(n.WorkspaceID, n.ID)
 }
 
-func (n herdrNamedItem) tabKey() string {
+func (n namedItem) tabKey() string {
 	return cmp.Or(n.TabID, n.ID)
 }
 
 func listSessionPanes(
 	ctx context.Context,
 	run CommandRunner,
-	session herdrSessionItem,
+	session sessionItem,
 ) ([]mux.Pane, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, fmt.Errorf("read herdr snapshot: %w", err)
@@ -298,24 +298,24 @@ func applyPaneProcessInfo(pane *mux.Pane, output string) error {
 	return nil
 }
 
-func parseSessions(output string) ([]herdrSessionItem, error) {
+func parseSessions(output string) ([]sessionItem, error) {
 	if sessions, ok := parseContainerSessions(output); ok {
 		return sessions, nil
 	}
 
-	if sessions, ok := parseListSessions(output); ok {
+	if sessions, ok := parseSessionArray(output); ok {
 		return sessions, nil
 	}
 
 	return nil, errInvalidSessionsOutput
 }
 
-func parseContainerSessions(output string) ([]herdrSessionItem, bool) {
+func parseContainerSessions(output string) ([]sessionItem, bool) {
 	var container struct {
 		Result *struct {
-			Sessions []herdrSessionItem `json:"sessions"`
+			Sessions []sessionItem `json:"sessions"`
 		} `json:"result"`
-		Sessions []herdrSessionItem `json:"sessions"`
+		Sessions []sessionItem `json:"sessions"`
 	}
 	if err := json.Unmarshal([]byte(output), &container); err != nil {
 		return nil, false
@@ -330,7 +330,7 @@ func parseContainerSessions(output string) ([]herdrSessionItem, bool) {
 		list = container.Result.Sessions
 	}
 
-	sessions := make([]herdrSessionItem, 0, len(list))
+	sessions := make([]sessionItem, 0, len(list))
 	for _, s := range list {
 		if s.liveName() != "" {
 			sessions = append(sessions, s)
@@ -340,16 +340,16 @@ func parseContainerSessions(output string) ([]herdrSessionItem, bool) {
 	return sessions, true
 }
 
-func parseListSessions(output string) ([]herdrSessionItem, bool) {
+func parseSessionArray(output string) ([]sessionItem, bool) {
 	var rawSessions []json.RawMessage
 	if err := json.Unmarshal([]byte(output), &rawSessions); err != nil {
 		return nil, false
 	}
 
-	var sessions []herdrSessionItem
+	var sessions []sessionItem
 
 	for _, item := range rawSessions {
-		var session herdrSessionItem
+		var session sessionItem
 
 		var name string
 		if err := json.Unmarshal(item, &name); err == nil {
@@ -366,21 +366,21 @@ func parseListSessions(output string) ([]herdrSessionItem, bool) {
 	return sessions, true
 }
 
-func snapshotNames(items []herdrNamedItem, key func(herdrNamedItem) string) map[string]string {
+func snapshotNames(items []namedItem, key func(namedItem) string) map[string]string {
 	names := make(map[string]string, len(items))
 	for _, item := range items {
 		if id := key(item); id != "" {
-			names[id] = item.DisplayName()
+			names[id] = item.displayName()
 		}
 	}
 
 	return names
 }
 
-func parseSnapshot(session herdrSessionItem, output string) ([]mux.Pane, error) {
+func parseSnapshot(session sessionItem, output string) ([]mux.Pane, error) {
 	var resp struct {
 		Result struct {
-			Snapshot *herdrSnapshotData `json:"snapshot"`
+			Snapshot *snapshot `json:"snapshot"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal([]byte(output), &resp); err != nil {
@@ -392,15 +392,15 @@ func parseSnapshot(session herdrSessionItem, output string) ([]mux.Pane, error) 
 		return nil, errMissingSnapshot
 	}
 
-	agentsByPane := make(map[string]herdrAgentItem, len(data.Agents))
+	agentsByPane := make(map[string]agentItem, len(data.Agents))
 	for _, agent := range data.Agents {
 		if agent.PaneID != "" {
 			agentsByPane[agent.PaneID] = agent
 		}
 	}
 
-	workspaceNames := snapshotNames(data.Workspaces, herdrNamedItem.workspaceKey)
-	tabNames := snapshotNames(data.Tabs, herdrNamedItem.tabKey)
+	workspaceNames := snapshotNames(data.Workspaces, namedItem.workspaceKey)
+	tabNames := snapshotNames(data.Tabs, namedItem.tabKey)
 
 	panes := make([]mux.Pane, 0, len(data.Panes))
 	for _, item := range data.Panes {
@@ -421,10 +421,10 @@ func parseSnapshot(session herdrSessionItem, output string) ([]mux.Pane, error) 
 			agent.Status,
 			agent.State,
 		)
-		activity := herdrActivity(status)
+		activity := activityFromStatus(status)
 		cwd := cmp.Or(item.ForegroundCWD, item.CWD)
-		label := cmp.Or(agent.Agent, agent.Name, agent.Label, item.Agent, item.AgentName)
-		title := cmp.Or(item.Title, item.PaneTitle, item.Label, label)
+		agentName := cmp.Or(agent.Agent, agent.Name, agent.Label, item.Agent, item.AgentName)
+		title := cmp.Or(item.TerminalTitle, item.Title, item.Label, agentName)
 
 		location := registry.Location{
 			ServerID:        session.SocketPath,
@@ -449,7 +449,7 @@ func parseSnapshot(session herdrSessionItem, output string) ([]mux.Pane, error) 
 		panes = append(panes, mux.Pane{
 			Location:    location,
 			CWD:         cwd,
-			Command:     label,
+			Command:     agentName,
 			Title:       title,
 			Activity:    activity,
 			StateReason: "herdr_agent_status",
@@ -462,7 +462,7 @@ func parseSnapshot(session herdrSessionItem, output string) ([]mux.Pane, error) 
 func parseProcessInfo(output string) ([]mux.ProcessRef, int, error) {
 	var resp struct {
 		Result struct {
-			ProcessInfo *herdrProcessInfoData `json:"process_info"`
+			ProcessInfo *processInfo `json:"process_info"`
 		} `json:"result"`
 	}
 	if err := json.Unmarshal([]byte(output), &resp); err != nil {
@@ -474,7 +474,7 @@ func parseProcessInfo(output string) ([]mux.ProcessRef, int, error) {
 		return nil, 0, errMissingProcessInfo
 	}
 
-	processGroupID := cmp.Or(data.ProcessGroupID, data.ForegroundPgid)
+	processGroupID := cmp.Or(data.ProcessGroupID, data.ForegroundPGID)
 
 	refs := make([]mux.ProcessRef, 0, len(data.ForegroundProcesses)+1)
 	for _, item := range data.ForegroundProcesses {
@@ -512,7 +512,7 @@ func parseProcessInfo(output string) ([]mux.ProcessRef, int, error) {
 	return refs, processGroupID, nil
 }
 
-func herdrActivity(status string) *registry.Activity {
+func activityFromStatus(status string) *registry.Activity {
 	var activity registry.Activity
 
 	switch strings.ToLower(strings.TrimSpace(status)) {
@@ -531,7 +531,7 @@ func herdrActivity(status string) *registry.Activity {
 	return &activity
 }
 
-func herdrUnavailable(output string) bool {
+func outputUnavailable(output string) bool {
 	value := strings.ToLower(output)
 
 	return strings.Contains(value, "not running") || strings.Contains(value, "no session") ||
@@ -595,7 +595,7 @@ func locationFromEnv(env func(string) string) registry.Location {
 	}
 }
 
-func (s herdrSessionItem) liveName() string {
+func (s sessionItem) liveName() string {
 	if s.Exited || s.Dead || s.Running != nil && !*s.Running {
 		return ""
 	}

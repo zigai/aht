@@ -190,18 +190,243 @@ type cycleInventory struct {
 }
 
 type trackedUpdate struct {
-	next       map[processKey]trackedProcess
-	retired    []processKey
-	retiredAt  int
-	candidates map[processKey]time.Time
+	next          map[processKey]trackedProcess
+	retired       []processKey
+	retiredOffset int
+	candidates    map[processKey]time.Time
+}
+
+type healthTracker struct {
+	path     string
+	interval time.Duration
+	grace    time.Duration
+
+	//exhaustruct:optional
+	mu        sync.Mutex
+	startedAt time.Time
+	health    Health
+	lastWrite time.Time
+}
+
+func (h *healthTracker) snapshot() Health {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.health
+}
+
+func (h *healthTracker) record(
+	at time.Time,
+	degraded bool,
+	category string,
+	err error,
+	result Result,
+) error {
+	health, shouldWrite := h.update(at, degraded, category, err, result)
+	if !shouldWrite || h.path == "" {
+		return nil
+	}
+
+	if err := h.write(health); err != nil {
+		return err
+	}
+
+	h.mu.Lock()
+	h.lastWrite = at
+	h.mu.Unlock()
+
+	return nil
+}
+
+func (h *healthTracker) update(
+	at time.Time,
+	degraded bool,
+	category string,
+	err error,
+	result Result,
+) (Health, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	wasDegraded := h.health.Degraded
+
+	previousCategory := h.health.LastEnumerationErrorCategory
+	if h.startedAt.IsZero() {
+		h.startedAt = at
+		h.health.PID = os.Getpid()
+		h.health.StartedAt = at
+		h.health.Interval = h.interval
+		h.health.GracePeriod = h.grace
+	}
+
+	h.health.LastAttemptAt = at
+	h.health.Cycles++
+	h.health.Observations += int64(result.Observations)
+	h.health.Sessions += int64(result.Sessions)
+
+	h.health.Degraded = degraded
+	if err != nil {
+		h.health.LastEnumerationErrorCategory = category
+		h.health.LastEnumerationError = err.Error()
+	} else if !degraded {
+		h.health.LastSuccessAt = at
+		h.health.LastEnumerationErrorCategory = ""
+		h.health.LastEnumerationError = ""
+	}
+
+	// Rewrite only on a status or error-category change, or on the slow
+	// interval, so steady and persistently degraded cycles do not write.
+	shouldWrite := h.lastWrite.IsZero() || at.Sub(h.lastWrite) >= healthWriteInterval ||
+		degraded != wasDegraded || h.health.LastEnumerationErrorCategory != previousCategory
+
+	return h.health, shouldWrite
+}
+
+func (h *healthTracker) write(health Health) error {
+	data, marshalErr := json.MarshalIndent(health, "", "  ")
+	if marshalErr != nil {
+		return fmt.Errorf("encoding observer health: %w", marshalErr)
+	}
+
+	if err := os.MkdirAll(filepath.Dir(h.path), 0o700); err != nil {
+		return fmt.Errorf("creating observer health directory: %w", err)
+	}
+
+	temp := h.path + ".tmp"
+	if err := os.WriteFile(temp, append(data, '\n'), 0o600); err != nil {
+		return fmt.Errorf("writing observer health: %w", err)
+	}
+
+	if err := os.Rename(temp, h.path); err != nil {
+		cleanupErr := os.Remove(temp)
+		if cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
+			cleanupErr = fmt.Errorf("removing temporary observer health file: %w", cleanupErr)
+		} else {
+			cleanupErr = nil
+		}
+
+		return errors.Join(fmt.Errorf("publishing observer health: %w", err), cleanupErr)
+	}
+
+	return nil
+}
+
+type pollScheduler struct {
+	interval                 time.Duration
+	idleInterval             time.Duration
+	screenPolled             bool
+	screenFingerprints       map[processKey][sha256.Size]byte
+	screenStableCycles       int
+	lastCycleDegraded        bool
+	lastBatchHadRevision     bool
+	lastBatchDetailHeartbeat bool
+	lastBatchRevisionBefore  uint64
+	lastBatchRevisionAfter   uint64
+	lastBatchScheduleChanged bool
+}
+
+func (p *pollScheduler) nextInterval(
+	schedule *pollSchedule,
+	cycleErr error,
+	pending bool,
+) time.Duration {
+	if schedule.source == nil || p.idleInterval < 0 {
+		p.screenStableCycles = 0
+
+		return p.interval
+	}
+
+	revision := schedule.source.Revision()
+	sameOrSelfDetail := revision == schedule.revision ||
+		p.selfDetailHeartbeatOnly(schedule.revision, revision)
+	unchanged := schedule.known && sameOrSelfDetail
+	schedule.revision = revision
+	schedule.known = true
+
+	if cycleErr != nil || p.lastCycleDegraded || !unchanged || pending {
+		p.screenStableCycles = 0
+
+		return p.interval
+	}
+
+	if p.screenPolled {
+		return p.screenPollInterval()
+	}
+
+	return max(p.interval, p.idleInterval)
+}
+
+func (p *pollScheduler) selfDetailHeartbeatOnly(
+	previousRevision uint64,
+	currentRevision uint64,
+) bool {
+	return p.lastBatchHadRevision &&
+		p.lastBatchDetailHeartbeat &&
+		!p.lastBatchScheduleChanged &&
+		p.lastBatchRevisionBefore == previousRevision &&
+		p.lastBatchRevisionAfter == currentRevision &&
+		currentRevision == p.lastBatchRevisionBefore+1
+}
+
+func (p *pollScheduler) screenPollInterval() time.Duration {
+	if p.screenStableCycles < screenBackoffStartCycles {
+		return p.interval
+	}
+
+	shift := min(p.screenStableCycles-screenBackoffStartCycles+1, screenBackoffMaxShift)
+	capInterval := max(p.interval, min(p.idleInterval, screenIdleMaxInterval))
+
+	d := p.interval
+	for range shift {
+		if d >= capInterval/2 {
+			return capInterval
+		}
+
+		d *= 2
+	}
+
+	return min(d, capInterval)
+}
+
+func (p *pollScheduler) recordScreens(
+	polled bool,
+	fingerprints map[processKey][sha256.Size]byte,
+) {
+	p.screenPolled = polled
+	if len(fingerprints) > 0 && maps.Equal(p.screenFingerprints, fingerprints) {
+		p.screenStableCycles++
+	} else {
+		p.screenStableCycles = 0
+	}
+
+	p.screenFingerprints = fingerprints
+}
+
+func (p *pollScheduler) beginCycle(degraded bool) {
+	p.lastCycleDegraded = degraded
+	p.lastBatchHadRevision = false
+	p.lastBatchDetailHeartbeat = false
+	p.lastBatchScheduleChanged = false
+}
+
+func (p *pollScheduler) recordBatchBefore(revision uint64) {
+	p.lastBatchRevisionBefore = revision
+}
+
+func (p *pollScheduler) recordBatchAfter(
+	revision uint64,
+	scheduleChanged bool,
+	detailHeartbeat bool,
+) {
+	p.lastBatchRevisionAfter = revision
+	p.lastBatchHadRevision = true
+	p.lastBatchScheduleChanged = scheduleChanged
+	p.lastBatchDetailHeartbeat = detailHeartbeat
 }
 
 type Observer struct {
 	store                   Store
-	interval                time.Duration
-	idleInterval            time.Duration
 	grace                   time.Duration
-	healthPath              string
 	processList             ProcessLister
 	paneList                func(context.Context, []processinfo.Process) ([]mux.Pane, error)
 	locationPresence        func(context.Context, registry.Location) (registry.Presence, error)
@@ -216,32 +441,22 @@ type Observer struct {
 	statusWatch             mux.ProgramStatusWatchFunc
 
 	//exhaustruct:optional
-	mu                       sync.Mutex
-	startedAt                time.Time
-	initialized              bool
-	tracked                  map[processKey]trackedProcess
-	candidates               map[processKey]time.Time
-	screenPending            map[processKey]pendingScreenDecision
-	statusServers            map[statusServer]struct{}
-	screenPolled             bool
-	screenFingerprints       map[processKey][sha256.Size]byte
-	screenStableCycles       int
-	lastCycleDegraded        bool
-	lastBatchHadRevision     bool
-	lastBatchDetailHeartbeat bool
-	lastBatchRevisionBefore  uint64
-	lastBatchRevisionAfter   uint64
-	lastBatchScheduleChanged bool
+	lockMu        sync.Mutex
+	initialized   bool
+	tracked       map[processKey]trackedProcess
+	candidates    map[processKey]time.Time
+	screenPending map[processKey]pendingScreenDecision
+	statusServers map[statusServer]struct{}
+	scheduler     pollScheduler
 	// statusMu orders program status readings: a cycle holds it from listing
 	// panes to recording, and a watch holds it while recording a change.
 	//exhaustruct:optional
-	statusMu        sync.Mutex
-	health          Health
-	lastHealthWrite time.Time
-	lockPath        string
-	lockFile        *os.File
-	running         bool
-	continuous      bool
+	statusMu   sync.Mutex
+	health     healthTracker
+	lockPath   string
+	lockFile   *os.File
+	running    bool
+	continuous bool
 }
 
 func New(opts Options) *Observer {
@@ -312,10 +527,7 @@ func New(opts Options) *Observer {
 
 	return &Observer{
 		store:                   store,
-		interval:                interval,
-		idleInterval:            idleInterval,
 		grace:                   opts.GracePeriod,
-		healthPath:              healthPath,
 		processList:             processList,
 		paneList:                paneList,
 		locationPresence:        checkLocation,
@@ -331,39 +543,48 @@ func New(opts Options) *Observer {
 		tracked: make(
 			map[processKey]trackedProcess,
 		),
-		candidates:               make(map[processKey]time.Time),
-		screenPending:            make(map[processKey]pendingScreenDecision),
-		statusServers:            make(map[statusServer]struct{}),
-		screenPolled:             false,
-		screenFingerprints:       nil,
-		screenStableCycles:       0,
-		lastCycleDegraded:        false,
-		lastBatchHadRevision:     false,
-		lastBatchDetailHeartbeat: false,
-		lastBatchRevisionBefore:  0,
-		lastBatchRevisionAfter:   0,
-		lastBatchScheduleChanged: false,
-		startedAt:                time.Time{},
-		initialized:              false,
-		health: Health{
-			PID:                          0,
-			Interval:                     0,
-			GracePeriod:                  0,
-			StartedAt:                    time.Time{},
-			LastAttemptAt:                time.Time{},
-			LastSuccessAt:                time.Time{},
-			LastEnumerationErrorCategory: "",
-			LastEnumerationError:         "",
-			Cycles:                       0,
-			Observations:                 0,
-			Sessions:                     0,
-			Degraded:                     false,
+		candidates:    make(map[processKey]time.Time),
+		screenPending: make(map[processKey]pendingScreenDecision),
+		statusServers: make(map[statusServer]struct{}),
+		scheduler: pollScheduler{
+			interval:                 interval,
+			idleInterval:             idleInterval,
+			screenPolled:             false,
+			screenFingerprints:       nil,
+			screenStableCycles:       0,
+			lastCycleDegraded:        false,
+			lastBatchHadRevision:     false,
+			lastBatchDetailHeartbeat: false,
+			lastBatchRevisionBefore:  0,
+			lastBatchRevisionAfter:   0,
+			lastBatchScheduleChanged: false,
 		},
-		lastHealthWrite: time.Time{},
-		lockPath:        observerLockPath,
-		lockFile:        nil,
-		running:         false,
-		continuous:      false,
+		initialized: false,
+		health: healthTracker{
+			path:      healthPath,
+			interval:  interval,
+			grace:     opts.GracePeriod,
+			startedAt: time.Time{},
+			health: Health{
+				PID:                          0,
+				Interval:                     0,
+				GracePeriod:                  0,
+				StartedAt:                    time.Time{},
+				LastAttemptAt:                time.Time{},
+				LastSuccessAt:                time.Time{},
+				LastEnumerationErrorCategory: "",
+				LastEnumerationError:         "",
+				Cycles:                       0,
+				Observations:                 0,
+				Sessions:                     0,
+				Degraded:                     false,
+			},
+			lastWrite: time.Time{},
+		},
+		lockPath:   observerLockPath,
+		lockFile:   nil,
+		running:    false,
+		continuous: false,
 	}
 }
 
@@ -391,46 +612,11 @@ func (o *Observer) RunOnce(ctx context.Context) (_ Result, err error) {
 }
 
 func (o *Observer) Health() Health {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	return o.health
+	return o.health.snapshot()
 }
 
 func (o *Observer) nextInterval(schedule *pollSchedule, cycleErr error) time.Duration {
-	if schedule.source == nil || o.idleInterval < 0 {
-		o.screenStableCycles = 0
-
-		return o.interval
-	}
-
-	revision := schedule.source.Revision()
-	sameOrSelfDetail := revision == schedule.revision ||
-		o.selfDetailHeartbeatOnly(schedule.revision, revision)
-	unchanged := schedule.known && sameOrSelfDetail
-	schedule.revision = revision
-	schedule.known = true
-
-	if cycleErr != nil || o.lastCycleDegraded || !unchanged || o.pendingWork() {
-		o.screenStableCycles = 0
-
-		return o.interval
-	}
-
-	if o.screenPolled {
-		return o.screenPollInterval()
-	}
-
-	return max(o.interval, o.idleInterval)
-}
-
-func (o *Observer) selfDetailHeartbeatOnly(previousRevision uint64, currentRevision uint64) bool {
-	return o.lastBatchHadRevision &&
-		o.lastBatchDetailHeartbeat &&
-		!o.lastBatchScheduleChanged &&
-		o.lastBatchRevisionBefore == previousRevision &&
-		o.lastBatchRevisionAfter == currentRevision &&
-		currentRevision == o.lastBatchRevisionBefore+1
+	return o.scheduler.nextInterval(schedule, cycleErr, o.pendingWork())
 }
 
 func (o *Observer) pendingWork() bool {
@@ -445,26 +631,6 @@ func (o *Observer) pendingWork() bool {
 	}
 
 	return false
-}
-
-func (o *Observer) screenPollInterval() time.Duration {
-	if o.screenStableCycles < screenBackoffStartCycles {
-		return o.interval
-	}
-
-	shift := min(o.screenStableCycles-screenBackoffStartCycles+1, screenBackoffMaxShift)
-	capInterval := max(o.interval, min(o.idleInterval, screenIdleMaxInterval))
-
-	d := o.interval
-	for range shift {
-		if d >= capInterval/2 {
-			return capInterval
-		}
-
-		d *= 2
-	}
-
-	return min(d, capInterval)
 }
 
 func (o *Observer) run(ctx context.Context, handle func(Result) error) (err error) {
@@ -484,11 +650,11 @@ func (o *Observer) run(ctx context.Context, handle func(Result) error) (err erro
 
 	schedule.source, _ = o.store.(revisionReader)
 
-	watchCtx, stopWatchers := context.WithCancel(ctx)
+	watchCtx, cancelWatchers := context.WithCancel(ctx)
 	watchers := newStatusWatchers(o.statusWatch, o.readProgramStatus)
 
 	defer func() {
-		stopWatchers()
+		cancelWatchers()
 		watchers.group.Wait()
 	}()
 
@@ -650,7 +816,7 @@ func (o *Observer) runCycle(ctx context.Context) (Result, error) {
 
 	gone, update := o.retireMissingProcesses(current, at)
 	update.candidates = candidates
-	update.retiredAt = len(observations)
+	update.retiredOffset = len(observations)
 
 	observations = append(observations, gone...)
 	result.Gone += len(gone)
@@ -691,7 +857,7 @@ func (o *Observer) paneObservations(
 
 	var detectErr error
 
-	o.screenPolled = false
+	screenPolled := false
 
 	var nextFingerprints map[processKey][sha256.Size]byte
 
@@ -710,7 +876,7 @@ func (o *Observer) paneObservations(
 		}
 
 		if polled {
-			o.screenPolled = true
+			screenPolled = true
 
 			if nextFingerprints == nil {
 				nextFingerprints = make(map[processKey][sha256.Size]byte)
@@ -740,13 +906,7 @@ func (o *Observer) paneObservations(
 		detectErr = errors.Join(detectErr, screen.err)
 	}
 
-	if len(nextFingerprints) > 0 && maps.Equal(o.screenFingerprints, nextFingerprints) {
-		o.screenStableCycles++
-	} else {
-		o.screenStableCycles = 0
-	}
-
-	o.screenFingerprints = nextFingerprints
+	o.scheduler.recordScreens(screenPolled, nextFingerprints)
 
 	return observations, locationPIDs, detectErr
 }
@@ -844,10 +1004,10 @@ func (o *Observer) retireMissingProcesses(
 ) ([]registry.Observation, trackedUpdate) {
 	if len(o.tracked) == 0 {
 		return nil, trackedUpdate{
-			next:       current,
-			retired:    nil,
-			retiredAt:  0,
-			candidates: nil,
+			next:          current,
+			retired:       nil,
+			retiredOffset: 0,
+			candidates:    nil,
 		}
 	}
 
@@ -893,10 +1053,10 @@ func (o *Observer) retireMissingProcesses(
 	}
 
 	return observations, trackedUpdate{
-		next:       next,
-		retired:    retired,
-		retiredAt:  0,
-		candidates: nil,
+		next:          next,
+		retired:       retired,
+		retiredOffset: 0,
+		candidates:    nil,
 	}
 }
 
@@ -917,10 +1077,7 @@ func (o *Observer) recordObservations(
 	result Result,
 ) (Result, error) {
 	result.Observations = len(observations)
-	o.lastCycleDegraded = result.Degraded
-	o.lastBatchHadRevision = false
-	o.lastBatchDetailHeartbeat = false
-	o.lastBatchScheduleChanged = false
+	o.scheduler.beginCycle(result.Degraded)
 
 	var recorded []bool
 
@@ -946,7 +1103,7 @@ func (o *Observer) recordObservations(
 
 	if err := o.recordCycleHealth(at, result); err != nil {
 		result = result.withDegradation(err)
-		o.lastCycleDegraded = result.Degraded
+		o.scheduler.lastCycleDegraded = result.Degraded
 
 		return result, fmt.Errorf("recording observer health: %w", err)
 	}
@@ -962,7 +1119,7 @@ func (o *Observer) recordObservationBatch(
 ) (Result, []bool, error) {
 	revReader, hasRev := o.store.(revisionReader)
 	if hasRev {
-		o.lastBatchRevisionBefore = revReader.Revision()
+		o.scheduler.recordBatchBefore(revReader.Revision())
 	}
 
 	sessions, recorded, observeErr := o.observeBatch(ctx, observations)
@@ -970,18 +1127,14 @@ func (o *Observer) recordObservationBatch(
 	result.Changed = len(sessions)
 
 	if observeErr != nil {
-		o.lastBatchScheduleChanged = true
+		o.scheduler.lastBatchScheduleChanged = true
 
 		return result, recorded, observeErr
 	}
 
 	if hasRev {
-		o.lastBatchRevisionAfter = revReader.Revision()
-		o.lastBatchHadRevision = true
-		o.lastBatchScheduleChanged, o.lastBatchDetailHeartbeat = sessionsScheduleDelta(
-			knownSessions,
-			sessions,
-		)
+		scheduleChanged, detailHeartbeat := sessionsScheduleDelta(knownSessions, sessions)
+		o.scheduler.recordBatchAfter(revReader.Revision(), scheduleChanged, detailHeartbeat)
 	}
 
 	return result, recorded, nil
@@ -1041,11 +1194,11 @@ func sessionTimestampsScheduleEqual(left registry.Session, right registry.Sessio
 func sessionExtrasScheduleEqual(left registry.Session, right registry.Session) bool {
 	return (left.ResumeCommand == nil) == (right.ResumeCommand == nil) &&
 		slices.Equal(left.ResumeCommand, right.ResumeCommand) &&
-		processPtrEqual(left.Process, right.Process) &&
+		processEqual(left.Process, right.Process) &&
 		detailScheduleEqual(left.Detail, right.Detail)
 }
 
-func processPtrEqual(left *registry.ProcessIdentity, right *registry.ProcessIdentity) bool {
+func processEqual(left *registry.ProcessIdentity, right *registry.ProcessIdentity) bool {
 	if left == nil || right == nil {
 		return left == right
 	}
@@ -1096,7 +1249,7 @@ func decisionScheduleEqual(left *registry.ActivityDecision, right *registry.Acti
 
 func (o *Observer) applyTrackedUpdate(update trackedUpdate, recorded []bool) {
 	for index, key := range update.retired {
-		if recorded[update.retiredAt+index] {
+		if recorded[update.retiredOffset+index] {
 			delete(update.next, key)
 		}
 	}
@@ -1113,14 +1266,14 @@ func (o *Observer) failCycle(
 	result Result,
 ) (Result, error) {
 	result = result.withDegradation(err)
-	healthErr := o.recordHealth(at, true, component, err, result)
+	healthErr := o.health.record(at, true, component, err, result)
 
 	return result, joinObserverHealthError(fmt.Errorf("%s: %w", wrapMsg, err), healthErr)
 }
 
 func (o *Observer) recordCycleHealth(at time.Time, result Result) error {
 	if result.Degraded {
-		return o.recordHealth(
+		return o.health.record(
 			at,
 			true,
 			"reconciliation",
@@ -1129,7 +1282,7 @@ func (o *Observer) recordCycleHealth(at time.Time, result Result) error {
 		)
 	}
 
-	return o.recordHealth(at, false, "", nil, result)
+	return o.health.record(at, false, "", nil, result)
 }
 
 func observerStore(opts Options) (Store, string) {
@@ -2144,14 +2297,14 @@ func (o *Observer) initializeTracked(ctx context.Context) error {
 }
 
 func (o *Observer) acquireLock() error {
-	o.mu.Lock()
+	o.lockMu.Lock()
 	if o.running {
-		o.mu.Unlock()
+		o.lockMu.Unlock()
 		return ErrAlreadyRunning
 	}
 
 	o.running = true
-	o.mu.Unlock()
+	o.lockMu.Unlock()
 
 	if o.lockPath == "" {
 		return nil
@@ -2168,119 +2321,23 @@ func (o *Observer) acquireLock() error {
 		return fmt.Errorf("observer already running or lock unavailable: %w", err)
 	}
 
-	o.mu.Lock()
+	o.lockMu.Lock()
 	o.lockFile = file
-	o.mu.Unlock()
+	o.lockMu.Unlock()
 
 	return nil
 }
 
 func (o *Observer) releaseLock() error {
-	o.mu.Lock()
+	o.lockMu.Lock()
 
 	file := o.lockFile
 
 	o.lockFile = nil
 	o.running = false
-	o.mu.Unlock()
+	o.lockMu.Unlock()
 
 	return closeObserverLock(file)
-}
-
-func (o *Observer) recordHealth(
-	at time.Time,
-	degraded bool,
-	category string,
-	err error,
-	result Result,
-) error {
-	health, shouldWrite := o.updateHealth(at, degraded, category, err, result)
-	if !shouldWrite || o.healthPath == "" {
-		return nil
-	}
-
-	if err := o.writeHealth(health); err != nil {
-		return err
-	}
-
-	o.mu.Lock()
-	o.lastHealthWrite = at
-	o.mu.Unlock()
-
-	return nil
-}
-
-func (o *Observer) updateHealth(
-	at time.Time,
-	degraded bool,
-	category string,
-	err error,
-	result Result,
-) (Health, bool) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-
-	wasDegraded := o.health.Degraded
-
-	previousCategory := o.health.LastEnumerationErrorCategory
-	if o.startedAt.IsZero() {
-		o.startedAt = at
-		o.health.PID = os.Getpid()
-		o.health.StartedAt = at
-		o.health.Interval = o.interval
-		o.health.GracePeriod = o.grace
-	}
-
-	o.health.LastAttemptAt = at
-	o.health.Cycles++
-	o.health.Observations += int64(result.Observations)
-	o.health.Sessions += int64(result.Sessions)
-
-	o.health.Degraded = degraded
-	if err != nil {
-		o.health.LastEnumerationErrorCategory = category
-		o.health.LastEnumerationError = err.Error()
-	} else if !degraded {
-		o.health.LastSuccessAt = at
-		o.health.LastEnumerationErrorCategory = ""
-		o.health.LastEnumerationError = ""
-	}
-
-	// Rewrite only on a status or error-category change, or on the slow
-	// interval, so steady and persistently degraded cycles do not write.
-	shouldWrite := o.lastHealthWrite.IsZero() || at.Sub(o.lastHealthWrite) >= healthWriteInterval ||
-		degraded != wasDegraded || o.health.LastEnumerationErrorCategory != previousCategory
-
-	return o.health, shouldWrite
-}
-
-func (o *Observer) writeHealth(health Health) error {
-	data, marshalErr := json.MarshalIndent(health, "", "  ")
-	if marshalErr != nil {
-		return fmt.Errorf("encoding observer health: %w", marshalErr)
-	}
-
-	if err := os.MkdirAll(filepath.Dir(o.healthPath), 0o700); err != nil {
-		return fmt.Errorf("creating observer health directory: %w", err)
-	}
-
-	tmp := o.healthPath + ".tmp"
-	if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
-		return fmt.Errorf("writing observer health: %w", err)
-	}
-
-	if err := os.Rename(tmp, o.healthPath); err != nil {
-		cleanupErr := os.Remove(tmp)
-		if cleanupErr != nil && !errors.Is(cleanupErr, os.ErrNotExist) {
-			cleanupErr = fmt.Errorf("removing temporary observer health file: %w", cleanupErr)
-		} else {
-			cleanupErr = nil
-		}
-
-		return errors.Join(fmt.Errorf("publishing observer health: %w", err), cleanupErr)
-	}
-
-	return nil
 }
 
 func (o *Observer) isProcessTracked(session registry.Session) bool {
@@ -2465,9 +2522,9 @@ func (o *Observer) observeBatch(
 }
 
 func (o *Observer) clearRunning() {
-	o.mu.Lock()
+	o.lockMu.Lock()
 	o.running = false
-	o.mu.Unlock()
+	o.lockMu.Unlock()
 }
 
 func (r Result) String() string {

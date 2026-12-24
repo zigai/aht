@@ -108,19 +108,19 @@ func hasTmuxProcess(processes []mux.Process) bool {
 }
 
 func (d Driver) CapturePane(ctx context.Context, pane mux.Pane) (mux.ScreenSnapshot, error) {
-	return CapturePane(ctx, capturedPane(pane))
+	return CapturePane(ctx, paneForCapture(pane))
 }
 
 func (d Driver) CapturePanes(ctx context.Context, panes []mux.Pane) []mux.ScreenCapture {
 	tmuxPanes := make([]Pane, len(panes))
 	for i, pane := range panes {
-		tmuxPanes[i] = capturedPane(pane)
+		tmuxPanes[i] = paneForCapture(pane)
 	}
 
 	return CapturePanes(ctx, tmuxPanes)
 }
 
-func capturedPane(pane mux.Pane) Pane {
+func paneForCapture(pane mux.Pane) Pane {
 	return Pane{
 		Location: pane.Location,
 		PanePID:  pane.Location.PanePID,

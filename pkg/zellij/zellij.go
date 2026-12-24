@@ -183,7 +183,7 @@ func ListPanesWithOptions(ctx context.Context, opts ListOptions) ([]mux.Pane, er
 			continue
 		}
 
-		parsed, parseErr := parsePanes(sessionName(opts.SessionInfoDir, socket.name), output)
+		parsed, parseErr := parsePanes(readSessionName(opts.SessionInfoDir, socket.name), output)
 		if parseErr != nil {
 			listErrors = append(
 				listErrors,

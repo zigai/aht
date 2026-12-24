@@ -61,7 +61,7 @@ func captureServerPanes(
 	indexes []int,
 	captures []mux.ScreenCapture,
 ) {
-	server, err := captureServer(identity)
+	server, err := newServerClient(identity)
 	if err != nil {
 		for _, index := range indexes {
 			captures[index].Err = err
@@ -71,7 +71,7 @@ func captureServerPanes(
 	}
 
 	handles := make([]gotmux.Pane, 0, len(indexes))
-	captured := make([]int, 0, len(indexes))
+	resolvedIndexes := make([]int, 0, len(indexes))
 
 	for _, index := range indexes {
 		paneID := panes[index].Location.PaneID
@@ -84,7 +84,7 @@ func captureServerPanes(
 		}
 
 		handles = append(handles, handle)
-		captured = append(captured, index)
+		resolvedIndexes = append(resolvedIndexes, index)
 	}
 
 	results, err := server.CapturePanes(ctx, handles, gotmux.CaptureOptions{
@@ -92,7 +92,7 @@ func captureServerPanes(
 		IncludeEscapes: true,
 	})
 
-	for i, index := range captured {
+	for i, index := range resolvedIndexes {
 		paneID := panes[index].Location.PaneID
 
 		switch {
@@ -109,7 +109,7 @@ func captureServerPanes(
 	}
 }
 
-func captureServer(identity string) (*gotmux.Server, error) {
+func newServerClient(identity string) (*gotmux.Server, error) {
 	cfg, err := gotmuxConfigForIdentity(identity)
 	if err != nil {
 		return nil, err

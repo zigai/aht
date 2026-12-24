@@ -23,7 +23,7 @@ func enrich(ctx context.Context, matches []Match) {
 		}
 
 		matches[i].ResumeCommand = adapters.ResumeCommandFor(c.Harness, c.SessionID, path)
-		if adapters.TranscriptFor(c.Harness).LocalTitles {
+		if adapters.TranscriptFor(c.Harness).HasLocalTitles {
 			lookups[c.Harness] = append(lookups[c.Harness], i)
 		}
 	}

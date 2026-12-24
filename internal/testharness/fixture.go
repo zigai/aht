@@ -121,7 +121,7 @@ func WithoutHome(t *testing.T, adapters ...harness.Adapter) string {
 	return workDir
 }
 
-func LocationPaths(locations []harness.Location, kind harness.LocationKind) []string {
+func GlobalLocationPaths(locations []harness.Location, kind harness.LocationKind) []string {
 	var paths []string
 
 	for _, location := range locations {

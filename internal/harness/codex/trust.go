@@ -43,7 +43,7 @@ type hooksList struct {
 }
 
 func (trust hookTrust) Install(ctx context.Context) error {
-	return trust.withServer(ctx, func(server *hookServer, path string) error {
+	return trust.withServer(ctx, func(server *appServerClient, path string) error {
 		hooks, complete, err := trust.list(server, path)
 		if err != nil {
 			return err
@@ -98,7 +98,7 @@ func (trust hookTrust) Install(ctx context.Context) error {
 func (trust hookTrust) Inspect(ctx context.Context) (bool, error) {
 	var trusted bool
 
-	err := trust.withServer(ctx, func(server *hookServer, path string) error {
+	err := trust.withServer(ctx, func(server *appServerClient, path string) error {
 		hooks, complete, err := trust.list(server, path)
 		trusted = complete && allHooksTrusted(hooks)
 
@@ -110,19 +110,19 @@ func (trust hookTrust) Inspect(ctx context.Context) (bool, error) {
 
 func (trust hookTrust) withServer(
 	ctx context.Context,
-	action func(*hookServer, string) error,
+	action func(*appServerClient, string) error,
 ) error {
 	path, err := filepath.Abs(trust.path)
 	if err != nil {
 		return fmt.Errorf("resolving Codex hook path: %w", err)
 	}
 
-	return runHookServer(ctx, filepath.Dir(path), func(server *hookServer) error {
+	return runHookServer(ctx, filepath.Dir(path), func(server *appServerClient) error {
 		return action(server, path)
 	})
 }
 
-func (trust hookTrust) list(server *hookServer, path string) ([]nativeHook, bool, error) {
+func (trust hookTrust) list(server *appServerClient, path string) ([]nativeHook, bool, error) {
 	var result hooksList
 	if err := server.request(
 		"hooks/list",
@@ -132,9 +132,9 @@ func (trust hookTrust) list(server *hookServer, path string) ([]nativeHook, bool
 		return nil, false, err
 	}
 
-	commands := make(map[string]bool, len(trust.hooks))
+	seenByCommand := make(map[string]bool, len(trust.hooks))
 	for _, spec := range trust.hooks {
-		commands[spec.Command] = false
+		seenByCommand[spec.Command] = false
 	}
 
 	var owned []nativeHook
@@ -150,7 +150,7 @@ func (trust hookTrust) list(server *hookServer, path string) ([]nativeHook, bool
 		}
 
 		for _, hook := range entry.Hooks {
-			if _, expected := commands[hook.Command]; !expected || !hook.userCommandAt(path) {
+			if _, expected := seenByCommand[hook.Command]; !expected || !hook.userCommandAt(path) {
 				continue
 			}
 
@@ -159,11 +159,11 @@ func (trust hookTrust) list(server *hookServer, path string) ([]nativeHook, bool
 			}
 
 			owned = append(owned, hook)
-			commands[hook.Command] = true
+			seenByCommand[hook.Command] = true
 		}
 	}
 
-	for _, found := range commands {
+	for _, found := range seenByCommand {
 		if !found {
 			return owned, false, nil
 		}

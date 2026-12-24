@@ -8,11 +8,11 @@ func TestServerSpecFromArgsPreservesArgumentBoundaries(t *testing.T) {
 	t.Parallel()
 
 	server, ok := serverSpecFromArgs([]string{"tmux", "-S", "/tmp/agent sessions.sock", "server"})
-	if !ok || server.Identity != "/tmp/agent sessions.sock" {
+	if !ok || server.identity != "/tmp/agent sessions.sock" {
 		t.Fatalf("server spec lost socket argument boundary: %#v, %t", server, ok)
 	}
 
-	cfg, err := gotmuxConfigForIdentity(server.Identity)
+	cfg, err := gotmuxConfigForIdentity(server.identity)
 	if err != nil || cfg.SocketPath != "/tmp/agent sessions.sock" {
 		t.Fatalf("gotmux config = %#v, %v, want SocketPath /tmp/agent sessions.sock", cfg, err)
 	}
@@ -93,11 +93,11 @@ func TestServerSpecFromArgsSupportsBinarySuffixAndFlags(t *testing.T) {
 				t.Fatalf("serverSpecFromArgs(%v) ok = %t, want %t", tc.args, ok, tc.wantOK)
 			}
 
-			if ok && server.Identity != tc.wantIdentity {
+			if ok && server.identity != tc.wantIdentity {
 				t.Fatalf(
 					"serverSpecFromArgs(%v) identity = %q, want %q",
 					tc.args,
-					server.Identity,
+					server.identity,
 					tc.wantIdentity,
 				)
 			}

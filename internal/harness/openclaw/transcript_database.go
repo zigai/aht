@@ -31,7 +31,7 @@ func readDatabaseRow(ctx context.Context, t *transcript.Decoder, row transcript.
 
 	timestamp := transcript.ParseTime(r["timestamp"])
 	if timestamp.IsZero() {
-		timestamp = transcript.StoredTime(row.Timestamp)
+		timestamp = transcript.ParseStoredTime(row.Timestamp)
 	}
 
 	id := transcript.Str(r, "id")

@@ -98,7 +98,7 @@ func (kimiCodeHarness) PayloadCompatible(rawPayload json.RawMessage) bool {
 func (kimiCodeHarness) PayloadDefaults(payload map[string]any) (harness.PayloadDefaults, error) {
 	sessionID := harness.PayloadString(payload, "session_id")
 
-	sessionPath, err := kimiCodeSessionPath(sessionID)
+	sessionPath, err := findSessionDir(sessionID)
 	if err != nil {
 		return harness.PayloadDefaults{}, err
 	}
@@ -158,7 +158,9 @@ func kimiCodeHookBlock(binary string, definition harness.Definition) string {
 	})
 
 	var builder strings.Builder
-	builder.WriteString(kimiCodeManagedIntegrationStart + "\n" + definition.Identity().Marker("# "))
+	builder.WriteString(
+		kimiCodeManagedIntegrationStart + "\n" + definition.ArtifactIdentity().Marker("# "),
+	)
 
 	for _, spec := range specs {
 		builder.WriteString("\n[[hooks]]\nevent = " + tomlQuoteString(spec.Event) + "\n")
@@ -200,8 +202,8 @@ func payloadScalarString(payload map[string]any, key string) string {
 	}
 }
 
-func kimiCodeSessionPath(sessionID string) (string, error) {
-	if !kimiCodeSessionDirectoryName(sessionID) {
+func findSessionDir(sessionID string) (string, error) {
+	if !isSessionDirName(sessionID) {
 		return "", nil
 	}
 
@@ -241,7 +243,7 @@ func kimiCodeSessionPath(sessionID string) (string, error) {
 	return "", nil
 }
 
-func kimiCodeSessionDirectoryName(sessionID string) bool {
+func isSessionDirName(sessionID string) bool {
 	return sessionID != "" && sessionID != "." && sessionID != ".." &&
 		filepath.Base(sessionID) == sessionID
 }

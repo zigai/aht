@@ -41,7 +41,7 @@ func transcriptSources(home string) ([]string, error) {
 		return nil, err
 	}
 
-	return projectDatabases(projects), nil
+	return projectDatabasePaths(projects), nil
 }
 
 func transcriptSourceMetadata(path string, _ bool, issue func(string, error)) map[string]string {
@@ -98,9 +98,9 @@ func readDatabaseRow(ctx context.Context, t *transcript.Decoder, row transcript.
 		return transcript.ErrInvalidRecord
 	}
 
-	text, tool := messageText(parts)
+	text, tool := extractMessageContent(parts)
 
-	timestamp := transcript.StoredTime(row.Timestamp)
+	timestamp := transcript.ParseStoredTime(row.Timestamp)
 	if text != "" {
 		t.Capture(ctx, role, text, row.MessageID, 0, timestamp)
 	}
@@ -110,7 +110,7 @@ func readDatabaseRow(ctx context.Context, t *transcript.Decoder, row transcript.
 	return nil
 }
 
-func messageText(parts []transcript.Record) (string, transcript.ToolText) {
+func extractMessageContent(parts []transcript.Record) (string, transcript.ToolText) {
 	var text, calls, outputs []string
 
 	for _, part := range parts {

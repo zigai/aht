@@ -20,11 +20,11 @@ import (
 const (
 	processBasicInfoClass = 0
 
-	pebProcessParametersOffset = 0x20
-	paramsCurrentDirOffset     = 0x38
-	paramsCommandLineOffset    = 0x70
-	paramsEnvironmentOffset    = 0x80
-	paramsEnvSizeOffset        = 0x3F0
+	pebProcessParametersOffset  = 0x20
+	paramsCurrentDirOffset      = 0x38
+	paramsCommandLineOffset     = 0x70
+	paramsEnvironmentOffset     = 0x80
+	paramsEnvironmentSizeOffset = 0x3F0
 
 	maxReadStringBytes = 128 << 10
 	maxReadEnvBytes    = 2 << 20
@@ -256,7 +256,8 @@ func inspectWindowsProcess(
 	}
 	defer func() { _ = windows.CloseHandle(handle) }()
 
-	if !sameTokenUser(handle, selfSID) {
+	remote := remoteProcess{handle: handle}
+	if !remote.sameTokenUser(selfSID) {
 		return Process{}, false
 	}
 
@@ -267,7 +268,7 @@ func inspectWindowsProcess(
 
 	ticks := uint64(creation.HighDateTime)<<32 | uint64(creation.LowDateTime)
 	name := windows.UTF16ToString(entry.ExeFile[:])
-	exe := queryExecutable(handle)
+	exe := remote.queryExecutable()
 	if exe == "" {
 		exe = name
 	}
@@ -281,25 +282,22 @@ func inspectWindowsProcess(
 	}
 
 	if hasVMRead {
-		if paramsAddr, ok := readProcessParametersAddress(handle); ok {
-			if cmdLine, err := readUnicodeString(
-				handle,
-				paramsAddr+paramsCommandLineOffset,
+		if paramsAddr, ok := remote.readProcessParametersAddress(); ok {
+			if cmdLine, err := remote.readUnicodeString(
+				paramsAddr + paramsCommandLineOffset,
 			); err == nil &&
 				cmdLine != "" {
 				proc.Args = splitWindowsCommandLine(cmdLine)
 			}
 
-			if cwd, err := readUnicodeString(
-				handle,
-				paramsAddr+paramsCurrentDirOffset,
+			if cwd, err := remote.readUnicodeString(
+				paramsAddr + paramsCurrentDirOffset,
 			); err == nil {
 				proc.CWD = cleanWindowsCWD(cwd)
 			}
 
 			if len(envKeys) > 0 && (includeEnv == nil || includeEnv(proc)) {
-				if env, err := readProcessEnv(
-					handle,
+				if env, err := remote.readProcessEnvironment(
 					paramsAddr,
 					envKeys,
 				); err == nil &&
@@ -313,9 +311,13 @@ func inspectWindowsProcess(
 	return proc, true
 }
 
-func sameTokenUser(handle windows.Handle, selfSID *windows.SID) bool {
+type remoteProcess struct {
+	handle windows.Handle
+}
+
+func (p remoteProcess) sameTokenUser(selfSID *windows.SID) bool {
 	var token windows.Token
-	if err := windows.OpenProcessToken(handle, windows.TOKEN_QUERY, &token); err != nil {
+	if err := windows.OpenProcessToken(p.handle, windows.TOKEN_QUERY, &token); err != nil {
 		return false
 	}
 	defer func() { _ = token.Close() }()
@@ -328,11 +330,11 @@ func sameTokenUser(handle windows.Handle, selfSID *windows.SID) bool {
 	return selfSID.Equals(user.User.Sid)
 }
 
-func queryExecutable(handle windows.Handle) string {
+func (p remoteProcess) queryExecutable() string {
 	buf := make([]uint16, windows.MAX_PATH)
 	for {
 		size := uint32(len(buf))
-		err := windows.QueryFullProcessImageName(handle, 0, &buf[0], &size)
+		err := windows.QueryFullProcessImageName(p.handle, 0, &buf[0], &size)
 		if err == nil {
 			return windows.UTF16ToString(buf[:size])
 		}
@@ -346,17 +348,17 @@ func queryExecutable(handle windows.Handle) string {
 	}
 }
 
-func readProcessParametersAddress(handle windows.Handle) (uintptr, bool) {
+func (p remoteProcess) readProcessParametersAddress() (uintptr, bool) {
 	// Skip 32-bit WoW64 processes because their PEB uses 32-bit offsets.
 	var wow64 bool
-	if err := windows.IsWow64Process(handle, &wow64); err == nil && wow64 {
+	if err := windows.IsWow64Process(p.handle, &wow64); err == nil && wow64 {
 		return 0, false
 	}
 
 	var pbi processBasicInformation
 	var retLen uint32
 	status, _, _ := procNtQueryInformationProcess.Call(
-		uintptr(handle),
+		uintptr(p.handle),
 		processBasicInfoClass,
 		uintptr(unsafe.Pointer(&pbi)),
 		unsafe.Sizeof(pbi),
@@ -366,7 +368,7 @@ func readProcessParametersAddress(handle windows.Handle) (uintptr, bool) {
 		return 0, false
 	}
 
-	paramsAddr, err := readUintptr(handle, pbi.PebBaseAddress+pebProcessParametersOffset)
+	paramsAddr, err := p.readUintptr(pbi.PebBaseAddress + pebProcessParametersOffset)
 	if err != nil || paramsAddr == 0 {
 		return 0, false
 	}
@@ -374,12 +376,12 @@ func readProcessParametersAddress(handle windows.Handle) (uintptr, bool) {
 	return paramsAddr, true
 }
 
-func readUintptr(handle windows.Handle, address uintptr) (uintptr, error) {
+func (p remoteProcess) readUintptr(address uintptr) (uintptr, error) {
 	var value uintptr
 	var read uintptr
 	buf := unsafe.Slice((*byte)(unsafe.Pointer(&value)), unsafe.Sizeof(value))
 	if err := windows.ReadProcessMemory(
-		handle,
+		p.handle,
 		address,
 		&buf[0],
 		uintptr(len(buf)),
@@ -395,12 +397,12 @@ func readUintptr(handle windows.Handle, address uintptr) (uintptr, error) {
 	return value, nil
 }
 
-func readUnicodeString(handle windows.Handle, address uintptr) (string, error) {
+func (p remoteProcess) readUnicodeString(address uintptr) (string, error) {
 	var str unicodeString64
 	var read uintptr
 	buf := unsafe.Slice((*byte)(unsafe.Pointer(&str)), unsafe.Sizeof(str))
 	if err := windows.ReadProcessMemory(
-		handle,
+		p.handle,
 		address,
 		&buf[0],
 		uintptr(len(buf)),
@@ -419,7 +421,7 @@ func readUnicodeString(handle windows.Handle, address uintptr) (string, error) {
 
 	raw := make([]byte, str.Length)
 	if err := windows.ReadProcessMemory(
-		handle,
+		p.handle,
 		str.Buffer,
 		&raw[0],
 		uintptr(len(raw)),
@@ -436,25 +438,24 @@ func readUnicodeString(handle windows.Handle, address uintptr) (string, error) {
 	return string(utf16.Decode(units)), nil
 }
 
-func readProcessEnv(
-	handle windows.Handle,
+func (p remoteProcess) readProcessEnvironment(
 	paramsAddr uintptr,
 	keys []string,
 ) (map[string]string, error) {
-	envAddr, err := readUintptr(handle, paramsAddr+paramsEnvironmentOffset)
+	envAddr, err := p.readUintptr(paramsAddr + paramsEnvironmentOffset)
 	if err != nil || envAddr == 0 {
 		return nil, err
 	}
 
-	envSize, _ := readUintptr(handle, paramsAddr+paramsEnvSizeOffset)
+	envSize, _ := p.readUintptr(paramsAddr + paramsEnvironmentSizeOffset)
 	if envSize == 0 || envSize > maxReadEnvBytes {
-		return readProcessEnvChunked(handle, envAddr, keys)
+		return p.readProcessEnvironmentChunked(envAddr, keys)
 	}
 
 	raw := make([]byte, envSize)
 	var read uintptr
 	if err := windows.ReadProcessMemory(
-		handle,
+		p.handle,
 		envAddr,
 		&raw[0],
 		uintptr(len(raw)),
@@ -466,8 +467,7 @@ func readProcessEnv(
 	return parseUTF16Environment(raw[:read], keys), nil
 }
 
-func readProcessEnvChunked(
-	handle windows.Handle,
+func (p remoteProcess) readProcessEnvironmentChunked(
 	envAddr uintptr,
 	keys []string,
 ) (map[string]string, error) {
@@ -478,7 +478,7 @@ func readProcessEnvChunked(
 	for len(raw) < maxReadEnvBytes {
 		var read uintptr
 		err := windows.ReadProcessMemory(
-			handle,
+			p.handle,
 			envAddr+uintptr(len(raw)),
 			&chunk[0],
 			uintptr(len(chunk)),

@@ -36,11 +36,11 @@ func SummariesWithOptions(sessions []Session, opts SummaryOptions) []Summary {
 			continue
 		}
 
-		key, label, keyStr := sessionGroupKey(session, groupBy)
+		key, label, groupKey := sessionGroupKey(session, groupBy)
 
 		summary := byKey[key]
 		if summary == nil {
-			summary = newSummaryForGroup(session, groupBy, key, label, keyStr)
+			summary = newSummaryForGroup(session, groupBy, key, label, groupKey)
 			byKey[key] = summary
 			order = append(order, key)
 		}
@@ -100,18 +100,18 @@ func multiplexerSummaryKey(session Session) (summaryGroupKey, string, string) {
 
 	idOrName := cmp.Or(key.id, key.name)
 
-	var keyStr string
+	var groupKey string
 
 	switch {
 	case key.server != "":
-		keyStr = string(key.kind) + ":" + key.server + ":" + idOrName
+		groupKey = string(key.kind) + ":" + key.server + ":" + idOrName
 	case idOrName != "":
-		keyStr = string(key.kind) + ":" + idOrName
+		groupKey = string(key.kind) + ":" + idOrName
 	default:
-		keyStr = "unknown"
+		groupKey = "unknown"
 	}
 
-	return key, label, keyStr
+	return key, label, groupKey
 }
 
 func projectSummaryKey(session Session) (summaryGroupKey, string, string) {
@@ -172,11 +172,11 @@ func newSummaryForGroup(
 	groupBy SummaryGroupBy,
 	key summaryGroupKey,
 	label string,
-	keyStr string,
+	groupKey string,
 ) *Summary {
 	summary := &Summary{
 		GroupBy:                groupBy,
-		GroupKey:               keyStr,
+		GroupKey:               groupKey,
 		GroupLabel:             label,
 		Project:                "",
 		ProjectRoot:            "",

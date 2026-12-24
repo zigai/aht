@@ -30,10 +30,10 @@ func (agyHarness) Transcript() transcript.Reader {
 		SelectFiles:    selectTranscriptFiles,
 		SourceMetadata: transcriptSourceMetadata,
 		Initialize:     initializeTranscript,
-		Extra:          transcriptExtra,
+		ExtraStamp:     transcriptExtra,
 		Record:         readTranscriptRecord,
 		UserParts:      userRequestParts,
-		LocalTitles:    true,
+		HasLocalTitles: true,
 	}
 }
 

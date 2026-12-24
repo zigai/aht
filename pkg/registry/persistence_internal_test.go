@@ -71,7 +71,7 @@ func TestCatalogCreationPolicyAndJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if wire["schema_version"] != float64(storeSchemaVersion) {
+	if wire["schema_version"] != float64(StoreSchemaVersion) {
 		t.Fatalf("schema version: %s", data)
 	}
 }

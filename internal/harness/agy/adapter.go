@@ -90,7 +90,7 @@ func (adapter agyHarness) InstallPlan(binary string) (harness.InstallPlan, error
 					{Name: "plugin.json", JSONContent: map[string]any{"name": agyPluginName}},
 					{Name: "hooks.json", JSONContent: agyHookConfig(binary, definition.ID)},
 				},
-				Identity:         definition.Identity(),
+				Identity:         definition.ArtifactIdentity(),
 				Registration:     agyImportRegistration(configDir),
 				RequireMarker:    true,
 				StageRemoval:     true,
@@ -254,14 +254,14 @@ func agyHandleHook(invocation harness.HookInvocation) harness.HookResult {
 	report, ok := agyHookReport(invocation)
 
 	return harness.HookResult{
-		Report:   report,
-		ReportOK: ok,
-		Response: agyHookResponse(invocation.Event),
+		Report:    report,
+		HasReport: ok,
+		Response:  agyHookResponse(invocation.Event),
 	}
 }
 
 func agyHookReport(invocation harness.HookInvocation) (registry.Observation, bool) {
-	if agySubagentPayload(invocation.Payload) {
+	if isSubagentPayload(invocation.Payload) {
 		var observation registry.Observation
 		return observation, false
 	}
@@ -407,7 +407,7 @@ func agyHookAttributes(defaultAttributes map[string]string, event string) map[st
 	return attributes
 }
 
-func agySubagentPayload(payload map[string]any) bool {
+func isSubagentPayload(payload map[string]any) bool {
 	conversationID := harness.PayloadStringAny(payload, "conversationId", "conversation_id")
 	rootConversationID := harness.PayloadStringAny(
 		payload,

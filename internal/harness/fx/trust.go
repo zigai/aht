@@ -249,7 +249,7 @@ func writeSettingsObject(home string, settingsPath string, settings map[string]a
 func runFxHookCommand(ctx context.Context, home string, args ...string) ([]byte, error) {
 	executable, err := exec.LookPath(fxCommand)
 	if err != nil {
-		return nil, harness.CommandMissing(fxCommand)
+		return nil, harness.NewCommandMissingError(fxCommand)
 	}
 
 	absHome, err := filepath.Abs(home)
@@ -295,7 +295,7 @@ func runFxHookCommand(ctx context.Context, home string, args ...string) ([]byte,
 	return stdout.Bytes(), nil
 }
 
-func fxHookEnv(fxHomePath string) []string {
+func fxHookEnv(home string) []string {
 	env := make([]string, 0, len(os.Environ())+fxHookExtraEnv)
 	for _, entry := range os.Environ() {
 		key, _, _ := strings.Cut(entry, "=")
@@ -307,7 +307,7 @@ func fxHookEnv(fxHomePath string) []string {
 		}
 	}
 
-	return append(env, "FX_HOME="+fxHomePath, "FX_AUTO_UPGRADE=0")
+	return append(env, "FX_HOME="+home, "FX_AUTO_UPGRADE=0")
 }
 
 func (writer *limitedWriter) Write(data []byte) (int, error) {

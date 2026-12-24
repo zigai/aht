@@ -2,7 +2,7 @@ package processinfo
 
 import "strings"
 
-func normalizeDarwinTTY(raw string) string {
+func normalizedDarwinTTY(raw string) string {
 	raw = strings.TrimSpace(raw)
 	if raw == "" || raw == "??" || raw == "-" {
 		return ""

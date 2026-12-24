@@ -10,7 +10,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func openTitleSource(path string) (*os.File, os.FileInfo, error) {
+func openRegularFile(path string) (*os.File, os.FileInfo, error) {
 	file, err := os.OpenFile(path, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open title file: %w", err)

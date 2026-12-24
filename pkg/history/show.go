@@ -642,7 +642,7 @@ func (index *historyIndex) readMessages(
 			return nil, fmt.Errorf("read indexed message: %w", err)
 		}
 
-		message.Timestamp = transcript.NativeTime(timestamp)
+		message.Timestamp = transcript.ParseNativeTime(timestamp)
 		messages = append(messages, message)
 	}
 
@@ -778,7 +778,7 @@ func (collector *readCollector) scan(
 	buffer *fileIssueBuffer,
 ) {
 	if file.database {
-		reader.scanDatabase(ctx, source, file.path, buffer)
+		reader.forFile(source, file.path, buffer).scanDatabase(ctx)
 		return
 	}
 
@@ -790,7 +790,7 @@ func (collector *readCollector) scan(
 
 	kept := len(collector.parts)
 
-	parsed := reader.scanTranscript(ctx, source, file.path, opened, buffer)
+	parsed := reader.forFile(source, file.path, buffer).scanTranscript(ctx, opened)
 	if parsed == nil || parsed.match.Conversation.SessionID != collector.session {
 		collector.parts = collector.parts[:kept]
 	}

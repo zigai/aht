@@ -85,7 +85,7 @@ func (adapter clineHarness) InstallPlan(binary string) (harness.InstallPlan, err
 						),
 					},
 				},
-				Identity: definition.Identity(),
+				Identity: definition.ArtifactIdentity(),
 			}},
 		},
 	}, nil

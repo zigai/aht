@@ -12,7 +12,7 @@ import (
 )
 
 type serverSpec struct {
-	Identity string
+	identity string
 	//exhaustruct:optional
 	client *gotmux.Server
 }
@@ -48,22 +48,22 @@ func discoverServers(ctx context.Context, opts ListOptions) ([]serverSpec, error
 	add := func(server serverSpec) {
 		// Sockets are found as paths but processes as -L names; compare both as
 		// paths so one server is queried once.
-		server = resolveServerSpec(server.Identity)
-		if _, exists := seen[server.Identity]; exists {
+		server = resolveServerSpec(server.identity)
+		if _, exists := seen[server.identity]; exists {
 			return
 		}
 
-		seen[server.Identity] = struct{}{}
+		seen[server.identity] = struct{}{}
 		servers = append(servers, server)
 	}
 
 	if socket := tmuxServerSocket(opts.Env.TMUX); socket != "" {
-		add(serverSpec{Identity: socket})
+		add(serverSpec{identity: socket})
 	}
 
 	for _, socket := range sockets {
 		if socket != "" {
-			add(serverSpec{Identity: socket})
+			add(serverSpec{identity: socket})
 		}
 	}
 
@@ -89,15 +89,15 @@ func discoverServers(ctx context.Context, opts ListOptions) ([]serverSpec, error
 func resolveServerSpec(identity string) serverSpec {
 	cfg, err := gotmuxConfigForIdentity(identity)
 	if err != nil {
-		return serverSpec{Identity: identity}
+		return serverSpec{identity: identity}
 	}
 
 	server, err := gotmux.New(cfg)
 	if err != nil {
-		return serverSpec{Identity: identity}
+		return serverSpec{identity: identity}
 	}
 
-	return serverSpec{Identity: server.Endpoint().String(), client: server}
+	return serverSpec{identity: server.Endpoint().String(), client: server}
 }
 
 func serverSpecFromArgs(args []string) (serverSpec, bool) {
@@ -116,12 +116,12 @@ func serverSpecFromArgs(args []string) (serverSpec, bool) {
 	}
 
 	if socket := parsed.Config.SocketPath; socket != "" {
-		return serverSpec{Identity: socket}, true
+		return serverSpec{identity: socket}, true
 	}
 
 	if name := parsed.Config.SocketName; name != "" {
-		return serverSpec{Identity: "-L:" + name}, true
+		return serverSpec{identity: "-L:" + name}, true
 	}
 
-	return serverSpec{Identity: "default"}, true
+	return serverSpec{identity: "default"}, true
 }

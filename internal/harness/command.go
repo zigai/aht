@@ -24,9 +24,9 @@ func (commandMissingError) Is(target error) bool {
 	return target == ErrCommandMissing
 }
 
-// CommandMissing returns an error matching [ErrCommandMissing] that names the
+// NewCommandMissingError returns an error matching [ErrCommandMissing] that names the
 // missing executable.
-func CommandMissing(executable string) error {
+func NewCommandMissingError(executable string) error {
 	return commandMissingError{executable: executable}
 }
 

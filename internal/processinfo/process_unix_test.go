@@ -41,6 +41,6 @@ func TestCurrentProcessInfo(t *testing.T) {
 	}
 
 	if got := StartIdentity(ctx, pid); got != process.StartIdentity {
-		t.Fatalf("StartIdentity = %q, Find identity = %q", got, process.StartIdentity)
+		t.Fatalf("StartIdentity = %q, Lookup identity = %q", got, process.StartIdentity)
 	}
 }

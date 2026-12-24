@@ -18,7 +18,7 @@ type titleDatabase struct {
 	statement *sql.Stmt
 }
 
-type titleDatabases map[string]*titleDatabase
+type titleDatabaseCache map[string]*titleDatabase
 
 func (crushHarness) SessionTitles(
 	ctx context.Context,
@@ -43,7 +43,7 @@ func (crushHarness) SessionTitles(
 		return titles, err
 	}
 
-	databases := make(titleDatabases)
+	databases := make(titleDatabaseCache)
 	defer databases.close()
 
 	var failures []error
@@ -62,7 +62,7 @@ func (crushHarness) SessionTitles(
 		titles[i], lookupFailures = databases.title(
 			ctx,
 			identity.SessionID,
-			titleCandidates(projects, identity.CWD),
+			candidateDatabasePaths(projects, identity.CWD),
 		)
 		failures = append(failures, lookupFailures...)
 	}
@@ -70,7 +70,7 @@ func (crushHarness) SessionTitles(
 	return titles, errors.Join(failures...)
 }
 
-func (databases titleDatabases) title(
+func (databases titleDatabaseCache) title(
 	ctx context.Context,
 	sessionID string,
 	paths []string,
@@ -105,7 +105,7 @@ func (databases titleDatabases) title(
 	return "", failures
 }
 
-func (databases titleDatabases) open(ctx context.Context, path string) (*titleDatabase, error) {
+func (databases titleDatabaseCache) open(ctx context.Context, path string) (*titleDatabase, error) {
 	if database, ok := databases[path]; ok {
 		return database, nil
 	}
@@ -121,7 +121,7 @@ func (d *titleDatabase) close() {
 	_ = d.db.Close()
 }
 
-func (databases titleDatabases) close() {
+func (databases titleDatabaseCache) close() {
 	for _, database := range databases {
 		if database != nil {
 			database.close()
@@ -129,7 +129,7 @@ func (databases titleDatabases) close() {
 	}
 }
 
-func titleCandidates(projects []crushProject, cwd string) []string {
+func candidateDatabasePaths(projects []crushProject, cwd string) []string {
 	matching := make([]crushProject, 0, 1)
 
 	others := make([]crushProject, 0, len(projects))
@@ -141,7 +141,7 @@ func titleCandidates(projects []crushProject, cwd string) []string {
 		}
 	}
 
-	return projectDatabases(slices.Concat(matching, others))
+	return projectDatabasePaths(slices.Concat(matching, others))
 }
 
 func openTitleDatabase(ctx context.Context, path string) (*titleDatabase, error) {

@@ -71,7 +71,7 @@ func (app *application) runManagedHook(
 		return fmt.Errorf("preparing managed hook: %w", err)
 	}
 
-	if result.ReportOK {
+	if result.HasReport {
 		if _, err := app.registryStore().Observe(ctx, result.Report); err != nil {
 			app.warnf("warning: recording managed hook observation: %v\n", err)
 		}

@@ -80,7 +80,7 @@ func initializeTranscript(decoder *transcript.Decoder) {
 	}
 
 	if err != nil {
-		decoder.Issue(filepath.Join(sessionDir, "state.json"), err)
+		decoder.OnIssue(filepath.Join(sessionDir, "state.json"), err)
 		return
 	}
 

@@ -41,7 +41,7 @@ var (
 		fullText:     "parts_fts",
 		search:       "parts_search",
 		conversation: "parts_conversation",
-		toolCalls:    false,
+		isToolCalls:  false,
 		detailNone:   false,
 	}
 	toolCallTable = partTable{
@@ -49,7 +49,7 @@ var (
 		fullText:     "tool_calls_fts",
 		search:       "",
 		conversation: "tool_calls_conversation",
-		toolCalls:    true,
+		isToolCalls:  true,
 		detailNone:   true,
 	}
 )
@@ -108,7 +108,7 @@ type partTable struct {
 	fullText     string
 	search       string
 	conversation string
-	toolCalls    bool
+	isToolCalls  bool
 	detailNone   bool
 }
 
@@ -1197,7 +1197,7 @@ func (s *queryPlan) partTables() []partTable {
 // shorter than a trigram, or a role whose parts the full-text index does not
 // hold.
 func (s *queryPlan) ftsExpression(table partTable, m matcher) string {
-	if !table.toolCalls && (s.query.Role == RoleContext || s.query.Role == RoleAll) {
+	if !table.isToolCalls && (s.query.Role == RoleContext || s.query.Role == RoleAll) {
 		return ""
 	}
 
@@ -1308,7 +1308,7 @@ func (index *historyIndex) candidatePredicate(
 	files []int64,
 ) (string, []any) {
 	predicate, args := index.selectionSQL(s.query.Filter)
-	if !table.toolCalls {
+	if !table.isToolCalls {
 		predicate, args = s.query.rolePredicate(predicate, args)
 	}
 
@@ -1889,7 +1889,7 @@ func (index *historyIndex) eachPartText(
 			return fmt.Errorf("read indexed text: %w", err)
 		}
 
-		excerpt.Timestamp = transcript.NativeTime(timestamp)
+		excerpt.Timestamp = transcript.ParseNativeTime(timestamp)
 		visit(part, excerpt)
 	}
 

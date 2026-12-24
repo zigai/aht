@@ -19,7 +19,7 @@ func (kiloHarness) Transcript() transcript.Reader {
 }
 
 func transcriptSources(home string) ([]string, error) {
-	path := kiloPaths(home).history
+	path := kiloPaths(home).transcriptSource
 	if path == "" {
 		return nil, nil
 	}

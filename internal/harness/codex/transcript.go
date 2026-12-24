@@ -24,7 +24,7 @@ type turnEvent struct {
 	} `json:"item"`
 }
 
-func (event turnEvent) typedUser() bool {
+func (event turnEvent) isTypedUser() bool {
 	return event.Type == "item_completed" && event.Item.Type == "UserMessage"
 }
 
@@ -138,7 +138,7 @@ func readFastRecord(ctx context.Context, t *transcript.Decoder, data []byte, lin
 	switch entry.Type {
 	case "event_msg":
 		var payload turnEvent
-		return json.Unmarshal(entry.Payload, &payload) == nil && !payload.typedUser()
+		return json.Unmarshal(entry.Payload, &payload) == nil && !payload.isTypedUser()
 	case "compacted",
 		"token_usage_record",
 		"inter_agent_communication_metadata",
@@ -157,7 +157,7 @@ func readFastRecord(ctx context.Context, t *transcript.Decoder, data []byte, lin
 	case "session_meta":
 		return readSessionMetadata(t, entry.Payload)
 	case "response_item":
-		if fastResponseItem(ctx, t, entry.Payload, entry.Timestamp, line) {
+		if handleFastResponseItem(ctx, t, entry.Payload, entry.Timestamp, line) {
 			return true
 		}
 
@@ -167,7 +167,7 @@ func readFastRecord(ctx context.Context, t *transcript.Decoder, data []byte, lin
 	return false
 }
 
-func fastResponseItem(
+func handleFastResponseItem(
 	ctx context.Context,
 	t *transcript.Decoder,
 	raw json.RawMessage, timestamp json.RawMessage,
@@ -258,7 +258,7 @@ func transcriptProjection(
 				Payload turnEvent `json:"payload"`
 			}
 			if json.Unmarshal(data, &record) == nil && record.Type == "event_msg" &&
-				record.Payload.typedUser() {
+				record.Payload.isTypedUser() {
 				return typedUserProjection, nil
 			}
 		}
@@ -422,12 +422,12 @@ func (codexHarness) Transcript() transcript.Reader {
 		Patterns: []string{
 			"rollout-*.jsonl",
 		},
-		Sources:     transcriptSources,
-		Record:      readTranscriptRecord,
-		FastRecord:  readFastRecord,
-		UserParts:   userPromptParts,
-		LocalTitles: true,
-		Projection:  transcriptProjection,
+		Sources:        transcriptSources,
+		Record:         readTranscriptRecord,
+		FastRecord:     readFastRecord,
+		UserParts:      userPromptParts,
+		HasLocalTitles: true,
+		Projection:     transcriptProjection,
 	}
 }
 

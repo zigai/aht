@@ -14,7 +14,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/zigai/aht/v2/internal/harness/adapters"
 	"github.com/zigai/aht/v2/internal/harness/transcript"
 )
 
@@ -95,7 +94,7 @@ func newDatabaseTranscript(c Conversation) transcriptState {
 			RegistryStates: nil,
 		},
 		recognized:  true,
-		toolHits:    toolHits{files: false, tools: false},
+		toolHits:    toolHits{matchedFiles: false, matchedTools: false},
 		hits:        nil,
 		count:       0,
 		best:        0,
@@ -144,58 +143,46 @@ func (s *queryPlan) transcriptQualifies(t *transcriptState) bool {
 		s.qualifies(t.conversationHits, s.matchTitle(conversationTitle(t.match.Conversation)))
 }
 
-func (s *parser) scanJSONL(
+func (fp fileParser) scanJSONL(
 	ctx context.Context,
-	source Source,
-	path string,
 	file *os.File,
-	buffer *fileIssueBuffer,
 	identifyOnly bool,
 ) *transcriptState {
 	info, err := file.Stat()
 	if err != nil {
-		buffer.issue(source, path, err)
+		fp.buffer.issue(fp.source, fp.path, err)
 		return nil
 	}
 
 	var t transcriptState
-	if err := s.prepareProjection(ctx, source, file, info.Size(), &t); err != nil {
-		buffer.issue(source, path, err)
+	if err := fp.prepareProjection(ctx, file, info.Size(), &t); err != nil {
+		fp.buffer.issue(fp.source, fp.path, err)
 		return nil
 	}
 
-	headers := s.transcriptHeaders(ctx, source, file, info.Size())
+	headers := fp.transcriptHeaders(ctx, file, info.Size())
 
-	t, start, lines := s.jsonlState(source, path, headers, buffer, t.projection)
+	t, start, lines := fp.jsonlState(headers, t.projection)
 	if _, err := file.Seek(start, io.SeekStart); err != nil {
-		buffer.issue(source, path, fmt.Errorf("seek history records: %w", err))
+		fp.buffer.issue(fp.source, fp.path, fmt.Errorf("seek history records: %w", err))
 		return nil
 	}
 	// A captured file size makes a finite snapshot even while a harness appends.
 	input := io.LimitReader(file, info.Size()-start)
-	if s.writer != nil {
-		input = io.TeeReader(input, s.writer.hash)
+	if fp.parser.writer != nil {
+		input = io.TeeReader(input, fp.parser.writer.hash)
 	}
 
 	reader := bufio.NewReaderSize(input, scannerInitialBytes)
-	lines, records, complete := s.readJSONLLines(
-		ctx,
-		source,
-		path,
-		reader,
-		&t,
-		lines,
-		buffer,
-		identifyOnly,
-	)
-	s.replayTranscriptHeaders(ctx, source, &t, headers, buffer)
+	lines, records, complete := fp.readJSONLLines(ctx, reader, &t, lines, identifyOnly)
+	fp.replayTranscriptHeaders(ctx, &t, headers)
 
 	if ctx.Err() == nil && !t.identified() && (records > 0 || start > 0) {
-		buffer.issue(source, path, errUnknownFormat)
+		fp.buffer.issue(fp.source, fp.path, errUnknownFormat)
 	}
 
-	if s.writer != nil {
-		s.writer.finishJSONL(ctx, &t, info, lines, complete)
+	if fp.parser.writer != nil {
+		fp.parser.writer.finishJSONL(ctx, &t, info, lines, complete)
 	}
 	// Checkpoints retain native times so append resumes can recompute the fallback
 	// and a later native timestamp cannot be masked by an older fallback.
@@ -206,43 +193,34 @@ func (s *parser) scanJSONL(
 	return &t
 }
 
-func (s *parser) transcriptHeaders(
+func (fp fileParser) transcriptHeaders(
 	ctx context.Context,
-	source Source,
 	file *os.File,
 	size int64,
 ) []transcriptHeader {
-	if s.writer != nil {
-		return s.writer.headers
+	if fp.parser.writer != nil {
+		return fp.parser.writer.headers
 	}
 
-	return readTranscriptHeaders(
-		ctx,
-		file,
-		size,
-		adapters.TranscriptFor(source.Harness).RewritableHeaders,
-	)
+	return readTranscriptHeaders(ctx, file, size, fp.spec.RewritableHeaders)
 }
 
-func (s *parser) jsonlState(
-	source Source,
-	path string,
+func (fp fileParser) jsonlState(
 	headers []transcriptHeader,
-	buffer *fileIssueBuffer,
 	projection string,
 ) (transcriptState, int64, int) {
 	var current transcriptState
 
-	current.match.Conversation.Harness = source.Harness
-	current.match.Conversation.Path = path
+	current.match.Conversation.Harness = fp.source.Harness
+	current.match.Conversation.Path = fp.path
 
 	current.projection = projection
-	if initialize := adapters.TranscriptFor(source.Harness).Initialize; initialize != nil {
-		initialize(s.decoder(source, &current, buffer))
+	if initialize := fp.spec.Initialize; initialize != nil {
+		initialize(fp.decoder(&current))
 	}
 
-	if s.writer != nil && s.writer.resume != nil {
-		checkpoint := s.writer.resume
+	if fp.parser.writer != nil && fp.parser.writer.resume != nil {
+		checkpoint := fp.parser.writer.resume
 		current.match.Conversation = checkpoint.Conversation
 		current.recognized = checkpoint.Recognized
 
@@ -252,15 +230,13 @@ func (s *parser) jsonlState(
 	return current, transcriptHeaderBytes(headers), len(headers)
 }
 
-func (s *parser) replayTranscriptHeaders(
+func (fp fileParser) replayTranscriptHeaders(
 	ctx context.Context,
-	source Source,
 	current *transcriptState,
 	headers []transcriptHeader,
-	buffer *fileIssueBuffer,
 ) {
-	if record := adapters.TranscriptFor(source.Harness).Record; record != nil {
-		decoder := s.decoder(source, current, buffer)
+	if record := fp.spec.Record; record != nil {
+		decoder := fp.decoder(current)
 		for number, header := range headers {
 			record(ctx, decoder, header.record, number+1)
 		}
@@ -282,14 +258,13 @@ func (writer *indexWriter) finishJSONL(
 	writer.checkpoint.Digest = hex.EncodeToString(writer.hash.Sum(nil))
 }
 
-func (s *parser) prepareProjection(
+func (fp fileParser) prepareProjection(
 	ctx context.Context,
-	source Source,
 	file *os.File,
 	size int64,
 	t *transcriptState,
 ) error {
-	if project := adapters.TranscriptFor(source.Harness).Projection; project != nil {
+	if project := fp.spec.Projection; project != nil {
 		projection, err := project(ctx, file, size)
 		if err != nil {
 			return fmt.Errorf("prepare transcript projection: %w", err)
@@ -298,8 +273,8 @@ func (s *parser) prepareProjection(
 		t.projection = projection
 	}
 
-	if s.writer != nil {
-		writer := s.writer
+	if fp.parser.writer != nil {
+		writer := fp.parser.writer
 
 		writer.checkpoint.Projection = t.projection
 		if writer.resume != nil && writer.resume.Projection != t.projection {
@@ -315,21 +290,17 @@ func (s *parser) prepareProjection(
 	return nil
 }
 
-func (s *parser) readJSONLLines(
+func (fp fileParser) readJSONLLines(
 	ctx context.Context,
-	source Source,
-	path string,
 	reader *bufio.Reader,
 	t *transcriptState,
 	lines int,
-	buffer *fileIssueBuffer,
 	identifyOnly bool,
 ) (int, int, bool) {
 	complete := lines > 0
 	records := 0
-	readerSpec := adapters.TranscriptFor(source.Harness)
 
-	decoder := s.decoder(source, t, buffer)
+	decoder := fp.decoder(t)
 	for line := lines + 1; !identifyOnly || !t.identified(); line++ {
 		data, readErr := readRecordLine(ctx, reader)
 		if errors.Is(readErr, io.EOF) || ctx.Err() != nil {
@@ -338,7 +309,7 @@ func (s *parser) readJSONLLines(
 
 		if readErr != nil {
 			lines, complete = line, false
-			if buffer.handleLineReadError(source, path, line, readErr) {
+			if fp.buffer.handleLineReadError(fp.source, fp.path, line, readErr) {
 				continue
 			}
 
@@ -354,8 +325,8 @@ func (s *parser) readJSONLLines(
 
 		records++
 
-		if err := decodeJSONLRecord(ctx, readerSpec, decoder, data, line); err != nil {
-			buffer.recordProblem(source, path, fmt.Errorf("line %d: %w", line, err))
+		if err := decodeJSONLRecord(ctx, fp.spec, decoder, data, line); err != nil {
+			fp.buffer.recordProblem(fp.source, fp.path, fmt.Errorf("line %d: %w", line, err))
 		}
 	}
 
