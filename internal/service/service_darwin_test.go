@@ -51,6 +51,7 @@ func TestLaunchdStatusClassifiesMissingService(t *testing.T) {
 				domain:   "gui/501",
 				executor: statusExecutor{output: []byte(test.output), err: test.cause},
 			}
+
 			state, err := backend.status(t.Context())
 			if state.Running {
 				t.Fatal("failed status command reported running")
