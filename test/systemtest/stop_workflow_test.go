@@ -198,7 +198,7 @@ func testStopOwnedProcess(t *testing.T) {
 	)
 	waitForSystemTestCommandExit(t, selected)
 	assertSystemTestCommandRunning(t, control)
-	stopSystemTestCommand(t, control)
+	stopSystemTestCommand(t, control, 0)
 }
 
 func testStopOwnedTmuxTarget(t *testing.T) {

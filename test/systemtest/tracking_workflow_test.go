@@ -122,7 +122,7 @@ func TestBuiltBinaryTrackingWorkflow(t *testing.T) {
 		t.Fatalf("watch event = %#v, want live Codex session running from native report", observed)
 	}
 
-	stopSystemTestCommand(t, watchCommand)
+	stopSystemTestCommand(t, watchCommand, 130)
 
 	listOutput := runSystemTestCommand(
 		t,
@@ -177,7 +177,7 @@ func TestBuiltBinaryTrackingWorkflow(t *testing.T) {
 	)
 	assertHumanWatchSafe(t, &transcript, binary, workingDir, environment, storePath)
 
-	stopSystemTestCommand(t, tracker)
+	stopSystemTestCommand(t, tracker, 0)
 
 	if _, err := os.Stat(storePath); err != nil {
 		t.Fatalf("persisted registry after tracker stop: %v", err)
@@ -219,7 +219,7 @@ func TestBuiltBinaryTrackingWorkflow(t *testing.T) {
 		)
 	}
 
-	stopSystemTestCommand(t, restartedTracker)
+	stopSystemTestCommand(t, restartedTracker, 0)
 
 	assertSensitiveSentinelAbsent(t, root, sensitiveSentinel, transcript.Bytes())
 }
@@ -362,7 +362,7 @@ func newRunningTestCommand(
 	return &runningTestCommand{command: command, done: make(chan error, 1)}
 }
 
-func stopSystemTestCommand(t *testing.T, process *runningTestCommand) {
+func stopSystemTestCommand(t *testing.T, process *runningTestCommand, wantExitCode int) {
 	t.Helper()
 
 	if process.command.ProcessState != nil {
@@ -378,11 +378,12 @@ func stopSystemTestCommand(t *testing.T, process *runningTestCommand) {
 
 	select {
 	case err := <-process.done:
-		if err != nil {
+		if code := process.command.ProcessState.ExitCode(); code != wantExitCode {
 			t.Fatalf(
-				"wait for %q: %v; stdout=%q stderr=%q",
+				"wait for %q: %v, want exit code %d; stdout=%q stderr=%q",
 				process.command.Args,
 				err,
+				wantExitCode,
 				process.stdout.String(),
 				process.stderr.String(),
 			)
@@ -735,7 +736,7 @@ func assertHumanWatchSafe(
 		t.Fatalf("timed out waiting for human watch snapshot; stderr=%q", process.stderr.String())
 	}
 
-	stopSystemTestCommand(t, process)
+	stopSystemTestCommand(t, process, 130)
 	<-scannerDone
 }
 

@@ -23,6 +23,7 @@ func TestIntegrationClineCLIDiscoversManagedPlugin(t *testing.T) {
 	clineDir := filepath.Join(home, ".cline")
 	t.Setenv("HOME", home)
 	t.Setenv("CLINE_DIR", clineDir)
+	t.Setenv("CLINE_TRUST_WORKSPACE", "1")
 
 	result, err := Run(
 		t.Context(),
