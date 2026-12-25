@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/zigai/aht/v2/pkg/mux"
@@ -120,10 +121,17 @@ func TestListPanesPreserves64BitIDsAndProcesses(t *testing.T) {
 func TestListPanesMultiWindowAndCustomDaemonSocket(t *testing.T) {
 	t.Parallel()
 
-	var seenSockets []string
+	var (
+		mu          sync.Mutex
+		seenSockets []string
+	)
 
 	run := func(_ context.Context, env map[string]string, args ...string) (string, error) {
+		mu.Lock()
+
 		seenSockets = append(seenSockets, env["TERN_DAEMON_SOCKET"])
+
+		mu.Unlock()
 
 		switch args[0] {
 		case "inspect":
